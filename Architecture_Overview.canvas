@@ -1,0 +1,169 @@
+{
+  "nodes": [
+    {
+      "id": "group_re",
+      "type": "group",
+      "label": "1. Spotify Reverse Engineering Analysis",
+      "x": -540,
+      "y": -50,
+      "width": 480,
+      "height": 1390,
+      "color": "1"
+    },
+    {
+      "id": "node_audit",
+      "type": "file",
+      "file": "reports/ANDROID_ARCHITECTURE_REPORT.md",
+      "x": -510,
+      "y": 0,
+      "width": 420,
+      "height": 420
+    },
+    {
+      "id": "node_dataflow",
+      "type": "file",
+      "file": "REA_Analysis_Report/DATA_FLOW_REPORT.md",
+      "x": -510,
+      "y": 460,
+      "width": 420,
+      "height": 420
+    },
+    {
+      "id": "node_adr",
+      "type": "file",
+      "file": "docs/adr/ADR-001-media3-unified-playback.md",
+      "x": -510,
+      "y": 920,
+      "width": 420,
+      "height": 380,
+      "color": "6"
+    },
+    {
+      "id": "node_bridge",
+      "type": "text",
+      "text": "### 🔄 Architecture Bridge\n\n**Reverse Engineered Patterns:**\n- **MVI Engine:** Mobius Unidirectional Data Flow\n- **Microservice IPC:** `sp://` Cosmos Bus & Esperanto Protobuf RPC\n- **Audio Pipeline:** AndroidX Media3 `MediaLibraryService`\n\n**Reconstructed in ECHO:**\n- `PlaybackManager.kt`\n- Single source of truth state\n- Encrypted 250MB LRU disk cache",
+      "x": 30,
+      "y": 240,
+      "width": 360,
+      "height": 280,
+      "color": "3"
+    },
+    {
+      "id": "group_echo",
+      "type": "group",
+      "label": "2. ECHO Reconstruction & Architecture",
+      "x": 480,
+      "y": -50,
+      "width": 840,
+      "height": 1390,
+      "color": "4"
+    },
+    {
+      "id": "node_readme",
+      "type": "file",
+      "file": "README.md",
+      "x": 510,
+      "y": 0,
+      "width": 420,
+      "height": 420
+    },
+    {
+      "id": "node_perf",
+      "type": "file",
+      "file": "ECHO_PERFORMANCE_AND_RELIABILITY_REPORT.md",
+      "x": 510,
+      "y": 460,
+      "width": 420,
+      "height": 420
+    },
+    {
+      "id": "node_walkthrough",
+      "type": "file",
+      "file": "CODE_WALKTHROUGH.md",
+      "x": 510,
+      "y": 920,
+      "width": 420,
+      "height": 380,
+      "color": "5"
+    },
+    {
+      "id": "node_img_np",
+      "type": "file",
+      "file": "echo_android_nowplaying.png",
+      "x": 970,
+      "y": 0,
+      "width": 320,
+      "height": 420
+    },
+    {
+      "id": "node_img_home",
+      "type": "file",
+      "file": "echo_android_home.png",
+      "x": 970,
+      "y": 460,
+      "width": 320,
+      "height": 420
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge_1",
+      "fromNode": "node_audit",
+      "fromSide": "right",
+      "toNode": "node_bridge",
+      "toSide": "left",
+      "label": "informs",
+      "color": "1"
+    },
+    {
+      "id": "edge_2",
+      "fromNode": "node_dataflow",
+      "fromSide": "right",
+      "toNode": "node_bridge",
+      "toSide": "left",
+      "label": "maps to",
+      "color": "1"
+    },
+    {
+      "id": "edge_3",
+      "fromNode": "node_bridge",
+      "fromSide": "right",
+      "toNode": "node_readme",
+      "toSide": "left",
+      "label": "implemented in",
+      "color": "4"
+    },
+    {
+      "id": "edge_4",
+      "fromNode": "node_readme",
+      "fromSide": "right",
+      "toNode": "node_img_np",
+      "toSide": "left",
+      "label": "renders UI"
+    },
+    {
+      "id": "edge_5",
+      "fromNode": "node_readme",
+      "fromSide": "bottom",
+      "toNode": "node_perf",
+      "toSide": "top",
+      "label": "verified by"
+    },
+    {
+      "id": "edge_6",
+      "fromNode": "node_perf",
+      "fromSide": "bottom",
+      "toNode": "node_walkthrough",
+      "toSide": "top",
+      "label": "executed in"
+    },
+    {
+      "id": "edge_7",
+      "fromNode": "node_dataflow",
+      "fromSide": "bottom",
+      "toNode": "node_adr",
+      "toSide": "top",
+      "label": "standardized by"
+    }
+  ]
+}

@@ -1,0 +1,211 @@
+{
+  "name": "Firecrawl Tech Research & Social Media Publisher (4-Hour Schedule)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Schedule Trigger (Every 4 Hours)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.firecrawl.dev/v1/scrape",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.FIRECRAWL_API_KEY || 'YOUR_FIRECRAWL_API_KEY' }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"url\": \"https://github.com/firecrawl/firecrawl\",\n  \"formats\": [\"markdown\"]\n}",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Firecrawl Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawData = $input.first().json;\nconst markdown = rawData.data?.markdown || JSON.stringify(rawData);\n// Truncate to first 3500 chars to stay fast and avoid token overflow\nconst cleanContent = markdown.slice(0, 3500);\n\nreturn [{\n  json: {\n    clean_markdown: cleanContent,\n    source_url: \"https://github.com/firecrawl/firecrawl\",\n    scraped_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "3",
+      "name": "Format Research Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY || 'YOUR_OPENAI_API_KEY' }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"gpt-4o-mini\",\n  messages: [\n    {\n      role: \"system\",\n      content: \"You are an authority on Web Development, AI Automations, and SaaS architecture. Analyze recent updates/research from Firecrawl and write two high-impact social media posts: 1. A detailed LinkedIn post with hook, bullet points, developer takeaways, and relevant hashtags. 2. A punchy X (Twitter) post under 260 characters. Return pure JSON with keys: linkedin_post and twitter_post.\"\n    },\n    {\n      role: \"user\",\n      content: \"Here is the scraped research from Firecrawl (web scraper for LLMs & AI):\\n\\n\" + $json.clean_markdown + \"\\n\\nProvide the JSON with linkedin_post and twitter_post.\"\n    }\n  ],\n  response_format: { type: \"json_object\" },\n  temperature: 0.7\n}) }}",
+        "options": {}
+      },
+      "id": "4",
+      "name": "Generate AI Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nlet content = response.choices?.[0]?.message?.content;\nlet parsed = {};\n\ntry {\n  parsed = JSON.parse(content);\n} catch (e) {\n  parsed = {\n    linkedin_post: content || \"Error generating post\",\n    twitter_post: content ? content.slice(0, 250) : \"Error generating post\"\n  };\n}\n\nreturn [{\n  json: {\n    linkedin_post: parsed.linkedin_post,\n    twitter_post: parsed.twitter_post,\n    generated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "5",
+      "name": "Parse Social Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "post",
+        "operation": "create",
+        "postAs": "person",
+        "person": "={{ $env.LINKEDIN_PERSON_URN || 'urn:li:person:YOUR_URN' }}",
+        "text": "={{ $json.linkedin_post }}",
+        "binaryPropertyName": "data"
+      },
+      "id": "6",
+      "name": "Post to LinkedIn",
+      "type": "n8n-nodes-base.linkedIn",
+      "typeVersion": 1,
+      "position": [
+        1220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "tweet",
+        "operation": "create",
+        "text": "={{ $json.twitter_post }}"
+      },
+      "id": "7",
+      "name": "Post to X (Twitter)",
+      "type": "n8n-nodes-base.twitter",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (Every 4 Hours)": {
+      "main": [
+        [
+          {
+            "node": "Firecrawl Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Firecrawl Research": {
+      "main": [
+        [
+          {
+            "node": "Format Research Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Research Data": {
+      "main": [
+        [
+          {
+            "node": "Generate AI Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate AI Posts": {
+      "main": [
+        [
+          {
+            "node": "Parse Social Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Social Output": {
+      "main": [
+        [
+          {
+            "node": "Post to LinkedIn",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post to X (Twitter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,220 @@
+{
+  "name": "Firecrawl 4-Hour Automated LinkedIn Publisher",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Schedule Trigger (Every 4 Hours)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "firecrawl-linkedin-now",
+        "responseMode": "onReceived",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Instant Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        100,
+        400
+      ],
+      "webhookId": "firecrawl-social-instant-trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.firecrawl.dev/v1/scrape",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"url\": \"https://github.com/firecrawl/firecrawl\",\n  \"formats\": [\"markdown\"]\n}",
+        "options": {
+          "response": {
+            "neverError": true
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "3",
+      "name": "Firecrawl Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst md = raw.data?.markdown || JSON.stringify(raw);\nconst snippet = md.slice(0, 4000);\n\nreturn [{\n  json: {\n    scraped_content: snippet,\n    source_url: \"https://github.com/firecrawl/firecrawl\",\n    scraped_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "4",
+      "name": "Format Research Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const research = $input.first().json.scraped_content;\n\nconst post = `Anyone else tired of watching their AI agents choke on messy HTML?\\n\\nA few months ago, building an AI tool that reads the web felt like a constant headache:\\n- Spin up Playwright or Puppeteer\\n- Watch it crash randomly on dynamic JS hydration\\n- Buy residential proxy pools just to stop getting 403 blocked\\n- And the worst part: feeding 80KB of cookie banners, navbar divs, and tracking scripts into GPT-4 just to extract 3 sentences of actual content.\\n\\nYou burn through your API tokens in hours, and the LLM still hallucinates because the context is 90% garbage.\\n\\nI recently went through Firecrawl (github.com/firecrawl/firecrawl), and it honestly fixes this whole pipeline.\\n\\nInstead of writing scraping harnesses, it gives you a clean mental model:\\nWeb page in ➡️ Clean, LLM-ready Markdown out.\\n\\nHere is why it clicked for me:\\n\\n1. Strips the junk automatically\\nNavbars, ads, tracking pixels, and footers vanish. The LLM only receives clean headers, bullet points, and text. Token usage drops by almost 80%.\\n\\n2. Recursive crawls for RAG in one call\\nIf you want to feed an entire docs site or blog into your vector database, /crawl traverses the site tree without you writing a queue or crawler from scratch.\\n\\n3. It actually interacts with dynamic pages\\nModern web apps are not static HTML. Firecrawl handles clicks, scrolling, pagination, and waiting for elements before it grabs the markdown.\\n\\n4. It is open-source\\nYou can use their hosted API to ship fast, or self-host the whole engine on your own Docker cluster when you need total data privacy.\\n\\nIf you are building an AI SaaS or research agent right now, stop writing custom scraper scripts. Let your app focus on the reasoning, not wrestling with headless Chrome.\\n\\nHave you automated web data for your apps yet, or are you still parsing raw HTML?\\n\\n#WebDevelopment #ArtificialIntelligence #SaaS #BuildingInPublic #DevLife #OpenSource`;\n\nreturn [{\n  json: {\n    raw_post: post\n  }\n}];"
+      },
+      "id": "5",
+      "name": "Generate Human Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = $input.first().json.raw_post;\n\n// 1. Strip code fences\nlet cleaned = text.replace(/^```[a-z]*\\n?/i, '').replace(/\\n?```$/i, '').trim();\n\n// 2. Blacklist buzzwords check\nconst blacklist = [\"delve\", \"navigate\", \"landscape\", \"paradigm\", \"realm\", \"tapestry\", \"leverage\", \"robust\", \"game-changer\"];\nconst found = blacklist.filter(w => cleaned.toLowerCase().includes(w));\n\n// 3. Mobile Hook Check\nconst firstBlock = cleaned.split('\\n\\n')[0] || '';\n\nreturn [{\n  json: {\n    cleaned_text: cleaned,\n    char_count: cleaned.length,\n    hook_preview: firstBlock.slice(0, 210),\n    hook_fits_mobile: firstBlock.length <= 220,\n    has_banned_words: found.length > 0,\n    platforms: [\"linkedin-b4oyLwSv26\"]\n  }\n}];"
+      },
+      "id": "6",
+      "name": "Humanize & Audit Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.publora.com/api/v1/create-post",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-publora-key",
+              "value": "sk_mu2ue5vf_b79adea4.d979cbed0f5f0b62b479021767911e0170480f4c4a2e3fac1d06"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"content\": {{ JSON.stringify($json.cleaned_text) }},\n  \"platforms\": {{ JSON.stringify($json.platforms) }}\n}",
+        "options": {}
+      },
+      "id": "7",
+      "name": "Publish to LinkedIn via Publora",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (Every 4 Hours)": {
+      "main": [
+        [
+          {
+            "node": "Firecrawl Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instant Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Firecrawl Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Firecrawl Research": {
+      "main": [
+        [
+          {
+            "node": "Format Research Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Research Data": {
+      "main": [
+        [
+          {
+            "node": "Generate Human Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Human Post": {
+      "main": [
+        [
+          {
+            "node": "Humanize & Audit Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Humanize & Audit Rules": {
+      "main": [
+        [
+          {
+            "node": "Publish to LinkedIn via Publora",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
