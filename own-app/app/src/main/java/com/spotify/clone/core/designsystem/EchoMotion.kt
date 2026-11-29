@@ -38,7 +38,7 @@ import kotlin.math.abs
  */
 object EchoMotion {
     // Timing Tokens (in ms)
-    const val DurationPress = 95
+    const val DurationPress = 90
     const val DurationMicro = 160
     const val DurationStandard = 260
     const val DurationExpressive = 380
@@ -57,30 +57,34 @@ object EchoMotion {
     val EaseStandard = FastOutSlowInEasing
     val EaseDecelerate = LinearOutSlowInEasing
 
-    // M3 Expressive Spatial Springs (with physical overshoot)
-    val SpatialFast = spring<Float>(dampingRatio = 0.72f, stiffness = 700f)
-    val SpatialDefault = spring<Float>(dampingRatio = 0.76f, stiffness = 380f)
-    val SpatialSlow = spring<Float>(dampingRatio = 0.80f, stiffness = 200f)
+    // Apple-grade Critically Damped Default UI Springs (dampingRatio = 1.0f, zero overshoot)
+    val SpatialFast = spring<Float>(dampingRatio = 1.0f, stiffness = 520f)
+    val SpatialDefault = spring<Float>(dampingRatio = 1.0f, stiffness = 380f)
+    val SpatialSlow = spring<Float>(dampingRatio = 1.0f, stiffness = 240f)
 
-    // M3 Expressive Effects Springs (critically damped, zero overshoot)
-    val EffectsFast = spring<Float>(dampingRatio = 1.0f, stiffness = 800f)
+    // Gesture-flick momentum spring ONLY (dampingRatio = 0.80f)
+    val SpatialMomentum = spring<Float>(dampingRatio = 0.80f, stiffness = 340f)
+
+    // Effects Springs (critically damped, zero overshoot)
+    val EffectsFast = spring<Float>(dampingRatio = 1.0f, stiffness = 650f)
     val EffectsDefault = spring<Float>(dampingRatio = 1.0f, stiffness = 420f)
 
-    // Retained Spring Aliases backed by M3 Expressive Physics
+    // Retained Spring Aliases
     val SpringCriticallyDamped = EffectsDefault
-    val SpringMomentum = SpatialDefault
-    val SpringBouncy = SpatialFast
+    val SpringMomentum = SpatialMomentum
+    val SpringBouncy = SpatialMomentum
     val SpringGentle = SpatialSlow
     val SpringSnappy = SpatialFast
 
-    fun <T> spatialFast() = spring<T>(dampingRatio = 0.72f, stiffness = 700f)
-    fun <T> spatialDefault() = spring<T>(dampingRatio = 0.76f, stiffness = 380f)
-    fun <T> spatialSlow() = spring<T>(dampingRatio = 0.80f, stiffness = 200f)
+    fun <T> spatialFast() = spring<T>(dampingRatio = 1.0f, stiffness = 520f)
+    fun <T> spatialDefault() = spring<T>(dampingRatio = 1.0f, stiffness = 380f)
+    fun <T> spatialSlow() = spring<T>(dampingRatio = 1.0f, stiffness = 240f)
+    fun <T> effectsFast() = spring<T>(dampingRatio = 1.0f, stiffness = 650f)
     fun <T> effectsDefault() = spring<T>(dampingRatio = 1.0f, stiffness = 420f)
 
     fun <T> springCriticallyDamped() = effectsDefault<T>()
-    fun <T> springMomentum() = spatialDefault<T>()
-    fun <T> springBouncy() = spatialFast<T>()
+    fun <T> springMomentum() = spring<T>(dampingRatio = 0.80f, stiffness = 340f)
+    fun <T> springBouncy() = springMomentum<T>()
     fun <T> springGentle() = spatialSlow<T>()
     fun <T> springSnappy() = spatialFast<T>()
 
@@ -103,10 +107,10 @@ object EchoMotion {
 val LocalReducedMotion = compositionLocalOf { false }
 
 /**
- * Material 3 Expressive physical press response with SpatialDefault spring overshoot on release.
+ * Apple-style tactile press response: immediate press-down (90ms) and critically-damped release (zero wobble).
  */
 fun Modifier.echoPressable(
-    scaleOnPress: Float = 0.96f,
+    scaleOnPress: Float = 0.97f,
     enabled: Boolean = true,
     hapticOnClick: Boolean = false,
     onClick: () -> Unit

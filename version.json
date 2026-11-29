@@ -1,11 +1,11 @@
 {
-  "versionCode": 10,
-  "versionName": "2.4.1",
-  "releaseTitle": "echo v2.4.1 - Full-Volume Audio Fix & Playback Polish",
-  "releaseNotes": "• Restored full unattenuated playback loudness by bypassing Android Equalizer DSP on flat presets\n• Boosted Volume Normalization target gain to +6.0 dB (600 mB) for consistent, punchy audio output\n• Fixed unintended intro/outro volume dimming by defaulting single-player Crossfade to Off and ensuring 100% volume reset on track transitions",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.4.1/echo.apk",
-  "apkSize": 5999740,
-  "sha256": "f61d43fbdddca0a65596a3cd5f4277b83963c4c665c27d77899981e7ad9ba828",
+  "versionCode": 11,
+  "versionName": "2.5.0",
+  "releaseTitle": "echo v2.5.0 - Full Music Videos, Player Controls & UI Polish",
+  "releaseNotes": "• Added full-length music video resolution alongside multi-storefront iTunes clips so nearly every track plays with video\n• Added interactive inline & fullscreen video player controls (double-tap seek, Fit/Fill framing, Sync Offset adjust, and candidate switcher)\n• Upgraded Now Playing UI with Art/Video toggle, dynamic widescreen framing, audio signal path badge, and frosted lyrics preview card\n• Verified synced music audio alongside video playback without duplicate tracks",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.5.0/echo.apk",
+  "apkSize": 9109160,
+  "sha256": "45831c3971eb2ff283aba147e1c27d11679a924e44f10d0de73f985bac669888",
   "mandatory": false,
-  "publishedAt": "2026-11-26T21:52:30Z"
+  "publishedAt": "2026-11-29T17:15:00Z"
 }

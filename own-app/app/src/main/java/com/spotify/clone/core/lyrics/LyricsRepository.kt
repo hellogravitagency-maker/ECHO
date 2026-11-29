@@ -347,4 +347,34 @@ object LyricsRepository {
             .filter { it.isNotBlank() && !it.startsWith("[") }
             .map { LyricLine(-1L, it) }
     }
+
+    /**
+     * Translates lyric lines into [targetLanguage] via [LyricsTranslationService].
+     */
+    suspend fun translateLyrics(
+        track: Track,
+        lines: List<LyricLine>,
+        targetLanguage: LyricsTargetLanguage
+    ): Map<Int, String> = LyricsTranslationService.translateLines(track.id, lines, targetLanguage)
+
+    /**
+     * Identifies instrumental breaks (gaps >= [minGapMs] between consecutive lyric lines).
+     * Returns a map from line index (after which the break occurs) to break duration in ms.
+     */
+    fun findInstrumentalBreaks(
+        lines: List<LyricLine>,
+        minGapMs: Long = 5000L
+    ): Map<Int, Long> {
+        if (lines.size < 2) return emptyMap()
+        val breaks = mutableMapOf<Int, Long>()
+        for (i in 0 until lines.lastIndex) {
+            val currentEnd = lines[i].timestampMs + lines[i].durationMs.coerceAtLeast(1500L)
+            val nextStart = lines[i + 1].timestampMs
+            val gap = nextStart - currentEnd
+            if (gap >= minGapMs) {
+                breaks[i] = gap
+            }
+        }
+        return breaks
+    }
 }

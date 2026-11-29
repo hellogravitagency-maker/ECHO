@@ -15,8 +15,8 @@ android {
         applicationId = "com.echo.musicplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "2.4.1"
+        versionCode = 11
+        versionName = "2.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -167,6 +167,7 @@ dependencies {
 
     // Media3 & ExoPlayer
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
 

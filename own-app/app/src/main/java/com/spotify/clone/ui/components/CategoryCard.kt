@@ -65,11 +65,10 @@ fun CategoryCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(102.dp)
-            .shadow(4.dp, cardShape, spotColor = base.copy(alpha = 0.28f))
+            .height(98.dp)
             .clip(cardShape)
             .background(gradient)
-            .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onClick)
+            .echoPressable(scaleOnPress = 0.97f, hapticOnClick = true, onClick = onClick)
     ) {
         // Expressive organic background orb accent
         Box(

@@ -18,9 +18,13 @@ import com.spotify.clone.core.model.EditorialBanner
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
+import com.spotify.clone.core.recommendation.GenreAlbumBuildResult
+import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import com.spotify.clone.core.recommendation.SongUpgradeEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,17 +148,49 @@ class AudioRepository(
                 keySelector = { it.playlistId },
                 valueTransform = { it.track.toDomainModel() }
             )
-            entities.map { entity ->
-                val tracks = tracksByPlaylist[entity.id].orEmpty()
-                Playlist(
-                    id = entity.id,
-                    name = entity.name,
-                    description = entity.description,
-                    coverArtUrl = entity.coverArtUrl,
-                    ownerName = entity.ownerName,
-                    tracks = tracks
-                )
-            }
+            entities
+                .filterNot { it.id.startsWith("album_custom_") }
+                .map { entity ->
+                    val tracks = tracksByPlaylist[entity.id].orEmpty()
+                    Playlist(
+                        id = entity.id,
+                        name = entity.name,
+                        description = entity.description,
+                        coverArtUrl = entity.coverArtUrl,
+                        ownerName = entity.ownerName,
+                        tracks = tracks
+                    )
+                }
+        }.flowOn(Dispatchers.IO)
+    }
+
+    /**
+     * Reactive stream of user-created & saved custom albums persisted in Room (`album_custom_*`),
+     * automatically synced with their songs' dominant genre.
+     */
+    fun getCustomAlbumsFlow(): Flow<List<Playlist>> {
+        return combine(
+            playlistDao.getAllPlaylists(),
+            playlistDao.getAllPlaylistTracksWithEntities()
+        ) { entities, playlistTracks ->
+            val tracksByPlaylist = playlistTracks.groupBy(
+                keySelector = { it.playlistId },
+                valueTransform = { it.track.toDomainModel() }
+            )
+            entities
+                .filter { it.id.startsWith("album_custom_") }
+                .map { entity ->
+                    val tracks = tracksByPlaylist[entity.id].orEmpty()
+                    val raw = Playlist(
+                        id = entity.id,
+                        name = entity.name,
+                        description = entity.description,
+                        coverArtUrl = entity.coverArtUrl.ifBlank { tracks.firstOrNull()?.coverArtUrl.orEmpty() },
+                        ownerName = entity.ownerName,
+                        tracks = tracks
+                    )
+                    EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(raw)
+                }
         }.flowOn(Dispatchers.IO)
     }
 
@@ -243,9 +279,26 @@ class AudioRepository(
     suspend fun searchAlbums(query: String): List<Playlist> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val albums = runCatching { globalCatalog.searchAlbums(query, limit = 8) }.getOrDefault(emptyList())
+            .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
         albums.forEach { playlistCache[it.id] = it }
         albums
     }
+
+    suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val playlists = runCatching { globalCatalog.searchPlaylists(query, limit = 8) }.getOrDefault(emptyList())
+        playlists.forEach { playlistCache[it.id] = it }
+        playlists
+    }
+
+    suspend fun getMostPlayedChart(limit: Int = 15): List<Track> =
+        SongUpgradeEngine.upgradeCatalogFast(globalCatalog.getMostPlayedChart(limit))
+
+    suspend fun getTrendingByRegion(region: TrendingRegion, limit: Int = 15): List<Track> =
+        SongUpgradeEngine.upgradeCatalogFast(globalCatalog.getTrendingByRegion(region, limit))
+
+    fun getRecommendedSearches(region: TrendingRegion): List<String> =
+        globalCatalog.getRecommendedSearches(region)
 
     suspend fun getPlaylistById(id: String): Playlist? = withContext(Dispatchers.IO) {
         if (id == "pl_liked_songs") {
@@ -263,7 +316,7 @@ class AudioRepository(
         val userEntity = playlistDao.getPlaylistById(id)
         if (userEntity != null) {
             val tracks = playlistDao.getTracksForPlaylist(id).first().map { it.toDomainModel() }
-            return@withContext Playlist(
+            val pl = Playlist(
                 id = userEntity.id,
                 name = userEntity.name,
                 description = userEntity.description,
@@ -271,17 +324,86 @@ class AudioRepository(
                 ownerName = userEntity.ownerName,
                 tracks = tracks
             )
+            return@withContext if (id.startsWith("album_")) {
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(pl)
+            } else {
+                pl
+            }
         }
 
         val cached = playlistCache[id]
         if (cached != null && cached.tracks.isNotEmpty()) {
-            return@withContext cached
+            return@withContext if (id.startsWith("album_")) {
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(cached)
+            } else {
+                cached
+            }
         }
 
         if (id.startsWith("album_saavn_")) {
-            globalCatalog.getAlbumPlaylist(id.removePrefix("album_saavn_"))?.let {
-                playlistCache[id] = it
-                return@withContext it
+            globalCatalog.getAlbumPlaylist(id.removePrefix("album_saavn_"))?.let { album ->
+                val aligned = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(album)
+                playlistCache[id] = aligned
+                return@withContext aligned
+            }
+        }
+
+        if (id.startsWith("album_local_") || id.startsWith("album_artist_")) {
+            val slug = id.removePrefix("album_local_").removePrefix("album_artist_")
+            val allKnown = SampleCatalog.sampleTracks + getAllPersistedTracks()
+            val matchedTracks = allKnown.filter { tr ->
+                val trSlug = tr.albumName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                trSlug == slug && trSlug.isNotBlank()
+            }.distinctBy { it.id }
+            val title = cached?.name ?: matchedTracks.firstOrNull()?.albumName ?: slug.replace('_', ' ')
+                .split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+            val owner = cached?.ownerName ?: matchedTracks.firstOrNull()?.artistName?.split(",", "&")?.firstOrNull()?.trim() ?: "Artist"
+            val targetGenre = EchoRecommendationEngine.dominantGenreOf(matchedTracks, "$title $owner")
+            val resolvedTracks = if (matchedTracks.isNotEmpty()) {
+                matchedTracks
+            } else {
+                val query = cached?.name ?: slug.replace('_', ' ')
+                EchoRecommendationEngine.filterTracksForAlbumGenre(
+                    tracks = search(query),
+                    targetGenre = targetGenre,
+                    albumName = title,
+                    ownerName = owner
+                ).take(15)
+            }
+            val rawResolved = Playlist(
+                id = id,
+                name = title,
+                description = cached?.description ?: "Album",
+                coverArtUrl = cached?.coverArtUrl?.ifBlank { resolvedTracks.firstOrNull()?.coverArtUrl.orEmpty() }
+                    ?: resolvedTracks.firstOrNull()?.coverArtUrl.orEmpty(),
+                ownerName = owner,
+                tracks = resolvedTracks
+            )
+            val aligned = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(rawResolved)
+            playlistCache[id] = aligned
+            return@withContext aligned
+        }
+
+        if (id.startsWith("album_apple_")) {
+            val appleBase = cached ?: getNewAlbums().find { it.id == id }
+            if (appleBase != null) {
+                val q = "${appleBase.name} ${appleBase.ownerName}".trim()
+                val rawSearched = search(q).ifEmpty { search(appleBase.name) }
+                val targetGenre = EchoRecommendationEngine.dominantGenreOf(
+                    rawSearched.take(6),
+                    "${appleBase.name} ${appleBase.ownerName}"
+                )
+                val genreSafeTracks = EchoRecommendationEngine.filterTracksForAlbumGenre(
+                    tracks = rawSearched.ifEmpty { SampleCatalog.sampleTracks },
+                    targetGenre = targetGenre,
+                    albumName = appleBase.name,
+                    ownerName = appleBase.ownerName
+                ).take(15)
+                val resolved = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(
+                    appleBase.copy(tracks = genreSafeTracks)
+                )
+                playlistCache[id] = resolved
+                return@withContext resolved
             }
         }
 
@@ -323,11 +445,32 @@ class AudioRepository(
             ?: getHomePlaylists().find { it.id == id }
             ?: SampleCatalog.samplePlaylists.find { it.id == id }
 
-        if (base != null && base.tracks.isEmpty() && base.ownerName.isNotBlank()) {
-            val searched = search(base.name).take(15)
-            val resolved = base.copy(tracks = searched.ifEmpty { SampleCatalog.sampleTracks })
+        if (base != null && base.tracks.isEmpty()) {
+            val query = "${base.name} ${base.ownerName}".trim()
+            val rawSearched = search(query).ifEmpty { search(base.name) }
+            val targetGenre = EchoRecommendationEngine.dominantGenreOf(rawSearched.take(6), query)
+            val safeTracks = if (id.startsWith("album_")) {
+                EchoRecommendationEngine.filterTracksForAlbumGenre(
+                    tracks = rawSearched.ifEmpty { SampleCatalog.sampleTracks },
+                    targetGenre = targetGenre,
+                    albumName = base.name,
+                    ownerName = base.ownerName
+                ).take(15)
+            } else {
+                rawSearched.take(15).ifEmpty { SampleCatalog.sampleTracks }
+            }
+            val updated = base.copy(tracks = safeTracks)
+            val resolved = if (id.startsWith("album_")) {
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(updated)
+            } else updated
             playlistCache[id] = resolved
             return@withContext resolved
+        }
+
+        if (base != null && id.startsWith("album_")) {
+            val aligned = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(base)
+            playlistCache[id] = aligned
+            return@withContext aligned
         }
 
         base
@@ -367,6 +510,359 @@ class AudioRepository(
 
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) = withContext(Dispatchers.IO) {
         playlistDao.removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun reorderPlaylistTracks(playlistId: String, orderedTrackIds: List<String>) = withContext(Dispatchers.IO) {
+        if (orderedTrackIds.isEmpty()) return@withContext
+        database.withTransaction {
+            orderedTrackIds.forEachIndexed { index, trackId ->
+                playlistDao.updateTrackPosition(playlistId, trackId, index)
+            }
+        }
+    }
+
+    /**
+     * Returns curated, custom-saved, and catalog albums, all aligned to their songs' dominant
+     * genre and sync metadata, and caches them in [playlistCache] for instant navigation.
+     */
+    suspend fun getLibraryAlbums(): List<Playlist> = withContext(Dispatchers.IO) {
+        val customAlbums = runCatching { getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
+        val onlineAlbums = runCatching { withTimeoutOrNull(2500) { getNewAlbums() } }.getOrNull().orEmpty()
+        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localAlbums = (SampleCatalog.sampleTracks + persisted)
+            .filter { it.albumName.isNotBlank() && !it.albumName.equals("Single", ignoreCase = true) }
+            .groupBy { it.albumName.trim() }
+            .entries
+            .filter { it.value.isNotEmpty() }
+            .map { (albumTitle, tracks) ->
+                val slug = albumTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                val primaryArtist = tracks.first().artistName.split(",", "&").firstOrNull()?.trim().orEmpty()
+                val year = tracks.firstOrNull { it.releaseYear.isNotBlank() }?.releaseYear.orEmpty()
+                val raw = Playlist(
+                    id = "album_local_$slug",
+                    name = albumTitle,
+                    description = buildString {
+                        append("Album")
+                        if (year.isNotBlank()) append(" • $year")
+                    },
+                    coverArtUrl = tracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty(),
+                    ownerName = primaryArtist.ifBlank { "Various Artists" },
+                    tracks = tracks.distinctBy { it.id }
+                )
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(raw)
+            }
+        val combined = (customAlbums + onlineAlbums + localAlbums)
+            .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
+            .distinctBy { it.name.lowercase().trim() }
+        combined.forEach { playlistCache[it.id] = it }
+        combined
+    }
+
+    /**
+     * Returns albums and singles for [artistName], combining online album search with local/sample releases.
+     */
+    suspend fun getArtistDiscography(artistName: String): List<Playlist> = withContext(Dispatchers.IO) {
+        val primaryName = artistName.split(",", "&", "•", "/").firstOrNull()?.trim()
+            .orEmpty().ifBlank { artistName.trim() }
+        if (primaryName.isBlank()) return@withContext emptyList()
+
+        val remoteAlbums = runCatching {
+            withTimeoutOrNull(2500) { globalCatalog.searchAlbums(primaryName, limit = 8) }
+        }.getOrNull().orEmpty().map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
+
+        val matchingTracks = (SampleCatalog.sampleTracks + getAllPersistedTracks())
+            .filter { it.artistName.contains(primaryName, ignoreCase = true) }
+            .distinctBy { it.id }
+
+        val localReleases = matchingTracks
+            .groupBy { it.albumName.ifBlank { it.title }.trim() }
+            .map { (albumTitle, tracks) ->
+                val distinctTracks = tracks.distinctBy { it.id }
+                val isSingle = distinctTracks.size <= 1
+                val slug = albumTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                val year = distinctTracks.firstOrNull { it.releaseYear.isNotBlank() }?.releaseYear.orEmpty()
+                val raw = Playlist(
+                    id = "album_artist_$slug",
+                    name = albumTitle,
+                    description = buildString {
+                        append(if (isSingle) "Single" else "Album")
+                        if (year.isNotBlank()) append(" • $year")
+                    },
+                    coverArtUrl = distinctTracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty(),
+                    ownerName = primaryName,
+                    tracks = distinctTracks
+                )
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(raw)
+            }
+
+        val combined = (localReleases + remoteAlbums)
+            .distinctBy { it.name.lowercase().trim() }
+            .take(12)
+        combined.forEach { playlistCache[it.id] = it }
+        combined
+    }
+
+    /**
+     * Creates a user/auto-synced Album persisted in Room (`album_custom_*`).
+     * Automatically populates and harmonizes maximum genre-matched songs when [tracks] is empty and
+     * [autoPopulateByGenre] is true (up to [maxTracks]).
+     */
+    suspend fun createAlbum(
+        name: String,
+        tracks: List<Track> = emptyList(),
+        preferredGenre: MusicGenre = MusicGenre.ALL,
+        description: String = "",
+        ownerName: String = "You",
+        autoPopulateByGenre: Boolean = true,
+        maxTracks: Int = GenreAlbumCreator.DEFAULT_MAX_ALBUM_SONGS
+    ): Playlist = withContext(Dispatchers.IO) {
+        val cleanName = name.trim().ifBlank { "My Album" }
+        var resolvedTracks = tracks
+        if (resolvedTracks.isEmpty() && autoPopulateByGenre) {
+            val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
+            val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+            val targetGenre = if (preferredGenre != MusicGenre.ALL) {
+                preferredGenre
+            } else {
+                EchoRecommendationEngine.dominantGenreOf(emptyList(), cleanName)
+                    .takeIf { it != MusicGenre.ALL }
+                    ?: GenreAlbumCreator.detectPlayedSongsGenre(
+                        recentlyPlayed = recent,
+                        favorites = favorites
+                    )
+            }
+            val queries = (listOf(cleanName) + GenreAlbumCreator.buildExpansionQueries(targetGenre, recent, favorites))
+                .distinct()
+                .take(5)
+            val catalogCandidates = coroutineScope {
+                queries.map { q ->
+                    async { runCatching { withTimeoutOrNull(3000) { search(q) } }.getOrNull().orEmpty() }
+                }.awaitAll().flatten()
+            }
+            val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
+            val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+            val pool = (catalogCandidates + favorites + recent + persisted + localAudio + SampleCatalog.sampleTracks)
+                .distinctBy { it.id }
+            resolvedTracks = GenreAlbumCreator.buildMaxGenreTracks(
+                targetGenre = targetGenre,
+                candidatePool = pool,
+                seedTracks = recent.take(5),
+                favorites = favorites,
+                recentlyPlayed = recent,
+                maxTracks = maxTracks,
+                harmonizeOrder = true
+            )
+        }
+
+        val raw = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(
+            Playlist(
+                id = "album_custom_${System.currentTimeMillis()}",
+                name = cleanName,
+                description = description.ifBlank { "Album" },
+                coverArtUrl = resolvedTracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty(),
+                ownerName = ownerName,
+                tracks = resolvedTracks
+            ),
+            reorderByFlow = true
+        )
+
+        val entity = PlaylistEntity(
+            id = raw.id,
+            name = raw.name,
+            description = raw.description,
+            coverArtUrl = raw.coverArtUrl,
+            ownerName = raw.ownerName
+        )
+        playlistDao.insertPlaylist(entity)
+        raw.tracks.forEach { track ->
+            addTrackToPlaylist(track, raw.id)
+        }
+        playlistCache[raw.id] = raw
+        raw
+    }
+
+    /**
+     * Reverse-engineered Spotify Genre Album Creator:
+     * Detects the played songs' genre (or uses [targetGenre]), runs parallel multi-query catalog hydration,
+     * and creates a saved Album packed with maximum same-genre tracks (up to [maxSongs]).
+     */
+    suspend fun createGenreAlbum(
+        targetGenre: MusicGenre? = null,
+        customName: String = "",
+        seedTrack: Track? = null,
+        maxSongs: Int = GenreAlbumCreator.DEFAULT_MAX_ALBUM_SONGS
+    ): GenreAlbumBuildResult = withContext(Dispatchers.IO) {
+        val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
+        val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+
+        val resolvedGenre = targetGenre?.takeIf { it != MusicGenre.ALL }
+            ?: GenreAlbumCreator.detectPlayedSongsGenre(
+                currentTrack = seedTrack,
+                recentlyPlayed = recent,
+                favorites = favorites
+            )
+
+        val queries = GenreAlbumCreator.buildExpansionQueries(
+            targetGenre = resolvedGenre,
+            playedTracks = listOfNotNull(seedTrack) + recent,
+            favorites = favorites
+        ).take(6)
+
+        val onlinePool = coroutineScope {
+            queries.map { q ->
+                async {
+                    runCatching { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
+                }
+            }.awaitAll().flatten()
+        }
+
+        val combinedPool = (
+            listOfNotNull(seedTrack) +
+                onlinePool +
+                recent +
+                favorites +
+                persisted +
+                localAudio +
+                SampleCatalog.sampleTracks
+            ).distinctBy { it.id }
+
+        val result = GenreAlbumCreator.buildMaxGenreAlbum(
+            targetGenre = resolvedGenre,
+            albumName = customName.ifBlank { "${resolvedGenre.displayName} Edition" },
+            candidatePool = combinedPool,
+            seedTracks = (listOfNotNull(seedTrack) + recent.take(6)).distinctBy { it.id },
+            favorites = favorites,
+            recentlyPlayed = recent,
+            maxTracks = maxSongs
+        )
+
+        val entity = PlaylistEntity(
+            id = result.album.id,
+            name = result.album.name,
+            description = result.album.description,
+            coverArtUrl = result.album.coverArtUrl,
+            ownerName = result.album.ownerName
+        )
+        playlistDao.insertPlaylist(entity)
+        result.album.tracks.forEach { tr ->
+            addTrackToPlaylist(tr, result.album.id)
+        }
+        playlistCache[result.album.id] = result.album
+        result
+    }
+
+    /**
+     * Reverse-engineered Spotify PlaylistExtender / SuggestedByGenre:
+     * Hydrates any existing album or playlist with maximum additional non-duplicate tracks
+     * following the album's or played songs' genre.
+     */
+    suspend fun extendPlaylistWithMaxGenreSongs(
+        playlistId: String,
+        targetGenreOverride: MusicGenre? = null,
+        maxTotalSongs: Int = GenreAlbumCreator.DEFAULT_MAX_ALBUM_SONGS
+    ): Pair<Playlist?, Int> = withContext(Dispatchers.IO) {
+        val base = getPlaylistById(playlistId) ?: return@withContext (null to 0)
+        val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
+        val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+
+        val resolvedGenre = targetGenreOverride?.takeIf { it != MusicGenre.ALL }
+            ?: GenreAlbumCreator.detectPlayedSongsGenre(
+                currentTrack = base.tracks.firstOrNull() ?: recent.firstOrNull(),
+                recentlyPlayed = base.tracks + recent,
+                favorites = favorites
+            )
+
+        val queries = GenreAlbumCreator.buildExpansionQueries(
+            targetGenre = resolvedGenre,
+            playedTracks = base.tracks + recent,
+            favorites = favorites
+        ).take(6)
+
+        val onlinePool = coroutineScope {
+            queries.map { q ->
+                async {
+                    runCatching { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
+                }
+            }.awaitAll().flatten()
+        }
+
+        val remainingCap = (maxTotalSongs - base.tracks.size).coerceAtLeast(12)
+        val existingKeys = base.tracks.mapTo(HashSet()) {
+            com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName)
+        }
+        val combinedPool = (onlinePool + recent + favorites + persisted + localAudio + SampleCatalog.sampleTracks)
+            .distinctBy { it.id }
+
+        val additionalTracks = GenreAlbumCreator.buildMaxGenreTracks(
+            targetGenre = resolvedGenre,
+            candidatePool = combinedPool,
+            seedTracks = (base.tracks + recent).take(8),
+            favorites = favorites,
+            recentlyPlayed = recent,
+            skipSongKeys = existingKeys,
+            maxTracks = remainingCap,
+            harmonizeOrder = false
+        )
+
+        val combinedTracks = EchoRecommendationEngine.harmonizeTracks(
+            (base.tracks + additionalTracks)
+                .distinctBy { com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+                .take(maxTotalSongs)
+        ).first
+
+        val updatedRaw = base.copy(tracks = combinedTracks)
+        val updated = if (base.id.startsWith("album_")) {
+            EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(updatedRaw, reorderByFlow = false)
+        } else {
+            updatedRaw
+        }
+
+        val isRoomEntity = playlistDao.getPlaylistById(playlistId) != null
+        if (isRoomEntity) {
+            additionalTracks.forEach { track ->
+                addTrackToPlaylist(track, playlistId)
+            }
+            if (updated.description.isNotBlank()) {
+                playlistDao.updatePlaylistDetails(playlistId, updated.name, updated.description)
+            }
+        }
+        playlistCache[playlistId] = updated
+        updated to additionalTracks.size
+    }
+
+    /**
+     * Hydrates and saves an online or auto-generated album into Library Albums so its songs
+     * stay genre-synced and permanently accessible offline/in Library.
+     */
+    suspend fun saveAlbumToLibrary(album: Playlist): Playlist = withContext(Dispatchers.IO) {
+        val hydrated = if (album.tracks.isEmpty()) {
+            getPlaylistById(album.id) ?: album
+        } else {
+            album
+        }
+        val synced = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(hydrated, reorderByFlow = false)
+        val stableId = "album_custom_saved_${kotlin.math.abs(synced.name.lowercase().hashCode())}"
+        val saved = synced.copy(id = stableId)
+        val entity = PlaylistEntity(
+            id = saved.id,
+            name = saved.name,
+            description = saved.description,
+            coverArtUrl = saved.coverArtUrl,
+            ownerName = saved.ownerName.ifBlank { "Various Artists" }
+        )
+        database.withTransaction {
+            playlistDao.insertPlaylist(entity)
+            playlistDao.clearPlaylistTracks(saved.id)
+        }
+        saved.tracks.forEach { track ->
+            addTrackToPlaylist(track, saved.id)
+        }
+        playlistCache[saved.id] = saved
+        saved
     }
 
     suspend fun createPlaylist(name: String, description: String = ""): Playlist = withContext(Dispatchers.IO) {
@@ -505,7 +1001,9 @@ class AudioRepository(
 
     suspend fun getBestNewSongs(): List<Track> = SongUpgradeEngine.upgradeCatalogFast(globalCatalog.getAppleNewSongs(20))
 
-    suspend fun getNewAlbums(): List<Playlist> = globalCatalog.getAppleNewAlbums(15).also { albums ->
+    suspend fun getNewAlbums(): List<Playlist> = globalCatalog.getAppleNewAlbums(15).map { album ->
+        EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(album)
+    }.also { albums ->
         albums.forEach { playlistCache[it.id] = it }
     }
 
@@ -577,7 +1075,7 @@ class AudioRepository(
     suspend fun getJioSaavnTrending(): List<Playlist> = globalCatalog.getJioSaavnTrending()
 
     companion object {
-        private const val MAX_PLAYLIST_CACHE_ENTRIES = 60
+        private const val MAX_PLAYLIST_CACHE_ENTRIES = 160
         private val playlistCache: MutableMap<String, Playlist> = java.util.Collections.synchronizedMap(
             object : LinkedHashMap<String, Playlist>(32, 0.75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Playlist>?): Boolean =

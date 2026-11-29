@@ -17,6 +17,7 @@ data class PlaybackState(
     val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleMode: Boolean = false,
+    val smartShuffleMode: ShuffleMode = ShuffleMode.OFF,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = 0,
@@ -24,6 +25,12 @@ data class PlaybackState(
 ) {
     val progress: Float
         get() = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+enum class ShuffleMode {
+    OFF,
+    SHUFFLE,
+    SMART_SHUFFLE
 }
 
 enum class RepeatMode {

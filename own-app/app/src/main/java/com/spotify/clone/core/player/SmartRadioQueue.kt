@@ -6,7 +6,11 @@ import com.spotify.clone.core.data.SampleCatalog
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
+import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -25,7 +29,9 @@ object SmartRadioQueue {
 
     private const val TAG = "SmartRadioQueue"
     private const val MAX_RECENT_HISTORY = 80
+    private const val MAX_EXTENDER_REC_HISTORY = 160
     private val recentlyPlayedKeys = LinkedHashSet<String>()
+    private val previousRecommendedKeys = LinkedHashSet<String>()
 
     private val ARTIST_SPLIT_REGEX =
         Regex("""[,&/]|\b(?:feat\.?|ft\.?|featuring)\b""", RegexOption.IGNORE_CASE)
@@ -72,8 +78,10 @@ object SmartRadioQueue {
         for (track in candidates) {
             if (EchoRecommendationEngine.isJunkTitle(track.title)) continue
             val key = normalizedSongKey(track.title, track.artistName)
-            val isRecent = synchronized(recentlyPlayedKeys) { key in recentlyPlayedKeys }
-            if (track.id !in existingIds && key !in existingKeys && !isRecent) {
+            val isRecentOrSkipped = synchronized(recentlyPlayedKeys) {
+                key in recentlyPlayedKeys || key in previousRecommendedKeys
+            }
+            if (track.id !in existingIds && key !in existingKeys && !isRecentOrSkipped) {
                 existingIds.add(track.id)
                 existingKeys.add(key)
                 result.add(track)
@@ -83,8 +91,8 @@ object SmartRadioQueue {
     }
 
     /**
-     * Generates a strict same-genre continuation batch ordered with Spotify's artist-spacing
-     * and taste scoring algorithms.
+     * Generates a strict same-genre continuation batch modeled after Spotify's
+     * PlaylistExtender (previousRecUris exclusion) & RadioFormatListService multi-query seeding.
      */
     suspend fun generateRadioContinuationAsync(
         seedTrack: Track,
@@ -95,7 +103,10 @@ object SmartRadioQueue {
     ): List<Track> = withContext(Dispatchers.IO) {
         val effectiveGenre = when {
             lockedGenre != MusicGenre.ALL -> lockedGenre
-            autoMatchGenre -> MusicGenre.inferGenre(seedTrack)
+            autoMatchGenre -> GenreAlbumCreator.detectPlayedSongsGenre(
+                currentTrack = seedTrack,
+                recentlyPlayed = currentQueue.take(6)
+            )
             else -> MusicGenre.ALL
         }
 
@@ -103,23 +114,32 @@ object SmartRadioQueue {
         val onlineMatches = mutableListOf<Track>()
 
         if (repository != null) {
-            val seedArtist = primaryArtist.ifBlank {
-                EchoRecommendationEngine.getOnboardedArtists().firstOrNull().orEmpty()
+            val queriesToFetch = buildList {
+                val seedArtist = primaryArtist.ifBlank {
+                    EchoRecommendationEngine.getOnboardedArtists().firstOrNull().orEmpty()
+                }
+                if (seedArtist.isNotBlank()) add(seedArtist)
+                if (effectiveGenre != MusicGenre.ALL) {
+                    addAll(effectiveGenre.searchQueries.take(3))
+                } else {
+                    add("top hits 2026")
+                }
+            }.distinct()
+
+            val batches = coroutineScope {
+                queriesToFetch.map { query ->
+                    async {
+                        runCatching { repository.search(query) }
+                            .onFailure { Log.w(TAG, "Radio continuation miss ($query): ${it.message}") }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll()
             }
-            if (seedArtist.isNotBlank()) {
-                runCatching { repository.search(seedArtist) }
-                    .onSuccess { onlineMatches.addAll(it) }
-                    .onFailure { Log.w(TAG, "Artist continuation miss: ${it.message}") }
-            }
-            if (effectiveGenre != MusicGenre.ALL) {
-                val genreQuery = effectiveGenre.searchQueries.random()
-                runCatching { repository.search(genreQuery) }
-                    .onSuccess { onlineMatches.addAll(it) }
-                    .onFailure { Log.w(TAG, "Genre continuation miss: ${it.message}") }
-            }
+            batches.forEach { onlineMatches.addAll(it) }
         }
 
-        val combinedPool = (onlineMatches + SampleCatalog.sampleTracks)
+        val persisted = repository?.let { runCatching { it.getAllPersistedTracks() }.getOrDefault(emptyList()) }.orEmpty()
+        val combinedPool = (onlineMatches + persisted + SampleCatalog.sampleTracks)
         val deduped = filterDuplicates(combinedPool, currentQueue, seedTrack.id)
         if (deduped.isEmpty()) return@withContext emptyList()
 
@@ -130,8 +150,8 @@ object SmartRadioQueue {
             deduped.filter { effectiveGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == effectiveGenre }
         }
 
-        // Step 2: Neighbor-genre fallback only if strict pool has fewer than 4 tracks
-        val poolToOrder = if (strictGenrePool.size >= 4 || effectiveGenre == MusicGenre.ALL) {
+        // Step 2: Neighbor-genre fallback only if strict pool has fewer than 6 tracks
+        val poolToOrder = if (strictGenrePool.size >= 6 || effectiveGenre == MusicGenre.ALL) {
             strictGenrePool
         } else {
             val neighbors = effectiveGenre.neighborGenres().toSet()
@@ -141,14 +161,27 @@ object SmartRadioQueue {
             (strictGenrePool + neighborMatches).ifEmpty { deduped }
         }
 
-        // Score & order with Spotify balanced artist-spacing interleave
+        // Score & order with Spotify balanced artist-spacing interleave (deep 12-track batch)
         val ordered = EchoRecommendationEngine.buildSameGenreOrderedQueue(
             seedTrack = seedTrack,
             candidates = poolToOrder,
             targetGenre = effectiveGenre,
-            limit = 7
-        ).drop(1) // Drop seedTrack itself (already playing)
+            limit = 13
+        ).drop(1).take(12)
 
-        ordered.take(6)
+        synchronized(recentlyPlayedKeys) {
+            ordered.forEach { tr ->
+                previousRecommendedKeys.add(normalizedSongKey(tr.title, tr.artistName))
+                if (previousRecommendedKeys.size > MAX_EXTENDER_REC_HISTORY) {
+                    val it = previousRecommendedKeys.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+        }
+
+        ordered
     }
 }

@@ -12,10 +12,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -25,6 +29,13 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.spotify.clone.MainActivity
 import com.spotify.clone.R
 import com.spotify.clone.SpotifyCloneApp
+import com.spotify.clone.core.player.dsp.AdvancedEqualizer
+import com.spotify.clone.core.player.dsp.AutoEqManager
+import com.spotify.clone.core.player.dsp.ClarityProcessor
+import com.spotify.clone.core.player.dsp.DspPreferences
+import com.spotify.clone.core.player.dsp.LoudnessNormalizer
+import com.spotify.clone.core.player.dsp.ParametricEqualizer
+import com.spotify.clone.core.player.dsp.SignalPathInspector
 import com.spotify.clone.core.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,13 +52,32 @@ class PlaybackService : MediaSessionService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    @OptIn(UnstableApi::class)
+    private lateinit var parametricEqualizer: ParametricEqualizer
+    @OptIn(UnstableApi::class)
+    private lateinit var clarityProcessor: ClarityProcessor
+    @OptIn(UnstableApi::class)
+    private lateinit var loudnessNormalizer: LoudnessNormalizer
+    private lateinit var advancedEqualizer: AdvancedEqualizer
+    @OptIn(UnstableApi::class)
+    private lateinit var autoEqManager: AutoEqManager
+
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         SettingsManager.init(this)
+        DspPreferences.init(this)
+        parametricEqualizer = ParametricEqualizer()
+        clarityProcessor = ClarityProcessor()
+        loudnessNormalizer = LoudnessNormalizer()
+        advancedEqualizer = AdvancedEqualizer(this)
+        autoEqManager = AutoEqManager(this, parametricEqualizer).apply { startListening() }
+        SignalPathInspector.refreshStages()
         initializePlayer()
         observeDspSettings()
     }
 
+    @OptIn(UnstableApi::class)
     private fun observeDspSettings() {
         serviceScope.launch {
             SettingsManager.eqUpdateSignal.collectLatest { applyDspSettings() }
@@ -55,12 +85,24 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch {
             SettingsManager.audioNormalization.collectLatest { applyDspSettings() }
         }
+        serviceScope.launch {
+            DspPreferences.dspUpdateSignal.collectLatest { sig ->
+                if (sig > 0L) {
+                    if (::parametricEqualizer.isInitialized) parametricEqualizer.reloadFromPreferences()
+                    if (::clarityProcessor.isInitialized) clarityProcessor.reloadFromPreferences()
+                    if (::loudnessNormalizer.isInitialized) loudnessNormalizer.reloadFromPreferences()
+                    if (::advancedEqualizer.isInitialized) advancedEqualizer.reloadFromPreferences()
+                    if (::autoEqManager.isInitialized) autoEqManager.reloadFromPreferences()
+                }
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
     private fun attachAudioEffects(audioSessionId: Int) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
         releaseAudioEffects()
+        advancedEqualizer.attachToSession(audioSessionId)
         try {
             equalizer = Equalizer(0, audioSessionId)
         } catch (e: Exception) {
@@ -157,7 +199,27 @@ class PlaybackService : MediaSessionService() {
             .setBackBuffer(15_000, true)
             .build()
 
-        player = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(
+                        arrayOf(
+                            parametricEqualizer,
+                            clarityProcessor,
+                            loudnessNormalizer
+                        )
+                    )
+                    .build()
+            }
+        }
+
+        player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -171,6 +233,36 @@ class PlaybackService : MediaSessionService() {
 
                     override fun onAudioSessionIdChanged(audioSessionId: Int) {
                         attachAudioEffects(audioSessionId)
+                    }
+
+                    override fun onTracksChanged(tracks: Tracks) {
+                        val audioFormat = tracks.groups
+                            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                            ?.let { group ->
+                                (0 until group.length)
+                                    .firstOrNull { group.isTrackSelected(it) }
+                                    ?.let { group.getTrackFormat(it) }
+                            }
+                        if (audioFormat != null) {
+                            val codec = audioFormat.sampleMimeType
+                                ?.substringAfter('/')
+                                ?.uppercase()
+                                ?: audioFormat.codecs
+                                ?: "PCM"
+                            val sampleRate = audioFormat.sampleRate.takeIf { it > 0 } ?: 44_100
+                            val bitDepth = when (audioFormat.pcmEncoding) {
+                                C.ENCODING_PCM_24BIT -> 24
+                                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+                                else -> 16
+                            }
+                            val bitrateKbps = (audioFormat.bitrate.takeIf { it > 0 } ?: 320_000) / 1000
+                            SignalPathInspector.updateSource(
+                                codec = codec,
+                                sampleRateHz = sampleRate,
+                                bitDepth = bitDepth,
+                                bitrateKbps = bitrateKbps
+                            )
+                        }
                     }
                 })
                 attachAudioEffects(audioSessionId)
@@ -250,8 +342,15 @@ class PlaybackService : MediaSessionService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    @OptIn(UnstableApi::class)
     override fun onDestroy() {
         serviceScope.cancel()
+        if (::autoEqManager.isInitialized) {
+            autoEqManager.stopListening()
+        }
+        if (::advancedEqualizer.isInitialized) {
+            advancedEqualizer.release()
+        }
         releaseAudioEffects()
         mediaSession?.run {
             player.release()

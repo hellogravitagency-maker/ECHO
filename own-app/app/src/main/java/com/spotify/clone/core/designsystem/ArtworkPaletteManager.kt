@@ -13,6 +13,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
@@ -36,6 +38,36 @@ data class ArtworkColors(
     val backgroundMid: Color,
     val backgroundBottom: Color
 ) {
+    /**
+     * Returns true when the extracted vibrant accent is light enough that dark ink reads safely on top.
+     */
+    fun isLightSurfaceSafe(): Boolean = vibrantAccent.luminance() > 0.45f
+
+    /**
+     * Luminous pastel-tinted top backdrop for Light Mode Now Playing / Lyrics.
+     * Guarantees >= 7:1 contrast for dark ink even when the album art itself is dark.
+     */
+    fun safeLightBackdropTop(baseLight: Color = Color(0xFFFAF9FC)): Color =
+        lerp(baseLight, vibrantAccent, 0.18f)
+
+    /**
+     * Softly tinted mid backdrop for Light Mode Now Playing / Lyrics.
+     */
+    fun safeLightBackdropMid(baseLight: Color = Color(0xFFF5F4FA)): Color =
+        lerp(baseLight, vibrantAccent, 0.08f)
+
+    /**
+     * Primary foreground ink color that always contrasts cleanly with the resolved backdrop.
+     */
+    fun contentOnBackground(isDarkMode: Boolean): Color =
+        if (isDarkMode) Color(0xFFF8F8FC) else Color(0xFF141418)
+
+    /**
+     * Secondary foreground ink color that remains crisp on both light and dark ambient canvases.
+     */
+    fun secondaryContentOnBackground(isDarkMode: Boolean): Color =
+        if (isDarkMode) Color(0xFFC8C5D6) else Color(0xFF525060)
+
     companion object {
         val Default = ArtworkColors(
             dominant = EchoPrismLavender,

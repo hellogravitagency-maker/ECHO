@@ -13,9 +13,14 @@ import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.mvi.UiEvent
 import com.spotify.clone.core.mvi.UiState
 import com.spotify.clone.core.player.MusicController
+import com.spotify.clone.core.profile.UserProfileManager
+import com.spotify.clone.core.recommendation.AiDjState
 import com.spotify.clone.core.recommendation.DailyFeedCoordinator
+import com.spotify.clone.core.recommendation.DjPersona
+import com.spotify.clone.core.recommendation.EchoAiDjEngine
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
+import com.spotify.clone.core.recommendation.LikedAlbumShelfItem
 import com.spotify.clone.core.recommendation.MlTrackPrediction
 import com.spotify.clone.core.recommendation.SongUpgradeEngine
 import com.spotify.clone.core.recommendation.SongUpgradeStats
@@ -59,7 +64,13 @@ data class HomeState(
     val timeFlowTracks: List<Track> = emptyList(),
     val quickPicks: List<Playlist> = emptyList(),
     val featuredPlaylists: List<Playlist> = emptyList(),
+    val madeForYouPlaylists: List<Playlist> = emptyList(),
     val newAlbums: List<Playlist> = emptyList(),
+    val albumsFeaturingLikes: List<LikedAlbumShelfItem> = emptyList(),
+    val daylistPlaylist: Playlist? = null,
+    val discoverWeeklyPlaylist: Playlist? = null,
+    val releaseRadarPlaylist: Playlist? = null,
+    val aiDjState: AiDjState = AiDjState(),
     val trendingTracks: List<Track> = emptyList(),
     val upgradedTracks: List<Track> = emptyList(),
     val upgradeStats: SongUpgradeStats = SongUpgradeStats(),
@@ -76,6 +87,13 @@ sealed interface HomeEvent : UiEvent {
     data class PlayPlaylist(val playlist: Playlist) : HomeEvent
     data class StartArtistRadio(val artist: Artist) : HomeEvent
     data class PlayHero(val banner: EditorialBanner) : HomeEvent
+    data class DismissRecommendation(val track: Track) : HomeEvent
+    data object LaunchAiDj : HomeEvent
+    data class PromptAiDj(val prompt: String) : HomeEvent
+    data class SelectDjPersona(val persona: DjPersona) : HomeEvent
+    data object ToggleDjVoice : HomeEvent
+    data object NextDjSegment : HomeEvent
+    data object PlayDjSegment : HomeEvent
 }
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
@@ -106,6 +124,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         EchoRecommendationEngine.init(application)
+        EchoAiDjEngine.initTts(application)
         observeTasteStreams()
         observeUpgradeStats()
         scheduleMidnightRollover()
@@ -173,8 +192,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val exploreRaw = buildExploreGems(pool, upgradedFavs, upgradedRecent, recsRaw.map { it.track })
                     val timeBucket = EchoRecommendationEngine.getTimeOfDayBucket()
                     val timeFlowRaw = buildTimeFlowTracks(pool, upgradedFavs, upgradedRecent, timeBucket)
-                    val mergedPlaylists = (dailyMixes + lastRawPlaylists).distinctBy { it.id }
-                    AudioRepository.registerGeneratedPlaylists(dailyMixes + genreHubs + moodMixes)
+                    val albumsFromLikes = EchoRecommendationEngine.generateAlbumsFeaturingLikes(
+                        favorites = upgradedFavs,
+                        recentlyPlayed = upgradedRecent,
+                        catalogPool = pool,
+                        existingAlbums = currentSnapshot.newAlbums,
+                        limit = 10
+                    )
+                    val daylist = EchoRecommendationEngine.generateDaylistPlaylist(
+                        recentlyPlayed = upgradedRecent,
+                        favorites = upgradedFavs,
+                        catalogPool = pool,
+                        timeBucket = timeBucket
+                    )
+                    val todayKey = DailyFeedCoordinator.formatDateKey()
+                    val (discoverWeekly, releaseRadar, madeForYouList) = buildMadeForYouMixes(
+                        todayKey = todayKey,
+                        dailyMixes = dailyMixes,
+                        daylist = daylist,
+                        newSongs = currentSnapshot.newSongsToday.map(syncFav),
+                        exploreGems = exploreRaw.map { it.track }
+                    )
+                    val mergedPlaylists = (madeForYouList + lastRawPlaylists).distinctBy { it.id }
+                    AudioRepository.registerGeneratedPlaylists(
+                        listOfNotNull(daylist, discoverWeekly, releaseRadar) +
+                            dailyMixes + genreHubs + moodMixes + albumsFromLikes.map { it.playlist }
+                    )
 
                     val deduped = deduplicateHomeShelves(
                         recent = upgradedRecent,
@@ -206,44 +249,86 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         limit = 16
                     ) + currentSnapshot.artists).distinctBy { it.name.lowercase(Locale.ROOT).trim() }.take(18)
 
-                    Triple(
-                        Triple(deduped, upgradedFavs, syncFav),
-                        Triple(recsRaw, likedLabel, subtitle),
-                        Triple(Triple(genreHubs, moodMixes, timeLabel), Triple(quickPicks, mergedPlaylists, banners), optimizedArtists)
+                    val djSegments = EchoAiDjEngine.buildDjSession(
+                        persona = currentSnapshot.aiDjState.selectedPersona,
+                        userName = UserProfileManager.userName.value,
+                        favorites = upgradedFavs,
+                        recentlyPlayed = upgradedRecent,
+                        catalogPool = pool,
+                        customPrompt = currentSnapshot.aiDjState.lastPrompt
                     )
-                }
 
-                val (deduped, upgradedFavs, syncFav) = computed.first
-                val (_, likedLabel, subtitle) = computed.second
-                val (shelves, playlistsAndBanners, optimizedArtists) = computed.third
-                val (genreHubs, moodMixes, timeLabel) = shelves
-                val (quickPicks, mergedPlaylists, banners) = playlistsAndBanners
-
-                _uiState.update { current ->
-                    current.copy(
-                        recentlyPlayed = deduped.recent,
-                        favoriteTracks = upgradedFavs,
-                        newSongsToday = current.newSongsToday.map(syncFav).ifEmpty { deduped.newSongs },
-                        trendingTracks = current.trendingTracks.map(syncFav).ifEmpty { deduped.trending },
-                        upgradedTracks = current.upgradedTracks.map(syncFav),
-                        recommendedItems = deduped.recs,
-                        recommendedTracks = deduped.recs.map { it.track },
-                        recommendedSubtitle = subtitle,
-                        likedAnchorSubtitle = likedLabel,
-                        likedInspiredTracks = deduped.liked,
-                        genreHubs = genreHubs,
-                        moodMixes = moodMixes,
-                        exploreGems = deduped.explore,
-                        timeFlowTitle = timeLabel,
-                        timeFlowTracks = deduped.timeFlow,
-                        quickPicks = quickPicks,
-                        featuredPlaylists = mergedPlaylists,
-                        editorialBanners = banners.ifEmpty { current.editorialBanners },
-                        artists = optimizedArtists.ifEmpty { current.artists }
-                    )
+                    _uiState.update { current ->
+                        current.copy(
+                            recentlyPlayed = deduped.recent,
+                            favoriteTracks = upgradedFavs,
+                            newSongsToday = current.newSongsToday.map(syncFav).ifEmpty { deduped.newSongs },
+                            trendingTracks = current.trendingTracks.map(syncFav).ifEmpty { deduped.trending },
+                            upgradedTracks = current.upgradedTracks.map(syncFav),
+                            recommendedItems = deduped.recs,
+                            recommendedTracks = deduped.recs.map { it.track },
+                            recommendedSubtitle = subtitle,
+                            likedAnchorSubtitle = likedLabel,
+                            likedInspiredTracks = deduped.liked,
+                            genreHubs = genreHubs,
+                            moodMixes = moodMixes,
+                            exploreGems = deduped.explore,
+                            timeFlowTitle = timeLabel,
+                            timeFlowTracks = deduped.timeFlow,
+                            quickPicks = quickPicks,
+                            featuredPlaylists = mergedPlaylists,
+                            madeForYouPlaylists = madeForYouList,
+                            albumsFeaturingLikes = albumsFromLikes,
+                            daylistPlaylist = daylist ?: current.daylistPlaylist,
+                            discoverWeeklyPlaylist = discoverWeekly ?: current.discoverWeeklyPlaylist,
+                            releaseRadarPlaylist = releaseRadar ?: current.releaseRadarPlaylist,
+                            aiDjState = current.aiDjState.copy(segments = djSegments),
+                            editorialBanners = banners.ifEmpty { current.editorialBanners },
+                            artists = optimizedArtists.ifEmpty { current.artists }
+                        )
+                    }
+                    Unit
                 }
             }
         }
+    }
+
+    private fun buildMadeForYouMixes(
+        todayKey: String,
+        dailyMixes: List<Playlist>,
+        daylist: Playlist?,
+        newSongs: List<Track>,
+        exploreGems: List<Track>
+    ): Triple<Playlist?, Playlist?, List<Playlist>> {
+        val discoverMix = dailyMixes.firstOrNull { it.id.startsWith("daily_mix_discover_") }
+        val discoverTracks = (discoverMix?.tracks.orEmpty() + exploreGems).distinctBy { it.id }.take(20)
+        val discoverWeekly = if (discoverTracks.isNotEmpty()) {
+            Playlist(
+                id = "discover_weekly_$todayKey",
+                name = "Discover Weekly",
+                description = "Your weekly mixtape of fresh music. Enjoy new music and deep cuts picked for you.",
+                coverArtUrl = discoverTracks.first().coverArtUrl,
+                ownerName = "Updated weekly",
+                tracks = discoverTracks
+            )
+        } else null
+
+        val radarTracks = newSongs.distinctBy { it.id }.take(20)
+        val releaseRadar = if (radarTracks.isNotEmpty()) {
+            Playlist(
+                id = "release_radar_$todayKey",
+                name = "Release Radar",
+                description = "Catch all the latest music from artists you listen to and follow.",
+                coverArtUrl = radarTracks.first().coverArtUrl,
+                ownerName = "New releases for you",
+                tracks = radarTracks
+            )
+        } else null
+
+        val mixes = dailyMixes.filter { !it.id.startsWith("daily_mix_discover_") }
+        val ordered = (listOfNotNull(discoverWeekly, releaseRadar, daylist) + mixes)
+            .distinctBy { it.id }
+        return Triple(discoverWeekly, releaseRadar, ordered)
     }
 
     private fun observeUpgradeStats() {
@@ -527,7 +612,38 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val timeBucket = EchoRecommendationEngine.getTimeOfDayBucket()
                     val timeFlowRaw = buildTimeFlowTracks(combinedPool, favorites, recent, timeBucket)
                     val trendingRaw = SongUpgradeEngine.upgradeCatalogFast(topTracks)
-                    AudioRepository.registerGeneratedPlaylists(dailyMixes + genreHubs + moodMixes)
+                    val customAlbums = runCatching { repository.getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
+                    val alignedNewAlbums = (customAlbums + newAlbums)
+                        .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
+                        .distinctBy { it.name.lowercase().trim() }
+
+                    val albumsFromLikes = EchoRecommendationEngine.generateAlbumsFeaturingLikes(
+                        favorites = favorites,
+                        recentlyPlayed = recent,
+                        catalogPool = combinedPool,
+                        existingAlbums = alignedNewAlbums,
+                        limit = 10
+                    ).map { item ->
+                        item.copy(playlist = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(item.playlist))
+                    }
+                    val daylist = EchoRecommendationEngine.generateDaylistPlaylist(
+                        recentlyPlayed = recent,
+                        favorites = favorites,
+                        catalogPool = combinedPool,
+                        timeBucket = timeBucket,
+                        dailySeed = todaySeed
+                    )
+                    val (discoverWeekly, releaseRadar, madeForYouList) = buildMadeForYouMixes(
+                        todayKey = todayKey,
+                        dailyMixes = dailyMixes,
+                        daylist = daylist,
+                        newSongs = mlNewSongsRaw.ifEmpty { rawNewSongs },
+                        exploreGems = exploreRaw.map { it.track }
+                    )
+                    AudioRepository.registerGeneratedPlaylists(
+                        listOfNotNull(daylist, discoverWeekly, releaseRadar) +
+                            dailyMixes + genreHubs + moodMixes + albumsFromLikes.map { it.playlist }
+                    )
 
                     val deduped = deduplicateHomeShelves(
                         recent = recent,
@@ -545,58 +661,61 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         dailyMixes = dailyMixes
                     ) + repository.getEditorialBanners()).distinctBy { it.title.lowercase() }
 
-                    val mergedPlaylists = (dailyMixes + playlists).distinctBy { it.id }
+                    val mergedPlaylists = (madeForYouList + playlists).distinctBy { it.id }
                     val quickPicks = buildQuickPicks(favorites, dailyMixes, playlists)
                     val preferredGenre = EchoRecommendationEngine.getTopPreferredGenre(recent, favorites)
-
-                    Triple(
-                        Triple(combinedPool, deduped, Triple(likedLabel, genreHubs, moodMixes)),
-                        Triple(timeBucket, banners, mergedPlaylists),
-                        Triple(quickPicks, preferredGenre, Unit)
+                    val djSegments = EchoAiDjEngine.buildDjSession(
+                        persona = _uiState.value.aiDjState.selectedPersona,
+                        userName = UserProfileManager.userName.value,
+                        favorites = favorites,
+                        recentlyPlayed = recent,
+                        catalogPool = combinedPool,
+                        customPrompt = _uiState.value.aiDjState.lastPrompt
                     )
-                }
 
-                val (poolAndShelves, bannerAndPlaylist, quickAndGenre) = computed
-                val (combinedPool, deduped, labelsAndHubs) = poolAndShelves
-                val (likedLabel, genreHubs, moodMixes) = labelsAndHubs
-                val (timeBucket, banners, mergedPlaylists) = bannerAndPlaylist
-                val (quickPicks, preferredGenre, _) = quickAndGenre
-                lastCatalogPool = combinedPool
+                    _uiState.update { current ->
+                        current.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = null,
+                            dailyDateLabel = DailyFeedCoordinator.friendlyDateLabel(),
+                            lastUpdatedDateKey = todayKey,
+                            editorialBanners = banners,
+                            recommendedItems = deduped.recs,
+                            recommendedTracks = deduped.recs.map { it.track },
+                            recommendedSubtitle = "${preferredGenre.displayName} • ${timeBucket.label}",
+                            newSongsToday = deduped.newSongs,
+                            likedAnchorSubtitle = likedLabel,
+                            likedInspiredTracks = deduped.liked,
+                            genreHubs = genreHubs,
+                            moodMixes = moodMixes,
+                            exploreGems = deduped.explore,
+                            timeFlowTitle = timeBucket.label,
+                            timeFlowTracks = deduped.timeFlow,
+                            quickPicks = quickPicks,
+                            featuredPlaylists = mergedPlaylists,
+                            madeForYouPlaylists = madeForYouList,
+                            albumsFeaturingLikes = albumsFromLikes,
+                            daylistPlaylist = daylist ?: current.daylistPlaylist,
+                            discoverWeeklyPlaylist = discoverWeekly ?: current.discoverWeeklyPlaylist,
+                            releaseRadarPlaylist = releaseRadar ?: current.releaseRadarPlaylist,
+                            aiDjState = current.aiDjState.copy(segments = djSegments),
+                            trendingTracks = deduped.trending,
+                            newAlbums = alignedNewAlbums.ifEmpty { playlists.drop(2) },
+                            artists = artists
+                        )
+                    }
+                    lastCatalogPool = combinedPool
+                    deduped
+                }
 
                 DailyFeedCoordinator.markDailyRefreshed()
-
-                _uiState.update { current ->
-                    current.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = null,
-                        dailyDateLabel = DailyFeedCoordinator.friendlyDateLabel(),
-                        lastUpdatedDateKey = todayKey,
-                        editorialBanners = banners,
-                        recommendedItems = deduped.recs,
-                        recommendedTracks = deduped.recs.map { it.track },
-                        recommendedSubtitle = "${preferredGenre.displayName} • ${timeBucket.label}",
-                        newSongsToday = deduped.newSongs,
-                        likedAnchorSubtitle = likedLabel,
-                        likedInspiredTracks = deduped.liked,
-                        genreHubs = genreHubs,
-                        moodMixes = moodMixes,
-                        exploreGems = deduped.explore,
-                        timeFlowTitle = timeBucket.label,
-                        timeFlowTracks = deduped.timeFlow,
-                        quickPicks = quickPicks,
-                        featuredPlaylists = mergedPlaylists,
-                        trendingTracks = deduped.trending,
-                        newAlbums = newAlbums.ifEmpty { playlists.drop(2) },
-                        artists = artists
-                    )
-                }
                 cachedHomeState = _uiState.value
                 cachedDateKey = todayKey
 
                 // Stage 2: Automatic Background Song Upgrade Pass (320kbps Studio + HD metadata + Room DB)
                 triggerBackgroundSongUpgrade(
-                    candidates = deduped.newSongs + favorites + deduped.recent + deduped.recs.map { it.track }
+                    candidates = computed.newSongs + favorites + computed.recent + computed.recs.map { it.track }
                 )
             } catch (e: Exception) {
                 _uiState.update {
@@ -702,6 +821,76 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            is HomeEvent.DismissRecommendation -> {
+                EchoRecommendationEngine.dismissRecommendation(event.track)
+                _uiState.update { cur ->
+                    val notDismissed: (Track) -> Boolean = { it.id != event.track.id }
+                    cur.copy(
+                        recommendedItems = cur.recommendedItems.filter { notDismissed(it.track) },
+                        recommendedTracks = cur.recommendedTracks.filter(notDismissed),
+                        newSongsToday = cur.newSongsToday.filter(notDismissed),
+                        likedInspiredTracks = cur.likedInspiredTracks.filter(notDismissed),
+                        exploreGems = cur.exploreGems.filter { notDismissed(it.track) },
+                        timeFlowTracks = cur.timeFlowTracks.filter(notDismissed)
+                    )
+                }
+            }
+            is HomeEvent.LaunchAiDj -> rebuildAndActivateDj(customPrompt = _uiState.value.aiDjState.lastPrompt, playImmediately = false)
+            is HomeEvent.PromptAiDj -> rebuildAndActivateDj(customPrompt = event.prompt, playImmediately = true)
+            is HomeEvent.SelectDjPersona -> {
+                _uiState.update { it.copy(aiDjState = it.aiDjState.copy(selectedPersona = event.persona)) }
+                rebuildAndActivateDj(customPrompt = _uiState.value.aiDjState.lastPrompt, playImmediately = false)
+            }
+            is HomeEvent.ToggleDjVoice -> {
+                val nowVoice = !_uiState.value.aiDjState.voiceEnabled
+                if (!nowVoice) EchoAiDjEngine.stopSpeaking()
+                _uiState.update { it.copy(aiDjState = it.aiDjState.copy(voiceEnabled = nowVoice)) }
+            }
+            is HomeEvent.NextDjSegment -> {
+                val dj = _uiState.value.aiDjState
+                if (dj.segments.isNotEmpty()) {
+                    val nextIdx = (dj.activeSegmentIndex + 1) % dj.segments.size
+                    _uiState.update { it.copy(aiDjState = it.aiDjState.copy(activeSegmentIndex = nextIdx)) }
+                    playActiveDjBlock(playAudio = true)
+                }
+            }
+            is HomeEvent.PlayDjSegment -> playActiveDjBlock(playAudio = true)
+        }
+    }
+
+    private fun rebuildAndActivateDj(customPrompt: String, playImmediately: Boolean) {
+        val current = _uiState.value
+        val pool = (lastCatalogPool + current.recommendedTracks + current.newSongsToday + current.trendingTracks + SampleCatalog.sampleTracks)
+            .distinctBy { it.id }
+        val segments = EchoAiDjEngine.buildDjSession(
+            persona = current.aiDjState.selectedPersona,
+            userName = UserProfileManager.userName.value,
+            favorites = current.favoriteTracks,
+            recentlyPlayed = current.recentlyPlayed,
+            catalogPool = pool,
+            customPrompt = customPrompt
+        )
+        _uiState.update {
+            it.copy(
+                aiDjState = it.aiDjState.copy(
+                    isActive = true,
+                    activeSegmentIndex = 0,
+                    segments = segments,
+                    lastPrompt = customPrompt
+                )
+            )
+        }
+        if (playImmediately) playActiveDjBlock(playAudio = true)
+    }
+
+    private fun playActiveDjBlock(playAudio: Boolean) {
+        val dj = _uiState.value.aiDjState
+        val seg = dj.segments.getOrNull(dj.activeSegmentIndex) ?: return
+        if (dj.voiceEnabled) {
+            EchoAiDjEngine.speakCommentary(seg.commentary, dj.selectedPersona)
+        }
+        if (playAudio && seg.tracks.isNotEmpty()) {
+            musicController.playTrack(seg.tracks.first(), seg.tracks)
         }
     }
 }

@@ -1,51 +1,51 @@
 package com.spotify.clone.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import com.spotify.clone.core.designsystem.EchoArtworkImage
 import com.spotify.clone.core.designsystem.EchoRadius
 import com.spotify.clone.core.designsystem.EchoTonalIconBadge
+import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.legal.GravitLegalCatalog
+import com.spotify.clone.core.model.LyricsSyncType
+import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.player.automix.CamelotKey
+import com.spotify.clone.core.player.automix.TrackAnalyzer
+import java.util.Locale
 
 /**
- * Song Credits & Studio Metadata Sheet (Inspired by Apple Music & Tidal):
- * Displays detailed acoustic engineering, performance, writing, and production credits.
+ * Song Credits & Liner Notes Sheet (Apple Music & Spotify style):
+ * Cleanly presents artist, release, source, audio profile, and scannable Sound Code.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,94 +54,81 @@ fun SongCreditsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
-    val cardBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val textPrimary = MaterialTheme.colorScheme.onSurface
-    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = MaterialTheme.colorScheme
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = EchoRadius.xl, topEnd = EchoRadius.xl),
-        containerColor = sheetBg
+        containerColor = colors.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 36.dp)
                 .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 EchoTonalIconBadge(icon = Icons.Outlined.Info, size = 42.dp, iconSize = 22.dp)
-
-                Spacer(modifier = Modifier.width(14.dp))
-
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Song Credits & Liner Notes",
-                        color = textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "Song Credits",
+                        color = colors.onSurface,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Track metadata & playback source",
-                        color = textSecondary,
-                        fontSize = 12.5.sp
+                        text = "Artists, release info, and Sound Code",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Track Card
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cardBg)
-                    .padding(14.dp)
+                    .clip(RoundedCornerShape(EchoRadius.lg))
+                    .background(colors.surfaceContainerHigh)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AsyncImage(
-                        model = track.coverArtUrl,
-                        contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(60.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                EchoArtworkImage(
+                    imageUrl = track.coverArtUrl,
+                    contentDescription = track.title,
+                    seedKey = "${track.title}_${track.artistName}",
+                    iconSize = 26.dp,
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = colors.onSurface,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-
-                    Spacer(modifier = Modifier.width(14.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            color = textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = track.artistName,
-                            color = primaryColor,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Text(
+                        text = track.artistName,
+                        color = colors.primary,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (track.albumName.isNotBlank()) {
                         Text(
                             text = track.albumName,
-                            color = textSecondary,
-                            fontSize = 12.sp,
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -149,58 +136,58 @@ fun SongCreditsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
             val sourceLabel = when {
-                track.id.startsWith("local_") || track.mediaUri.startsWith("content://") -> "Local Device Audio"
-                track.mediaUri.startsWith("file://") -> "Downloaded Offline"
-                track.id.startsWith("saavn_") || track.mediaUri.contains("saavn", ignoreCase = true) -> "JioSaavn Stream"
-                track.id.startsWith("audius_") || track.mediaUri.contains("audius", ignoreCase = true) -> "Audius Network"
-                else -> "Cloud Stream"
-            }
-            val formatLabel = when {
-                track.mediaUri.contains(".m4a", ignoreCase = true) || track.mediaUri.contains(".mp4", ignoreCase = true) -> "AAC / MP4"
-                track.mediaUri.contains(".mp3", ignoreCase = true) -> "MP3"
-                track.mediaUri.startsWith("content://") -> "On-Device MediaStore"
-                track.mediaUri.isBlank() -> "Pending Resolution"
-                else -> "Adaptive Stream"
+                track.id.startsWith("local_") || track.mediaUri.startsWith("content://") -> "On this device"
+                track.mediaUri.startsWith("file://") -> "Downloaded offline"
+                else -> "Streaming"
             }
             val durationLabel = if (track.durationMs > 0L) {
                 val totalSec = track.durationMs / 1000L
-                String.format(java.util.Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
+                String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
             } else {
                 "Unknown"
             }
             val syncLabel = when (track.lyricsSyncType) {
-                com.spotify.clone.core.model.LyricsSyncType.SYLLABLE_SYNCED -> "Syllable-Synced"
-                com.spotify.clone.core.model.LyricsSyncType.LINE_SYNCED -> "Line-Synced"
-                com.spotify.clone.core.model.LyricsSyncType.UNSYNCED -> "Unsynced Text"
-                com.spotify.clone.core.model.LyricsSyncType.NONE -> "Remote Lookup / Unavailable"
+                LyricsSyncType.SYLLABLE_SYNCED -> "Word-by-word synced"
+                LyricsSyncType.LINE_SYNCED -> "Line-by-line synced"
+                LyricsSyncType.UNSYNCED -> "Text lyrics"
+                LyricsSyncType.NONE -> "Auto lookup"
             }
 
-            CreditSection("PERFORMED BY", listOf(
-                "Artist(s)" to track.artistName.ifBlank { "Unknown Artist" },
-                "Album / Release" to track.albumName.ifBlank { "Single" },
-                "Content Rating" to if (track.isExplicit) "Explicit" else "Clean"
-            ), textPrimary, textSecondary)
+            val inferredGenre = MusicGenre.inferGenre(track).displayName
+            val audioProfile = TrackAnalyzer.analyze(track)
+            val modeLabel = if (audioProfile.camelotKey.mode == CamelotKey.Mode.B) "Major" else "Minor"
 
-            CreditSection("SOURCE & PLAYBACK", listOf(
-                "Stream Source" to sourceLabel,
-                "Audio Format" to formatLabel,
-                "Duration" to durationLabel,
-                "Track ID" to track.id
-            ), textPrimary, textSecondary)
+            CreditGroup(
+                title = "CREDITS",
+                items = listOf(
+                    "Artist" to track.artistName.ifBlank { "Unknown Artist" },
+                    "Album" to track.albumName.ifBlank { "Single" },
+                    "Release" to track.releaseYear.ifBlank { "Catalog" },
+                    "Rating" to if (track.isExplicit) "Explicit" else "Clean"
+                )
+            )
 
-            val inferredGenre = com.spotify.clone.core.model.MusicGenre.inferGenre(track).displayName
-            CreditSection("LYRICS & CLASSIFICATION", listOf(
-                "Genre" to inferredGenre,
-                "Lyrics Sync" to syncLabel
-            ), textPrimary, textSecondary)
+            CreditGroup(
+                title = "SONG DETAILS",
+                items = listOf(
+                    "Genre" to inferredGenre,
+                    "Duration" to durationLabel,
+                    "Tempo" to "${audioProfile.bpm.toInt()} BPM · $modeLabel",
+                    "Lyrics" to syncLabel,
+                    "Source" to sourceLabel
+                )
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            EchoScannableBarcode(
+                trackId = track.id,
+                trackTitle = track.title,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Text(
-                text = "${com.spotify.clone.core.legal.GravitLegalCatalog.COPYRIGHT_NOTICE} Player UI & metadata layout belong to GRAVIT; recordings, lyrics, and artwork remain copyright of their respective rights holders.",
-                color = textSecondary,
+                text = "${GravitLegalCatalog.COPYRIGHT_NOTICE} Recordings, lyrics, and artwork belong to their respective rights holders.",
+                color = colors.onSurfaceVariant,
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp
             )
@@ -209,46 +196,59 @@ fun SongCreditsSheet(
 }
 
 @Composable
-private fun CreditSection(
+private fun CreditGroup(
     title: String,
-    items: List<Pair<String, String>>,
-    textPrimary: Color,
-    textSecondary: Color
+    items: List<Pair<String, String>>
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = title,
-            color = textSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.1.sp
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+            ),
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        items.forEach { (role, name) ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = role,
-                    color = textSecondary,
-                    fontSize = 13.sp
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = name,
-                    color = textPrimary,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(EchoRadius.lg))
+                .background(colors.surfaceContainerHigh.copy(alpha = 0.65f))
+        ) {
+            items.forEachIndexed { idx, (role, value) ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        color = colors.outlineVariant.copy(alpha = 0.35f),
+                        thickness = 0.6.dp,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = role,
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = value,
+                        color = colors.onSurface,
+                        style = MaterialTheme.typography.bodyMedium.tabularFigures().copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        HorizontalDivider(color = textSecondary.copy(alpha = 0.15f))
     }
 }

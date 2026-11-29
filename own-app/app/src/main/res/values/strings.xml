@@ -10,8 +10,62 @@
     <string name="now_playing">Now Playing</string>
     <string name="queue_title">Queue</string>
     <string name="lyrics_title">Lyrics</string>
+    <string name="settings_title">Settings</string>
+
+    <!-- Playback & Common Actions -->
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_play_pause">Play or Pause</string>
+    <string name="action_next">Next</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_back">Back</string>
+    <string name="action_shuffle">Shuffle</string>
+    <string name="action_repeat">Repeat</string>
+    <string name="action_like">Like</string>
+    <string name="action_share">Share</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_apply">Apply</string>
+
+    <!-- Widgets -->
     <string name="widget_compact_name">echo Compact Player</string>
     <string name="widget_compact_description">Control current playback with quick previous, play/pause, and next actions.</string>
     <string name="widget_expanded_name">echo Expanded Player</string>
     <string name="widget_expanded_description">Large artwork, progress scrubber, and rich playback controls for your home screen.</string>
+    <string name="widget_strip_name">echo Playback Strip</string>
+    <string name="widget_strip_description">Slim 4x1 playback bar with track details and quick transport controls.</string>
+    <string name="widget_glass_name">echo Liquid Glass</string>
+    <string name="widget_glass_description">Translucent 2x2 glassmorphic player card for your home screen.</string>
+    <string name="widget_circular_name">echo Vinyl Circle</string>
+    <string name="widget_circular_description">Compact 2x2 circular artwork and play/pause widget.</string>
+    <string name="widget_library_name">echo Library Hub</string>
+    <string name="widget_library_description">4x2 player with quick shortcuts to Home, Search, and Library.</string>
+
+    <!-- Music Recognition -->
+    <string name="recognition_title">Identify Music</string>
+    <string name="recognition_tap_to_listen">Tap to identify music playing nearby</string>
+    <string name="recognition_listening_seconds">Listening… %1$ds</string>
+    <string name="recognition_identifying">Identifying track…</string>
+    <string name="recognition_no_match">No match found. Try moving closer to the audio source.</string>
+    <string name="recognition_try_again">Listen Again</string>
+
+    <!-- Theme & Appearance -->
+    <string name="theme_liquid_glass">Liquid Glass</string>
+    <string name="theme_amoled_mode">AMOLED Pure Black</string>
+    <string name="theme_monochrome_mode">Monochrome Mode</string>
+    <string name="theme_custom_accent">Custom Accent Color</string>
+    <string name="theme_accent_presets">Accent Presets</string>
+    <string name="theme_hsl_hue">Hue</string>
+    <string name="theme_hsl_saturation">Saturation</string>
+    <string name="theme_hsl_lightness">Lightness</string>
+    <string name="nav_style_title">Navigation Bar Style</string>
+    <string name="nav_style_liquid_pill">Liquid Pill</string>
+    <string name="nav_style_material_dock">Material Dock</string>
+    <string name="nav_style_hidden">Hidden</string>
+
+    <!-- Android Auto & Cast -->
+    <string name="auto_home_mixes">Home Mixes</string>
+    <string name="auto_liked_songs">Liked Songs</string>
+    <string name="auto_playlists">Playlists</string>
+    <string name="cast_connect">Cast to Device</string>
+    <string name="cast_disconnect">Disconnect Cast</string>
 </resources>

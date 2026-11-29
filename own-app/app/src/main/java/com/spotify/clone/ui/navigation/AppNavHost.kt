@@ -1,98 +1,113 @@
 package com.spotify.clone.ui.navigation
 
 import android.content.Intent
+import android.os.SystemClock
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
+import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.compose.LocalOwnersProvider
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.spotify.clone.core.data.AudioRepository
-import com.spotify.clone.core.data.SampleCatalog
-import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.update.AppUpdateManager
 import com.spotify.clone.core.update.UpdateInfo
 import com.spotify.clone.ui.artist.ArtistDetailScreen
+import com.spotify.clone.ui.common.ExpressiveMotion
+import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.AppUpdateDialog
-import com.spotify.clone.ui.components.EchoBottomNavBar
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
-import com.spotify.clone.ui.components.MiniPlayerBar
-import com.spotify.clone.ui.components.NavigationTab
+import com.spotify.clone.ui.discover.DiscoverScreen
+import com.spotify.clone.ui.generate.GenerateScreen
+import com.spotify.clone.ui.genres.GenresScreen
 import com.spotify.clone.ui.home.HomeEvent
-import com.spotify.clone.ui.home.HomeScreen
+import com.spotify.clone.ui.home.HomeSectionsScreen
 import com.spotify.clone.ui.home.HomeViewModel
-import com.spotify.clone.ui.library.LibraryScreen
 import com.spotify.clone.ui.library.LibraryViewModel
+import com.spotify.clone.ui.moods.MoodsScreen
 import com.spotify.clone.ui.onboarding.OnboardingScreen
-import com.spotify.clone.ui.player.NowPlayingScreen
+import com.spotify.clone.ui.player.PlayerHost
 import com.spotify.clone.ui.playlist.PlaylistDetailScreen
+import com.spotify.clone.ui.podcast.PodcastShowScreen
+import com.spotify.clone.ui.podcast.PodcastsScreen
+import com.spotify.clone.ui.recognition.RecognitionScreen
 import com.spotify.clone.ui.search.SearchScreen
 import com.spotify.clone.ui.search.SearchViewModel
 import com.spotify.clone.ui.settings.SettingsScreen
+import com.spotify.clone.ui.shell.MainShell
+import com.spotify.clone.ui.social.JamScreen
+import com.spotify.clone.ui.stats.ListeningStatsScreen
+import kotlinx.coroutines.launch
 import java.net.URLDecoder
+
+private var lastPopTimeMs = 0L
+
+/**
+ * Safely pops the back stack matching LastWave's NavGraph.safePopBackStack:
+ * prevents popping root screens, ignores stale entries, and debounces rapid taps (<300ms).
+ */
+private fun NavController.safePopBackStack(fromEntry: NavBackStackEntry? = null): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastPopTimeMs < 300L) return false
+    val current = currentDestination?.route
+    if (current == null || current == Screen.MainShell.route || current == Screen.Onboarding.route) {
+        return false
+    }
+    if (fromEntry != null) {
+        if (currentBackStackEntry != fromEntry) return false
+        if (!fromEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
+    }
+    if (previousBackStackEntry == null) return false
+    val currentEntry = currentBackStackEntry
+    if (currentEntry != null && !currentEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        return false
+    }
+    lastPopTimeMs = now
+    return popBackStack()
+}
 
 @Composable
 fun AppNavHost(
     pendingIntent: Intent? = null,
     onIntentHandled: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
     val musicController = remember { MusicController.getInstance(context) }
     val repository = remember { AudioRepository(context) }
-    val isReducedMotion = LocalReducedMotion.current
 
     var isPlayerExpanded by remember { mutableStateOf(false) }
-    var homeScrollTrigger by remember { mutableLongStateOf(0L) }
-    var searchScrollTrigger by remember { mutableLongStateOf(0L) }
-    var libraryScrollTrigger by remember { mutableLongStateOf(0L) }
+    var requestedTabIndex by remember { mutableStateOf<Int?>(null) }
     var availableLiveUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var hasCheckedUpdateInSession by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -105,8 +120,7 @@ fun AppNavHost(
                 coroutineScope.launch {
                     runCatching {
                         val installedVer = AppUpdateManager.getInstalledVersionName(context)
-                        val result = AppUpdateManager.checkForUpdates(context, installedVer)
-                        result.getOrNull()?.let { update ->
+                        AppUpdateManager.checkForUpdates(context, installedVer).getOrNull()?.let { update ->
                             availableLiveUpdate = update
                         }
                     }
@@ -117,50 +131,12 @@ fun AppNavHost(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = isPlayerExpanded) {
-        isPlayerExpanded = false
-    }
-
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Screen.Home.route
-    val tabRoutes = remember { setOf(Screen.Home.route, Screen.Search.route, Screen.Library.route) }
-    var activeTabRoute by remember { mutableStateOf(NavigationTab.HOME.route) }
-    LaunchedEffect(currentRoute) {
-        if (currentRoute in tabRoutes) {
-            activeTabRoute = currentRoute
-        }
-    }
+    val currentRoute = navBackStackEntry?.destination?.route ?: Screen.MainShell.route
 
     val homeViewModel: HomeViewModel = viewModel()
     val searchViewModel: SearchViewModel = viewModel()
     val libraryViewModel: LibraryViewModel = viewModel()
-
-    fun navigateToTab(tab: NavigationTab) {
-        isPlayerExpanded = false
-        activeTabRoute = tab.route
-        val activeRoute = navController.currentDestination?.route
-        if (activeRoute == tab.route) {
-            when (tab) {
-                NavigationTab.HOME -> homeScrollTrigger = System.currentTimeMillis()
-                NavigationTab.SEARCH -> searchScrollTrigger = System.currentTimeMillis()
-                NavigationTab.LIBRARY -> libraryScrollTrigger = System.currentTimeMillis()
-            }
-            return
-        }
-        val hasHomeInGraph = runCatching { navController.getBackStackEntry(Screen.Home.route) }.isSuccess
-        if (!hasHomeInGraph) {
-            navController.navigate(Screen.Home.route) {
-                popUpTo(navController.graph.id) { inclusive = true }
-                launchSingleTop = true
-            }
-            if (tab == NavigationTab.HOME) return
-        }
-        navController.navigate(tab.route) {
-            popUpTo(Screen.Home.route) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
 
     fun navigateToPlaylist(id: String) {
         val cleanId = id.trim()
@@ -174,19 +150,29 @@ fun AppNavHost(
     fun navigateToArtist(name: String) {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty()) {
-            navController.navigate(Screen.ArtistDetail.createRoute(cleanName)) {
-                launchSingleTop = true
-            }
+            navController.navigate(Screen.ArtistDetail.createRoute(cleanName))
         }
     }
 
-    LaunchedEffect(pendingIntent) {
+    fun returnToMainShellTab(tabIndex: Int) {
+        isPlayerExpanded = false
+        requestedTabIndex = tabIndex
+        if (navController.currentDestination?.route != Screen.MainShell.route) {
+            navController.popBackStack(Screen.MainShell.route, inclusive = false)
+        }
+    }
+
+        LaunchedEffect(pendingIntent) {
         val intent = pendingIntent ?: return@LaunchedEffect
         try {
             when (intent.getStringExtra("nav_tab")) {
-                "tab_library" -> navigateToTab(NavigationTab.LIBRARY)
-                "tab_search" -> navigateToTab(NavigationTab.SEARCH)
-                "tab_home" -> navigateToTab(NavigationTab.HOME)
+                "tab_home" -> returnToMainShellTab(0)
+                "tab_search" -> returnToMainShellTab(1)
+                "tab_library" -> returnToMainShellTab(2)
+                "tab_stats" -> {
+                    isPlayerExpanded = false
+                    navController.navigate(Screen.Stats.route) { launchSingleTop = true }
+                }
             }
 
             val dataUri = intent.data
@@ -225,9 +211,17 @@ fun AppNavHost(
                         isPlayerExpanded = false
                         navigateToPlaylist(decodedArg)
                     }
-                    "library" -> navigateToTab(NavigationTab.LIBRARY)
-                    "search" -> navigateToTab(NavigationTab.SEARCH)
-                    "home" -> navigateToTab(NavigationTab.HOME)
+                    "home" -> returnToMainShellTab(0)
+                    "search" -> returnToMainShellTab(1)
+                    "library" -> returnToMainShellTab(2)
+                    "stats" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Stats.route) { launchSingleTop = true }
+                    }
+                    "jam" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Jam.route) { launchSingleTop = true }
+                    }
                 }
             }
         } finally {
@@ -235,285 +229,318 @@ fun AppNavHost(
         }
     }
 
-    val screenBg = MaterialTheme.colorScheme.background
-
     val startRoute = remember {
-        if (UserProfileManager.hasCompletedOnboarding.value) Screen.Home.route else Screen.Onboarding.route
+        if (UserProfileManager.hasCompletedOnboarding.value) Screen.MainShell.route else Screen.Onboarding.route
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(screenBg)
+    PlayerHost(
+        musicController = musicController,
+        expanded = isPlayerExpanded,
+        onExpandedChange = { isPlayerExpanded = it },
+        hasBottomNavigation = currentRoute == Screen.MainShell.route,
+        hideMiniPlayer = currentRoute == Screen.Onboarding.route || currentRoute == Screen.Jam.route,
+        onOpenArtist = ::navigateToArtist,
+        onOpenJam = { navController.navigate(Screen.Jam.route) { launchSingleTop = true } },
     ) {
-        // Content extends edge-to-edge behind the floating functional chrome (Apple HIG)
-        NavHost(
-            navController = navController,
-            startDestination = startRoute,
-            modifier = Modifier.fillMaxSize(),
-            enterTransition = {
-                val isTabSwitch = targetState.destination.route in tabRoutes && initialState.destination.route in tabRoutes
-                if (isReducedMotion || isTabSwitch) {
-                    fadeIn(tween(150, easing = EchoMotion.EaseOutStrong))
-                } else {
-                    slideInHorizontally(tween(260, easing = EchoMotion.EaseOutStrong)) { it / 5 } +
-                        fadeIn(tween(220, easing = EchoMotion.EaseOutStrong))
-                }
-            },
-            exitTransition = {
-                val isTabSwitch = targetState.destination.route in tabRoutes && initialState.destination.route in tabRoutes
-                if (isReducedMotion || isTabSwitch) {
-                    fadeOut(tween(120))
-                } else {
-                    slideOutHorizontally(tween(220, easing = EchoMotion.EaseOutStrong)) { -it / 8 } +
-                        fadeOut(tween(180))
-                }
-            },
-            popEnterTransition = {
-                if (isReducedMotion) {
-                    fadeIn(tween(150))
-                } else {
-                    slideInHorizontally(tween(240, easing = EchoMotion.EaseOutStrong)) { -it / 8 } +
-                        fadeIn(tween(200, easing = EchoMotion.EaseOutStrong))
-                }
-            },
-            popExitTransition = {
-                if (isReducedMotion) {
-                    fadeOut(tween(120))
-                } else {
-                    slideOutHorizontally(tween(220, easing = EchoMotion.EaseOutStrong)) { it / 4 } +
-                        fadeOut(tween(180))
-                }
-            }
+        val visibleEntries = navController.visibleEntries.collectAsState()
+        val shellEntry = remember(navBackStackEntry) {
+            runCatching { navController.getBackStackEntry(Screen.MainShell.route) }.getOrNull()
+        }
+        val shellStateHolder = rememberSaveableStateHolder()
+
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
         ) {
-            composable(Screen.Home.route) {
-                HomeScreen(
-                    viewModel = homeViewModel,
-                    onPlaylistClick = { id -> navigateToPlaylist(id) },
-                    onArtistClick = { name -> navigateToArtist(name) },
-                    onSettingsClick = {
-                        navController.navigate(Screen.Settings.route) { launchSingleTop = true }
-                    },
-                    scrollToTopTrigger = homeScrollTrigger
+            // KeptShell: keeps MainShell composed beneath pushed routes and only skips placement
+            if (shellEntry != null) key(shellEntry.id) {
+                KeptShell(
+                    navController = navController,
+                    entry = shellEntry,
+                    stateHolder = shellStateHolder,
+                    visibleEntries = visibleEntries,
+                    isShellCurrent = currentRoute == Screen.MainShell.route,
+                    homeViewModel = homeViewModel,
+                    searchViewModel = searchViewModel,
+                    libraryViewModel = libraryViewModel,
+                    requestedTabIndex = requestedTabIndex,
+                    onRequestedTabConsumed = { requestedTabIndex = null },
+                    onOpenPlaylist = ::navigateToPlaylist,
+                    onOpenArtist = ::navigateToArtist,
                 )
             }
 
-            composable(Screen.Search.route) {
-                SearchScreen(
-                    viewModel = searchViewModel,
-                    onArtistClick = { name -> navigateToArtist(name) },
-                    onPlaylistClick = { id -> navigateToPlaylist(id) },
-                    scrollToTopTrigger = searchScrollTrigger
-                )
-            }
-
-            composable(Screen.Library.route) {
-                LibraryScreen(
-                    viewModel = libraryViewModel,
-                    onPlaylistClick = { id -> navigateToPlaylist(id) },
-                    onSettingsClick = {
-                        navController.navigate(Screen.Settings.route) { launchSingleTop = true }
-                    },
-                    onArtistClick = { name -> navigateToArtist(name) },
-                    scrollToTopTrigger = libraryScrollTrigger
-                )
-            }
-
-            composable(Screen.Onboarding.route) {
-                OnboardingScreen(
-                    onFinished = {
-                        homeViewModel.dispatch(HomeEvent.Refresh)
-                        navController.navigate(Screen.Home.route) {
-                            popUpTo(navController.graph.id) { inclusive = true }
-                            launchSingleTop = true
-                        }
-                    }
-                )
-            }
-
-            composable(Screen.Settings.route) {
-                SettingsScreen(
-                    onBack = { navController.popBackStack() },
-                    onRestartOnboarding = {
-                        navController.navigate(Screen.Onboarding.route) { launchSingleTop = true }
-                    }
-                )
-            }
-
-            composable(
-                route = Screen.PlaylistDetail.route,
-                arguments = listOf(navArgument("playlistId") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val playlistId = backStackEntry.arguments?.getString("playlistId").orEmpty()
-                PlaylistDetailScreen(
-                    playlistId = playlistId,
-                    onBack = { navController.popBackStack() },
-                    repository = repository,
-                    musicController = musicController,
-                    onArtistClick = { name -> navigateToArtist(name) }
-                )
-            }
-
-            composable(
-                route = Screen.ArtistDetail.route,
-                arguments = listOf(navArgument("artistName") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val artistName = backStackEntry.arguments?.getString("artistName").orEmpty()
-                ArtistDetailScreen(
-                    artistName = artistName,
-                    onBack = { navController.popBackStack() },
-                    repository = repository,
-                    musicController = musicController,
-                    onArtistClick = { name -> navigateToArtist(name) }
-                )
-            }
-        }
-
-        // Scroll edge fade under unified floating glass dock
-        val initialHasTrack = remember(musicController) { musicController.hasActiveTrackSnapshot() }
-        val hasCurrentTrack by remember(musicController) {
-            musicController.playbackState
-                .map { it.currentTrack != null }
-                .distinctUntilChanged()
-        }.collectAsState(initial = initialHasTrack)
-        val hasMiniPlayer = hasCurrentTrack && currentRoute != Screen.Onboarding.route
-        val bottomScrimHeight = when {
-            currentRoute == Screen.Onboarding.route -> 0.dp
-            currentRoute == Screen.Settings.route -> if (hasMiniPlayer) 92.dp else 0.dp
-            hasMiniPlayer -> 158.dp
-            else -> 92.dp
-        }
-        if (bottomScrimHeight > 0.dp) {
-            val scrimBrush = remember(screenBg) {
-                Brush.verticalGradient(
-                    0.0f to Color.Transparent,
-                    0.35f to screenBg.copy(alpha = 0.80f),
-                    0.65f to screenBg.copy(alpha = 0.96f),
-                    1.0f to screenBg
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(scrimBrush)
-                    .navigationBarsPadding()
-                    .height(bottomScrimHeight)
-            )
-        }
-
-        // Material 3 Expressive Floating MiniPlayer + Floating Navigation Pill Dock
-        if (currentRoute != Screen.Onboarding.route) {
-            val dockBottomInset = if (currentRoute == Screen.Settings.route) {
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 10.dp)
-            } else {
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-            }
-            Column(modifier = dockBottomInset) {
-                Box(modifier = Modifier.padding(bottom = 2.dp)) {
-                    MiniPlayerBarHost(
-                        musicController = musicController,
-                        onExpand = { isPlayerExpanded = true }
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = currentRoute != Screen.Settings.route,
-                    enter = if (isReducedMotion) fadeIn(tween(150)) else {
-                        slideInVertically(tween(220, easing = EchoMotion.EaseOutStrong)) { it } + fadeIn(tween(180))
-                    },
-                    exit = if (isReducedMotion) fadeOut(tween(120)) else {
-                        slideOutVertically(tween(180)) { it } + fadeOut(tween(140))
-                    }
-                ) {
-                    EchoBottomNavBar(
-                        currentRoute = activeTabRoute,
-                        onTabSelected = { tab -> navigateToTab(tab) }
-                    )
-                }
-            }
-        }
-
-        // Material 3 Expressive Container Expand: Fullscreen Now Playing Sheet
-        AnimatedVisibility(
-            visible = isPlayerExpanded,
-            enter = if (isReducedMotion) {
-                fadeIn(tween(180))
-            } else {
-                slideInVertically(
-                    animationSpec = EchoMotion.spatialDefault()
-                ) { it / 2 } +
-                    scaleIn(initialScale = 0.94f, animationSpec = EchoMotion.spatialDefault()) +
-                    fadeIn(tween(220, easing = EchoMotion.EaseOutStrong))
-            },
-            exit = if (isReducedMotion) {
-                fadeOut(tween(150))
-            } else {
-                slideOutVertically(tween(220, easing = EchoMotion.EaseOutStrong)) { it / 2 } +
-                    scaleOut(targetScale = 0.95f, animationSpec = tween(200)) +
-                    fadeOut(tween(180))
-            }
-        ) {
-            NowPlayingScreen(
+            RootNavHost(
+                navController = navController,
+                startRoute = startRoute,
+                homeViewModel = homeViewModel,
+                searchViewModel = searchViewModel,
+                repository = repository,
                 musicController = musicController,
-                onCollapse = { isPlayerExpanded = false },
-                onViewArtist = { artistName ->
-                    isPlayerExpanded = false
-                    navigateToArtist(artistName)
-                }
+                onExpandPlayer = { isPlayerExpanded = true },
+                onOpenPlaylist = ::navigateToPlaylist,
+                onOpenArtist = ::navigateToArtist,
             )
-        }
 
-        availableLiveUpdate?.let { update ->
-            AppUpdateDialog(
-                update = update,
-                onDismiss = { availableLiveUpdate = null }
+            availableLiveUpdate?.let { update ->
+                AppUpdateDialog(
+                    update = update,
+                    onDismiss = { availableLiveUpdate = null },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeptShell(
+    navController: NavHostController,
+    entry: NavBackStackEntry,
+    stateHolder: SaveableStateHolder,
+    visibleEntries: State<List<NavBackStackEntry>>,
+    isShellCurrent: Boolean,
+    homeViewModel: HomeViewModel,
+    searchViewModel: SearchViewModel,
+    libraryViewModel: LibraryViewModel,
+    requestedTabIndex: Int?,
+    onRequestedTabConsumed: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onOpenArtist: (String) -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (visibleEntries.value.any { it.id == entry.id }) placeable.place(0, 0)
+                }
+            },
+    ) {
+        entry.LocalOwnersProvider(stateHolder) {
+            MainShell(
+                homeViewModel = homeViewModel,
+                libraryViewModel = libraryViewModel,
+                searchViewModel = searchViewModel,
+                requestedTabIndex = requestedTabIndex,
+                onRequestedTabConsumed = onRequestedTabConsumed,
+                isCurrent = { isShellCurrent },
+                onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
+                onOpenSearch = { navController.navigate(Screen.Search.route) { launchSingleTop = true } },
+                onOpenDiscover = { navController.navigate(Screen.Discover.route) { launchSingleTop = true } },
+                onOpenGenerator = { navController.navigate(Screen.Generate.route) { launchSingleTop = true } },
+                onOpenGenres = { navController.navigate(Screen.Genres.route) { launchSingleTop = true } },
+                onOpenRecognition = { navController.navigate(Screen.Recognition.route) { launchSingleTop = true } },
+                onOpenJam = { navController.navigate(Screen.Jam.route) { launchSingleTop = true } },
+                onOpenStatsDetail = { navController.navigate(Screen.Stats.route) { launchSingleTop = true } },
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenArtist = onOpenArtist,
+                onNavigateToRoute = { route ->
+                    navController.navigate(route) { launchSingleTop = true }
+                },
+                onReturnToHome = {
+                    if (navController.currentDestination?.route != Screen.MainShell.route) {
+                        navController.popBackStack(Screen.MainShell.route, inclusive = false)
+                    } else {
+                        false
+                    }
+                },
             )
         }
     }
 }
 
 @Composable
-private fun MiniPlayerBarHost(
+private fun RootNavHost(
+    navController: NavHostController,
+    startRoute: String,
+    homeViewModel: HomeViewModel,
+    searchViewModel: SearchViewModel,
+    repository: AudioRepository,
     musicController: MusicController,
-    onExpand: () -> Unit
+    onExpandPlayer: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onOpenArtist: (String) -> Unit,
 ) {
-    val playbackState by musicController.playbackState.collectAsState()
-    val isReducedMotion = LocalReducedMotion.current
-
-    AnimatedVisibility(
-        visible = playbackState.currentTrack != null,
-        enter = if (isReducedMotion) {
-            fadeIn(tween(150))
-        } else {
-            slideInVertically(tween(260, easing = EchoMotion.EncoreButtonEase)) { it / 2 } +
-                fadeIn(tween(220, easing = EchoMotion.EaseOutStrong)) +
-                scaleIn(initialScale = 0.94f, animationSpec = tween(240, easing = EchoMotion.EaseOutStrong))
-        },
-        exit = if (isReducedMotion) {
-            fadeOut(tween(120))
-        } else {
-            slideOutVertically(tween(200)) { it / 2 } +
-                fadeOut(tween(160)) +
-                scaleOut(targetScale = 0.94f, animationSpec = tween(180))
-        }
+    NavHost(
+        navController = navController,
+        startDestination = startRoute,
+        enterTransition = { ExpressiveMotion.forwardEnter() },
+        exitTransition = { ExpressiveMotion.forwardExit() },
+        popEnterTransition = { ExpressiveMotion.backEnter() },
+        popExitTransition = { ExpressiveMotion.backExit() },
     ) {
-        MiniPlayerBar(
-            playbackState = playbackState,
-            onTogglePlayPause = { musicController.togglePlayPause() },
-            onSkipNext = { musicController.skipNext() },
-            onSkipPrevious = { musicController.skipPrevious() },
-            onToggleFavorite = {
-                playbackState.currentTrack?.let { musicController.toggleFavorite(it) }
-            },
-            positionStateFlow = musicController.positionState,
-            onClick = onExpand
-        )
+        composable(Screen.MainShell.route) {}
+
+        composable(Screen.Onboarding.route) {
+            OnboardingScreen(
+                onFinished = {
+                    homeViewModel.dispatch(HomeEvent.Refresh)
+                    navController.navigate(Screen.MainShell.route) {
+                        popUpTo(navController.graph.id) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+
+        composable(Screen.Search.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                SearchScreen(
+                    viewModel = searchViewModel,
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onArtistClick = onOpenArtist,
+                    onPlaylistClick = onOpenPlaylist,
+                    onOpenRecognition = { navController.navigate(Screen.Recognition.route) { launchSingleTop = true } },
+                )
+            }
+        }
+
+        composable(Screen.Settings.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                SettingsScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onRestartOnboarding = {
+                        navController.navigate(Screen.Onboarding.route) { launchSingleTop = true }
+                    },
+                    onNavigateToJam = {
+                        navController.navigate(Screen.Jam.route) { launchSingleTop = true }
+                    },
+                    onNavigateToRecognition = {
+                        navController.navigate(Screen.Recognition.route) { launchSingleTop = true }
+                    },
+                    onNavigateToHomeSections = {
+                        navController.navigate(Screen.HomeSections.route) { launchSingleTop = true }
+                    },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.PlaylistDetail.route,
+            arguments = listOf(navArgument("playlistId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val playlistId = backStackEntry.arguments?.getString("playlistId").orEmpty()
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                PlaylistDetailScreen(
+                    playlistId = playlistId,
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    repository = repository,
+                    musicController = musicController,
+                    onArtistClick = onOpenArtist,
+                )
+            }
+        }
+
+        composable(
+            route = Screen.ArtistDetail.route,
+            arguments = listOf(navArgument("artistName") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val artistName = backStackEntry.arguments?.getString("artistName").orEmpty()
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                ArtistDetailScreen(
+                    artistName = artistName,
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    repository = repository,
+                    musicController = musicController,
+                    onArtistClick = onOpenArtist,
+                )
+            }
+        }
+
+        composable(Screen.Generate.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                GenerateScreen(onBack = { navController.safePopBackStack(backStackEntry) })
+            }
+        }
+
+        composable(Screen.HomeSections.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                HomeSectionsScreen(onBack = { navController.safePopBackStack(backStackEntry) })
+            }
+        }
+
+        composable(Screen.Podcasts.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                PodcastsScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onShowClick = { showId ->
+                        navController.navigate(Screen.PodcastShow.createRoute(showId)) { launchSingleTop = true }
+                    },
+                )
+            }
+        }
+
+        composable(
+            route = Screen.PodcastShow.route,
+            arguments = listOf(navArgument("showId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val showId = backStackEntry.arguments?.getString("showId").orEmpty()
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                PodcastShowScreen(
+                    showId = showId,
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                )
+            }
+        }
+
+        composable(Screen.Discover.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                DiscoverScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onNavigateToGenerate = { navController.navigate(Screen.Generate.route) { launchSingleTop = true } },
+                    onNavigateToGenres = { navController.navigate(Screen.Genres.route) { launchSingleTop = true } },
+                    onNavigateToMoods = { navController.navigate(Screen.Moods.route) { launchSingleTop = true } },
+                    onNavigateToPodcasts = { navController.navigate(Screen.Podcasts.route) { launchSingleTop = true } },
+                    onNavigateToStats = { navController.navigate(Screen.Stats.route) { launchSingleTop = true } },
+                    onNavigateToHomeSections = { navController.navigate(Screen.HomeSections.route) { launchSingleTop = true } },
+                    onNavigateToRecognition = { navController.navigate(Screen.Recognition.route) { launchSingleTop = true } },
+                )
+            }
+        }
+
+        composable(Screen.Genres.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                GenresScreen(onBack = { navController.safePopBackStack(backStackEntry) })
+            }
+        }
+
+        composable(Screen.Moods.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                MoodsScreen(onBack = { navController.safePopBackStack(backStackEntry) })
+            }
+        }
+
+        composable(Screen.Stats.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                ListeningStatsScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onArtistClick = onOpenArtist,
+                )
+            }
+        }
+
+        composable(Screen.Jam.route) { backStackEntry ->
+            val playbackState by musicController.playbackState.collectAsState()
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                JamScreen(
+                    currentTrack = playbackState.currentTrack,
+                    onNavigateBack = { navController.safePopBackStack(backStackEntry) },
+                )
+            }
+        }
+
+        composable(Screen.Recognition.route) { backStackEntry ->
+            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+                RecognitionScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onPlayTrack = { track ->
+                        musicController.playTrack(track)
+                        onExpandPlayer()
+                    },
+                )
+            }
+        }
     }
 }

@@ -1,8 +1,6 @@
 package com.spotify.clone.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,14 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,17 +33,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.echoPressable
+import com.spotify.clone.ui.common.LiquidGlassPreset
+import com.spotify.clone.ui.common.isLiquidGlassSupported
+import com.spotify.clone.ui.common.liquidGlassChrome
+import com.spotify.clone.ui.common.liquidGlassContainerColor
 
 enum class NavigationTab(
     val route: String,
@@ -54,14 +51,13 @@ enum class NavigationTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("home", "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    SEARCH("search", "Search", Icons.Filled.Search, Icons.Outlined.Search),
-    LIBRARY("library", "Library", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic)
+    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
+    SEARCH("search", "Search", Icons.Rounded.Search, Icons.Outlined.Search),
+    LIBRARY("library", "Library", Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic)
 }
 
 /**
- * Material 3 Expressive Floating Pill Navigation Bar.
- * Sits cleanly above navigation bar insets with elevated tonal container and expanding active indicator pill.
+ * Apple-style Floating Liquid Glass Pill Navigation Bar.
  */
 @Composable
 fun EchoBottomNavBar(
@@ -69,8 +65,8 @@ fun EchoBottomNavBar(
     onTabSelected: (NavigationTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isReducedMotion = LocalReducedMotion.current
-    val dockShape = RoundedCornerShape(EchoRadius.xxl)
+    val liquidGlass = isLiquidGlassSupported()
+    val dockShape = CircleShape
 
     Box(
         modifier = modifier
@@ -81,23 +77,26 @@ fun EchoBottomNavBar(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 460.dp)
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .height(64.dp)
-                .shadow(
-                    elevation = 12.dp,
+                .height(60.dp)
+                .liquidGlassChrome(
                     shape = dockShape,
-                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    spotColor = Color.Black.copy(alpha = 0.22f)
+                    enabled = liquidGlass,
+                    preset = LiquidGlassPreset.BottomNavigation
                 ),
             shape = dockShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp
+            color = liquidGlassContainerColor(
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                enabled = liquidGlass,
+                preset = LiquidGlassPreset.BottomNavigation
+            ),
+            tonalElevation = if (liquidGlass) 0.dp else 4.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -109,7 +108,7 @@ fun EchoBottomNavBar(
                         label = "nav_tab_tint"
                     )
                     val labelColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         animationSpec = tween(EchoMotion.DurationMicro, easing = EchoMotion.EaseOutStrong),
                         label = "nav_label_color"
                     )
@@ -118,54 +117,32 @@ fun EchoBottomNavBar(
                         animationSpec = tween(EchoMotion.DurationMicro, easing = EchoMotion.EaseOutStrong),
                         label = "nav_tab_pill"
                     )
-                    val pillWidth by animateDpAsState(
-                        targetValue = if (isSelected) 64.dp else 44.dp,
-                        animationSpec = if (isReducedMotion) tween(100) else EchoMotion.spatialFast(),
-                        label = "nav_pill_w"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected && !isReducedMotion) 1.08f else 1.0f,
-                        animationSpec = EchoMotion.SpatialFast,
-                        label = "nav_icon_scale"
-                    )
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(pillBg)
                             .echoPressable(
-                                scaleOnPress = 0.94f,
+                                scaleOnPress = 0.96f,
                                 hapticOnClick = true
                             ) { onTabSelected(tab) },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(pillWidth)
-                                .height(30.dp)
-                                .clip(CircleShape)
-                                .background(pillBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.title,
-                                tint = tint,
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    }
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Icon(
+                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.title,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = tab.title,
                             color = labelColor,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
                         )

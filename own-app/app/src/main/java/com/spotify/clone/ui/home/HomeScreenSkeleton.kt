@@ -128,10 +128,10 @@ fun HomeScreenSkeleton(
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(64.dp, 86.dp, 72.dp, 80.dp).forEach { w ->
+                listOf(56.dp, 72.dp, 86.dp).forEach { w ->
                     Box(
                         modifier = Modifier
-                            .size(width = w, height = 38.dp)
+                            .size(width = w, height = 34.dp)
                             .clip(RoundedCornerShape(EchoRadius.pill))
                             .background(brush)
                     )

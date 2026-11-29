@@ -5,11 +5,14 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,9 +32,12 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
@@ -58,18 +64,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.designsystem.EchoAccentCoral
+import com.spotify.clone.core.designsystem.EchoArtworkImage
+import com.spotify.clone.core.designsystem.EchoRadius
+import com.spotify.clone.core.designsystem.tabularFigures
 import com.spotify.clone.core.download.TrackDownloadManager
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -86,7 +95,8 @@ fun TrackOptionsBottomSheet(
     onGenreRadioClick: (() -> Unit)? = null,
     onSongCreditsClick: (() -> Unit)? = null,
     onViewArtist: ((String) -> Unit)? = null,
-    onRemoveFromPlaylist: (() -> Unit)? = null
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDismissRecommendation: ((Track) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -95,29 +105,32 @@ fun TrackOptionsBottomSheet(
     val playbackSpeed by musicController.playbackSpeed.collectAsState()
     val sleepTimerRemaining by musicController.sleepTimerRemainingSeconds.collectAsState()
 
-    val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
-    val textPrimary = MaterialTheme.colorScheme.onSurface
-    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val colors = MaterialTheme.colorScheme
+    val sheetBg = colors.surfaceContainerLow
+    val textPrimary = colors.onSurface
+    val textSecondary = colors.onSurfaceVariant
+    val dividerColor = colors.outlineVariant.copy(alpha = 0.4f)
+    val primaryColor = colors.primary
 
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var userPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistNameInput by remember { mutableStateOf("") }
     var showCreditsSheet by remember { mutableStateOf(false) }
+    var showSoundCodeDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = com.spotify.clone.core.designsystem.EchoRadius.xl, topEnd = com.spotify.clone.core.designsystem.EchoRadius.xl),
+        shape = RoundedCornerShape(topStart = EchoRadius.xl, topEnd = EchoRadius.xl),
         containerColor = sheetBg
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 28.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -125,14 +138,14 @@ fun TrackOptionsBottomSheet(
                     .padding(horizontal = 24.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
-                    model = track.coverArtUrl,
+                EchoArtworkImage(
+                    imageUrl = track.coverArtUrl,
                     contentDescription = track.albumName,
-                    contentScale = ContentScale.Crop,
+                    seedKey = "${track.title}_${track.artistName}",
+                    iconSize = 24.dp,
                     modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -140,12 +153,14 @@ fun TrackOptionsBottomSheet(
                         text = track.title,
                         color = textPrimary,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = track.artistName,
+                        text = listOf(track.artistName, track.albumName)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
                         color = textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -160,13 +175,12 @@ fun TrackOptionsBottomSheet(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
 
-            // Section 1: Library & Queue
-            OptionSectionLabel("QUEUE & LIBRARY", textSecondary)
+            OptionSectionLabel("LIBRARY & QUEUE", textSecondary)
 
             TrackOptionRow(
                 icon = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 iconTint = if (track.isFavorite) primaryColor else textPrimary,
-                label = if (track.isFavorite) "Remove from Liked Songs" else "Add to Liked Songs",
+                label = if (track.isFavorite) "Remove from Liked Songs" else "Like Song",
                 onClick = {
                     musicController.toggleFavorite(track)
                     Toast.makeText(
@@ -216,14 +230,14 @@ fun TrackOptionsBottomSheet(
             TrackOptionRow(
                 icon = if (isDownloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
                 iconTint = if (isDownloaded) primaryColor else textPrimary,
-                label = if (isDownloaded) "Remove Download" else "Download Offline",
+                label = if (isDownloaded) "Remove Download" else "Download for Offline",
                 onClick = {
                     if (isDownloaded) {
                         downloadManager.removeTrackDownload(track.id)
                         Toast.makeText(context, "Removed download", Toast.LENGTH_SHORT).show()
                     } else {
                         val appCtx = context.applicationContext
-                        Toast.makeText(context, "Downloading \"${track.title}\"...", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Downloading \"${track.title}\"…", Toast.LENGTH_SHORT).show()
                         downloadManager.downloadTrack(track) { ok ->
                             Toast.makeText(
                                 appCtx,
@@ -239,7 +253,7 @@ fun TrackOptionsBottomSheet(
             if (onRemoveFromPlaylist != null) {
                 TrackOptionRow(
                     icon = Icons.Filled.DeleteOutline,
-                    iconTint = Color(0xFFE53935),
+                    iconTint = EchoAccentCoral,
                     label = "Remove from this Playlist",
                     onClick = {
                         onDismiss()
@@ -248,32 +262,69 @@ fun TrackOptionsBottomSheet(
                 )
             }
 
-            // Section 2: Audio & Playback
             HorizontalDivider(
                 color = dividerColor,
                 thickness = 0.75.dp,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
-            OptionSectionLabel("AUDIO & PLAYBACK", textSecondary)
+            OptionSectionLabel("PLAYBACK & RADIO", textSecondary)
 
             TrackOptionRow(
                 icon = Icons.Filled.Radio,
-                label = if (onGenreRadioClick != null) "Radio & Genre Station" else "Start Same-Genre Radio",
+                label = if (onGenreRadioClick != null) "Song & Genre Radio" else "Go to Song Radio",
                 onClick = {
                     onDismiss()
                     if (onGenreRadioClick != null) {
                         onGenreRadioClick()
                     } else {
                         musicController.playSameGenreRadio(track)
-                        Toast.makeText(context, "Starting Same-Genre Radio", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Starting Song Radio", Toast.LENGTH_SHORT).show()
                     }
+                }
+            )
+
+            val trackGenre = com.spotify.clone.core.model.MusicGenre.inferGenre(track)
+            TrackOptionRow(
+                icon = Icons.Outlined.Album,
+                iconTint = primaryColor,
+                label = "Create ${trackGenre.shortLabel} Album (Max Songs)",
+                onClick = {
+                    val appContext = context.applicationContext
+                    Toast.makeText(
+                        appContext,
+                        "Creating max-song ${trackGenre.shortLabel} album...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    // Detach from sheet-scoped coroutine so dismissing the sheet does not cancel creation.
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.SupervisorJob()
+                    ).launch {
+                        runCatching {
+                            val res = repository.createGenreAlbum(
+                                targetGenre = trackGenre,
+                                seedTrack = track
+                            )
+                            Toast.makeText(
+                                appContext,
+                                "Saved \"${res.album.name}\" (${res.addedCount} songs) to Library Albums",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }.onFailure {
+                            Toast.makeText(
+                                appContext,
+                                "Could not create ${trackGenre.shortLabel} album",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    onDismiss()
                 }
             )
 
             if (onEqualizerClick != null) {
                 TrackOptionRow(
                     icon = Icons.Filled.GraphicEq,
-                    label = "Equalizer",
+                    label = "Sound & Audio",
                     onClick = {
                         onDismiss()
                         onEqualizerClick()
@@ -310,18 +361,17 @@ fun TrackOptionsBottomSheet(
                 )
             }
 
-            // Section 3: Info & Share
             HorizontalDivider(
                 color = dividerColor,
                 thickness = 0.75.dp,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
-            OptionSectionLabel("TRACK INFO", textSecondary)
+            OptionSectionLabel("ABOUT & SHARE", textSecondary)
 
             if (onViewArtist != null) {
                 TrackOptionRow(
                     icon = Icons.Outlined.Person,
-                    label = "View Artist",
+                    label = "Go to Artist",
                     onClick = {
                         onDismiss()
                         onViewArtist(track.artistName)
@@ -331,7 +381,7 @@ fun TrackOptionsBottomSheet(
 
             TrackOptionRow(
                 icon = Icons.Filled.Info,
-                label = "Song Credits",
+                label = "View Song Credits",
                 onClick = {
                     if (onSongCreditsClick != null) {
                         onDismiss()
@@ -343,10 +393,27 @@ fun TrackOptionsBottomSheet(
             )
 
             TrackOptionRow(
+                icon = Icons.Filled.QrCode2,
+                label = "Show Sound Code",
+                onClick = { showSoundCodeDialog = true }
+            )
+
+            TrackOptionRow(
                 icon = Icons.Filled.Share,
-                label = "Share",
+                label = "Share Song",
                 onClick = {
                     shareTrack(context, track)
+                    onDismiss()
+                }
+            )
+
+            TrackOptionRow(
+                icon = Icons.Filled.VisibilityOff,
+                label = "Hide this song",
+                onClick = {
+                    EchoRecommendationEngine.dismissRecommendation(track)
+                    onDismissRecommendation?.invoke(track)
+                    Toast.makeText(context, "Hidden \"${track.title}\"", Toast.LENGTH_SHORT).show()
                     onDismiss()
                 }
             )
@@ -378,7 +445,7 @@ fun TrackOptionsBottomSheet(
                     HorizontalDivider(color = dividerColor, modifier = Modifier.padding(vertical = 6.dp))
                     if (userPlaylists.isEmpty()) {
                         Text(
-                            text = "No custom playlists yet.",
+                            text = "No playlists yet. Create one above!",
                             color = textSecondary,
                             fontSize = 13.5.sp,
                             modifier = Modifier.padding(vertical = 8.dp)
@@ -458,7 +525,7 @@ fun TrackOptionsBottomSheet(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = primaryColor,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        contentColor = colors.onPrimary
                     )
                 ) {
                     Text("Create")
@@ -472,6 +539,77 @@ fun TrackOptionsBottomSheet(
 
     if (showCreditsSheet) {
         SongCreditsSheet(track = track, onDismiss = { showCreditsSheet = false })
+    }
+
+    if (showSoundCodeDialog) {
+        AlertDialog(
+            onDismissRequest = { showSoundCodeDialog = false },
+            containerColor = sheetBg,
+            shape = RoundedCornerShape(EchoRadius.xl),
+            title = {
+                Text("Sound Code", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EchoArtworkImage(
+                            imageUrl = track.coverArtUrl,
+                            contentDescription = track.title,
+                            seedKey = "${track.title}_${track.artistName}",
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                fontWeight = FontWeight.Bold,
+                                color = textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artistName,
+                                color = textSecondary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    EchoScannableBarcode(
+                        trackId = track.id,
+                        trackTitle = track.title,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Scan or share this code in ECHO Search to jump straight to this song.",
+                        color = textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    shareTrack(context, track)
+                    showSoundCodeDialog = false
+                }) {
+                    Text("Share")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSoundCodeDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 
@@ -522,8 +660,9 @@ private fun TrackOptionRow(
             Text(
                 text = trailingText,
                 color = trailingTint,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.labelLarge.tabularFigures().copy(
+                    fontWeight = FontWeight.SemiBold
+                )
             )
         }
     }
@@ -532,8 +671,8 @@ private fun TrackOptionRow(
 private fun shareTrack(context: Context, track: Track) {
     val sendIntent = Intent().apply {
         action = Intent.ACTION_SEND
-        putExtra(Intent.EXTRA_TEXT, "Listen to \"${track.title}\" by ${track.artistName} on echo")
+        putExtra(Intent.EXTRA_TEXT, "Listen to \"${track.title}\" by ${track.artistName} on ECHO (echo:track:${track.id})")
         type = "text/plain"
     }
-    context.startActivity(Intent.createChooser(sendIntent, "Share Track"))
+    context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
 }

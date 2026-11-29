@@ -118,12 +118,12 @@ private enum class LanguageFilter(val label: String) {
 }
 
 private val AppleCrispFloatSpring = spring<Float>(
-    dampingRatio = 0.88f,
-    stiffness = 460f
+    dampingRatio = 1.0f,
+    stiffness = 440f
 )
 
 private val AppleCrispDpSpring = spring<androidx.compose.ui.unit.Dp>(
-    dampingRatio = 0.90f,
+    dampingRatio = 1.0f,
     stiffness = 440f
 )
 
@@ -408,15 +408,15 @@ fun OnboardingScreen(
             }
         }
 
-        // Apple HIG Clean Primary Action Footer
+        // Apple HIG Clean Primary Action Footer (never traps beginners)
         val canProceed = when (currentStep) {
             0 -> true
-            1 -> selectedLanguages.isNotEmpty() && selectedGenreIds.isNotEmpty()
-            else -> selectedArtists.size >= 3
+            1 -> selectedLanguages.isNotEmpty() || selectedGenreIds.isNotEmpty()
+            else -> true
         }
         val ctaText = when (currentStep) {
             0, 1 -> "Continue"
-            else -> if (selectedArtists.size >= 3) "Start Listening" else "Select ${3 - selectedArtists.size} more"
+            else -> if (selectedArtists.isEmpty()) "Finish" else "Start Listening (${selectedArtists.size})"
         }
         val ctaBg by animateColorAsState(
             targetValue = if (canProceed) accent else MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -585,14 +585,14 @@ private fun ProfileStep(
         Spacer(modifier = Modifier.height(22.dp))
 
         Text(
-            text = "Welcome to echo",
+            text = "Welcome to Echo",
             color = textPrimary,
             style = MaterialTheme.typography.displayMedium,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Enter your name and choose your look.",
+            text = "Let's personalize your music space.",
             color = textSecondary,
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center
@@ -729,7 +729,8 @@ private fun ProfileStep(
                         AppThemeOption.PASTEL_PRISM to "Violet",
                         AppThemeOption.ELECTRIC_CORAL to "Coral",
                         AppThemeOption.AURORA_TEAL to "Aurora",
-                        AppThemeOption.STUDIO_AMBER to "Gold"
+                        AppThemeOption.STUDIO_AMBER to "Gold",
+                        AppThemeOption.SIGNATURE to "Prism"
                     )
                 }
                 AppThemeOption.entries.forEach { option ->
@@ -1064,9 +1065,9 @@ private fun ArtistsStep(
     }
 
     val statusText = when {
-        selectedArtists.isEmpty() -> "Pick at least 3 artists to build your Home feed"
-        selectedArtists.size < 3 -> "${3 - selectedArtists.size} more to go"
-        else -> "${selectedArtists.size} selected • Looking great"
+        selectedArtists.isEmpty() -> "Pick a few favorites (or tap Finish to skip)"
+        selectedArtists.size == 1 -> "1 artist selected"
+        else -> "${selectedArtists.size} artists selected • Looking great"
     }
 
     Column(
@@ -1086,7 +1087,7 @@ private fun ArtistsStep(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Choose your artists",
+            text = "Follow favorite artists",
             color = textPrimary,
             style = MaterialTheme.typography.displayMedium
         )
@@ -1099,10 +1100,10 @@ private fun ArtistsStep(
         ) { text ->
             Text(
                 text = text,
-                color = if (selectedArtists.size >= 3) accent else textSecondary,
+                color = if (selectedArtists.isNotEmpty()) accent else textSecondary,
                 style = MaterialTheme.typography.bodyMedium.tabularFigures().copy(
                     fontSize = 14.5.sp,
-                    fontWeight = if (selectedArtists.size >= 3) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (selectedArtists.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

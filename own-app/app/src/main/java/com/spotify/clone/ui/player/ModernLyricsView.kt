@@ -28,9 +28,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,7 +72,9 @@ import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoRadius
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.echoPressable
+import com.spotify.clone.core.lyrics.LyricsRepository
 import com.spotify.clone.core.lyrics.LyricsSyncEngine
+import com.spotify.clone.core.lyrics.LyricsTargetLanguage
 import com.spotify.clone.core.model.LyricsResult
 import com.spotify.clone.core.model.LyricsSyncType
 import com.spotify.clone.core.model.PositionState
@@ -76,9 +87,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Real-time 60fps Synchronized Lyrics View:
- * - Reads live position smoothly without restarting frame interpolation on every poll
+ * - Seamlessly adapts to NowPlaying's ambient light or dark canvas (no jarring dark box on light backgrounds)
+ * - Clean 2-button top bar (Fullscreen + More menu for Translate, Style, Size, Sync Offset, Share)
  * - Tracks explicit DragInteraction so manual scrolling never fights auto-scroll
- * - Smoothly centers the singing line in the viewport and offers a 1-tap Sync pill
  */
 @Composable
 fun ModernLyricsView(
@@ -89,9 +100,13 @@ fun ModernLyricsView(
     track: Track? = null,
     isPlaying: Boolean = true,
     playbackSpeed: Float = 1.0f,
+    isDarkMode: Boolean = true,
     positionStateFlow: StateFlow<PositionState>? = null,
     onSeekTo: (Long) -> Unit = {},
-    onFullscreenClick: (() -> Unit)? = null
+    onFullscreenClick: (() -> Unit)? = null,
+    onOffsetClick: (() -> Unit)? = null,
+    onSizeClick: (() -> Unit)? = null,
+    onShareClick: ((Int) -> Unit)? = null,
 ) {
     val isReducedMotion = LocalReducedMotion.current
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -105,14 +120,34 @@ fun ModernLyricsView(
     }
     val lyricsOffsetMs by SettingsManager.lyricsOffsetMs.collectAsState()
     val useEnglishScript by SettingsManager.lyricsUseRomanized.collectAsState()
+    val visualStyle by PlayerChromePreferences.lyricsVisualStyle.collectAsState()
+    val karaokeEnabled by PlayerChromePreferences.karaokeEnabled.collectAsState()
+    val translationLang by PlayerChromePreferences.translationLanguage.collectAsState()
+
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showTranslateMenu by remember { mutableStateOf(false) }
 
     val lines = lyricsResult.lines
+    var translatedLines by remember(track?.id, lines, translationLang) {
+        mutableStateOf<Map<Int, String>>(emptyMap())
+    }
+    LaunchedEffect(track?.id, lines, translationLang) {
+        val lang = translationLang
+        val currentTrack = track
+        if (lang != null && currentTrack != null && lines.isNotEmpty()) {
+            translatedLines = LyricsRepository.translateLyrics(currentTrack, lines, lang)
+        } else {
+            translatedLines = emptyMap()
+        }
+    }
+    val instrumentalBreaks = remember(lines) {
+        LyricsRepository.findInstrumentalBreaks(lines)
+    }
     val isSynced = (lyricsResult.syncType == LyricsSyncType.LINE_SYNCED ||
         lyricsResult.syncType == LyricsSyncType.SYLLABLE_SYNCED) &&
         lines.isNotEmpty() &&
         lines.first().startTimeMs >= 0L
 
-    // Single continuous 60fps frame clock anchored to playback position without cancelling on every poll
     var interpolatedPositionMs by remember(track?.id) {
         mutableLongStateOf(positionStateFlow?.value?.currentPositionMs ?: currentPositionMs)
     }
@@ -167,7 +202,6 @@ fun ModernLyricsView(
         }
     }
 
-    // Track explicit drag interactions so auto-scroll pauses cleanly while user browses
     LaunchedEffect(listState) {
         var resumeJob: kotlinx.coroutines.Job? = null
         listState.interactionSource.interactions.collect { interaction ->
@@ -194,30 +228,24 @@ fun ModernLyricsView(
         }
     }
 
-    val bgGradient = remember(artworkColors.backgroundTop) {
-        Brush.verticalGradient(
-            listOf(
-                artworkColors.backgroundTop.copy(alpha = 0.85f),
-                Color(0xF0111018)
-            )
-        )
+    val inkPrimary = artworkColors.contentOnBackground(isDarkMode)
+    val inkSecondary = artworkColors.secondaryContentOnBackground(isDarkMode)
+    val cardSurface = if (isDarkMode) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.62f)
+    val pillBg = if (isDarkMode) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.07f)
+    val edgeBg = if (isDarkMode) artworkColors.backgroundMid.copy(alpha = 0.85f) else artworkColors.safeLightBackdropMid().copy(alpha = 0.90f)
+
+    val topMaskBrush = remember(edgeBg) {
+        Brush.verticalGradient(listOf(edgeBg, Color.Transparent))
     }
-    val topMaskBrush = remember {
-        Brush.verticalGradient(
-            listOf(Color.Black.copy(alpha = 0.52f), Color.Transparent)
-        )
-    }
-    val bottomMaskBrush = remember {
-        Brush.verticalGradient(
-            listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
-        )
+    val bottomMaskBrush = remember(edgeBg) {
+        Brush.verticalGradient(listOf(Color.Transparent, edgeBg))
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(EchoRadius.xl))
-            .background(bgGradient)
+            .background(cardSurface)
     ) {
         if (lines.isEmpty()) {
             Column(
@@ -231,214 +259,379 @@ fun ModernLyricsView(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f)),
+                        .background(pillBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
+                        tint = inkPrimary.copy(alpha = 0.85f),
                         modifier = Modifier.size(30.dp)
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = "Lyrics unavailable",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge,
+                    color = inkPrimary,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "No synchronized lyrics were found for this track.",
-                    color = Color.White.copy(alpha = 0.65f),
+                    text = "Synchronized lyrics aren't available for this song yet.",
+                    color = inkSecondary,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
                 )
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 58.dp, bottom = 72.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                if (hasPreludeItem) {
-                    item(key = "lyrics_prelude", contentType = "lyrics_prelude") {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Dedicated non-overlapping top bar inside lyrics card (Label + Fullscreen + More menu)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
                         Text(
-                            text = "♪  Instrumental intro…",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
+                            text = if (isSynced) "SYNCED LYRICS" else "LYRICS",
+                            color = inkPrimary.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.7.sp
+                            )
                         )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onFullscreenClick != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(pillBg)
+                                    .echoPressable(scaleOnPress = 0.90f, hapticOnClick = true, onClick = onFullscreenClick),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInFull,
+                                    contentDescription = "Fullscreen Karaoke",
+                                    tint = inkPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(pillBg)
+                                    .echoPressable(scaleOnPress = 0.90f, hapticOnClick = true) {
+                                        showMoreMenu = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreHoriz,
+                                    contentDescription = "Lyrics options",
+                                    tint = inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                                    text = {
+                                        Text(
+                                            if (translationLang != null) "Translate (${translationLang!!.displayName})"
+                                            else "Translate Lyrics"
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showTranslateMenu = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                    text = { Text("Style: ${visualStyle.displayName}") },
+                                    onClick = {
+                                        PlayerChromePreferences.cycleLyricsVisualStyle()
+                                        showMoreMenu = false
+                                    }
+                                )
+                                if (onSizeClick != null) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.FormatSize, contentDescription = null) },
+                                        text = { Text("Text Size") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSizeClick()
+                                        }
+                                    )
+                                }
+                                if (onOffsetClick != null && isSynced) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                                        text = { Text("Sync Timing") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOffsetClick()
+                                        }
+                                    )
+                                }
+                                if (onShareClick != null) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                        text = { Text("Share Lyric Quote") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onShareClick(activeIndex.coerceAtLeast(0))
+                                        }
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showTranslateMenu,
+                                onDismissRequest = { showTranslateMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Original (Off)") },
+                                    onClick = {
+                                        PlayerChromePreferences.setTranslationLanguage(null)
+                                        showTranslateMenu = false
+                                    }
+                                )
+                                LyricsTargetLanguage.entries.forEach { lang ->
+                                    DropdownMenuItem(
+                                        text = { Text(lang.displayName) },
+                                        onClick = {
+                                            PlayerChromePreferences.setTranslationLanguage(lang)
+                                            showTranslateMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                itemsIndexed(
-                    items = lines,
-                    key = { index, line -> "${line.startTimeMs}_$index" },
-                    contentType = { _, _ -> "lyric_line" }
-                ) { index, line ->
-                    val isActive = isSynced && index == activeIndex
-                    val lineScale by animateFloatAsState(
-                        targetValue = if (isActive && !isReducedMotion) 1.02f else 0.98f,
-                        animationSpec = EchoMotion.spatialFast(),
-                        label = "lyric_scale"
-                    )
-                    val lineAlpha by animateFloatAsState(
-                        targetValue = if (!isSynced) 0.88f else if (isActive) 1.0f else 0.44f,
-                        animationSpec = EchoMotion.tweenStandard(),
-                        label = "lyric_alpha"
-                    )
-                    val textColor by animateColorAsState(
-                        targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.56f),
-                        animationSpec = EchoMotion.tweenStandard(),
-                        label = "lyric_color"
-                    )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 64.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        if (hasPreludeItem) {
+                            item(key = "lyrics_prelude", contentType = "lyrics_prelude") {
+                                Text(
+                                    text = "♪  Instrumental intro…",
+                                    color = inkSecondary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
 
-                    val displayText = remember(line, useEnglishScript) {
-                        if (useEnglishScript) {
-                            LyricsSyncEngine.toEnglishText(line)
-                        } else {
-                            line.words.ifBlank { LyricsSyncEngine.toEnglishText(line) }
+                        itemsIndexed(
+                            items = lines,
+                            key = { index, line -> "${line.startTimeMs}_$index" },
+                            contentType = { _, _ -> "lyric_line" }
+                        ) { index, line ->
+                            val isActive = isSynced && index == activeIndex
+                            val lineScale by animateFloatAsState(
+                                targetValue = if (isActive && !isReducedMotion) 1.02f else 0.98f,
+                                animationSpec = EchoMotion.spatialFast(),
+                                label = "lyric_scale"
+                            )
+                            val lineAlpha by animateFloatAsState(
+                                targetValue = if (!isSynced) 0.90f else if (isActive) 1.0f else 0.45f,
+                                animationSpec = EchoMotion.tweenStandard(),
+                                label = "lyric_alpha"
+                            )
+                            val textColor by animateColorAsState(
+                                targetValue = if (isActive) inkPrimary else inkSecondary,
+                                animationSpec = EchoMotion.tweenStandard(),
+                                label = "lyric_color"
+                            )
+
+                            val displayText = remember(line, useEnglishScript) {
+                                if (useEnglishScript) {
+                                    LyricsSyncEngine.toEnglishText(line)
+                                } else {
+                                    line.words.ifBlank { LyricsSyncEngine.toEnglishText(line) }
+                                }
+                            }
+
+                            val lineDuration = if (line.durationMs > 0L) line.durationMs else 3000L
+                            val lineProgress = if (isActive && isSynced) {
+                                ((effectivePositionMs - line.startTimeMs).toFloat() / lineDuration).coerceIn(0f, 1f)
+                            } else 0f
+
+                            val haloBrush = remember(visualStyle, isActive, primaryColor) {
+                                if (visualStyle == LyricsVisualStyle.HALO && isActive) {
+                                    Brush.radialGradient(
+                                        listOf(primaryColor.copy(alpha = 0.20f), Color.Transparent)
+                                    )
+                                } else null
+                            }
+                            val flowOffsetX = if (visualStyle == LyricsVisualStyle.FLOW && isActive && !isReducedMotion) {
+                                8f
+                            } else 0f
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = lineScale
+                                        scaleY = lineScale
+                                        alpha = lineAlpha
+                                        translationX = flowOffsetX
+                                    }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .then(if (haloBrush != null) Modifier.background(haloBrush) else Modifier)
+                                    .clickable(enabled = isSynced) {
+                                        isUserScrolling = false
+                                        onSeekTo(line.startTimeMs)
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                if (karaokeEnabled && isSynced && isActive) {
+                                    ModernLyricsKaraokeCanvas(
+                                        line = line,
+                                        currentPositionMs = effectivePositionMs,
+                                        isActive = true,
+                                        activeColor = inkPrimary,
+                                        inactiveColor = inkSecondary.copy(alpha = 0.55f),
+                                        fontSize = sizeTier.fontSizeSp.sp,
+                                        useRomanized = useEnglishScript,
+                                        translatedText = translatedLines[index]
+                                    )
+                                } else {
+                                    Text(
+                                        text = displayText,
+                                        color = textColor,
+                                        fontSize = sizeTier.fontSizeSp.sp,
+                                        fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        lineHeight = (sizeTier.fontSizeSp * 1.36f).sp,
+                                        modifier = if (isActive && isSynced && lineProgress > 0f) {
+                                            Modifier
+                                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                                .drawWithContent {
+                                                    drawContent()
+                                                    val sweepWidth = size.width * lineProgress
+                                                    drawRect(
+                                                        color = primaryColor.copy(alpha = 0.40f),
+                                                        size = Size(sweepWidth, size.height),
+                                                        blendMode = BlendMode.SrcAtop
+                                                    )
+                                                }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    val subtitle = translatedLines[index]
+                                    if (!subtitle.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = subtitle,
+                                            color = inkSecondary.copy(alpha = if (isActive) 0.90f else 0.55f),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+
+                                val breakGapMs = instrumentalBreaks[index]
+                                if (isActive && isSynced && breakGapMs != null) {
+                                    val lineEndMs = line.startTimeMs + lineDuration
+                                    val nextStartMs = lines.getOrNull(index + 1)?.startTimeMs ?: lineEndMs
+                                    if (effectivePositionMs in lineEndMs until nextStartMs) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        InstrumentalBreakIndicator(
+                                            remainingMs = (nextStartMs - effectivePositionMs).coerceAtLeast(0L),
+                                            totalBreakMs = breakGapMs,
+                                            accentColor = primaryColor
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    val lineDuration = if (line.durationMs > 0L) line.durationMs else 3000L
-                    val lineProgress = if (isActive && isSynced) {
-                        ((effectivePositionMs - line.startTimeMs).toFloat() / lineDuration).coerceIn(0f, 1f)
-                    } else 0f
-
+                    // Top & Bottom subtle progressive fade masks
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = lineScale
-                                scaleY = lineScale
-                                alpha = lineAlpha
-                            }
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(enabled = isSynced) {
-                                isUserScrolling = false
-                                onSeekTo(line.startTimeMs)
-                            }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = displayText,
-                            color = textColor,
-                            fontSize = sizeTier.fontSizeSp.sp,
-                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            lineHeight = (sizeTier.fontSizeSp * 1.36f).sp,
-                            modifier = if (isActive && isSynced && lineProgress > 0f) {
-                                Modifier
-                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        drawContent()
-                                        val sweepWidth = size.width * lineProgress
-                                        drawRect(
-                                            color = primaryColor.copy(alpha = 0.45f),
-                                            size = Size(sweepWidth, size.height),
-                                            blendMode = BlendMode.SrcAtop
-                                        )
-                                    }
-                            } else {
-                                Modifier
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Top & Bottom subtle gradient fade masks
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .align(Alignment.TopCenter)
-                    .background(topMaskBrush)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(bottomMaskBrush)
-            )
-
-            // Clean top bar: Sync status pill + Fullscreen button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.38f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (isSynced) "SYNCED LYRICS" else "LYRICS",
-                        color = Color.White.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp)
+                            .height(22.dp)
+                            .align(Alignment.TopCenter)
+                            .background(topMaskBrush)
                     )
-                }
-
-                if (onFullscreenClick != null) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.42f))
-                            .echoPressable(scaleOnPress = 0.90f, hapticOnClick = true, onClick = onFullscreenClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.OpenInFull,
-                            contentDescription = "Fullscreen Lyrics",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(bottomMaskBrush)
+                    )
 
-            // Floating Sync-to-song pill when user manually scrolled away
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isSynced && isUserScrolling && activeIndex in lines.indices,
-                enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                exit = fadeOut() + scaleOut(targetScale = 0.9f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 14.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .echoPressable(scaleOnPress = 0.94f, hapticOnClick = true) {
-                            isUserScrolling = false
-                            scope.launch { scrollToActiveLine(animated = true) }
+                    // Floating Sync-to-song pill when user manually scrolled away
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isSynced && isUserScrolling && activeIndex in lines.indices,
+                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .echoPressable(scaleOnPress = 0.94f, hapticOnClick = true) {
+                                    isUserScrolling = false
+                                    scope.launch { scrollToActiveLine(animated = true) }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = "Sync to current line",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Sync to Song",
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MyLocation,
-                        contentDescription = "Sync to current line",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Sync",
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    }
                 }
             }
         }

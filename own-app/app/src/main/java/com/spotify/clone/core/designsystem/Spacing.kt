@@ -32,7 +32,7 @@ object EchoSpacing {
     // Screen Margins & Whitespace
     val screenHorizontalMargin: Dp = 20.dp
     val screenTopMargin: Dp = 16.dp
-    val sectionSpacing: Dp = 26.dp
+    val sectionSpacing: Dp = 28.dp
     val cardSpacing: Dp = 14.dp
     val itemSpacing: Dp = 10.dp
 

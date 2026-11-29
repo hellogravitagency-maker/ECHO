@@ -5,10 +5,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.data.RankedSearchHit
+import com.spotify.clone.core.data.RelatedSearchMix
 import com.spotify.clone.core.data.SampleCatalog
+import com.spotify.clone.core.data.SearchHighlightType
 import com.spotify.clone.core.data.SearchHistoryRepository
 import com.spotify.clone.core.data.SearchRankingEngine
 import com.spotify.clone.core.data.SearchSuggestionService
+import com.spotify.clone.core.data.TrendingRegion
 import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.designsystem.CategoryDance
 import com.spotify.clone.core.designsystem.CategoryHipHop
@@ -22,6 +26,8 @@ import com.spotify.clone.core.mvi.UiEvent
 import com.spotify.clone.core.mvi.UiState
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.ui.components.CategoryItem
+import com.spotify.clone.ui.podcast.PodcastCatalog
+import com.spotify.clone.ui.podcast.PodcastShow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -39,27 +45,54 @@ enum class SearchTab(val title: String) {
     TRACKS("Songs"),
     ARTISTS("Artists"),
     ALBUMS("Albums"),
+    PLAYLISTS("Playlists"),
+    PODCASTS("Podcasts"),
     LOCAL("Local")
+}
+
+enum class SearchResultFilter(val label: String) {
+    ALL("All"),
+    NEW_2026("2026 Releases"),
+    SOUNDTRACKS("Albums & OST"),
+    LYRICS("Lyrics Match"),
+    MOST_PLAYED("Most Played")
 }
 
 data class SearchResultsBundle(
     val tracks: List<Track> = emptyList(),
+    val rankedHits: List<RankedSearchHit> = emptyList(),
     val albums: List<Playlist> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
     val artists: List<String> = emptyList(),
-    val localTracks: List<Track> = emptyList()
+    val podcasts: List<PodcastShow> = emptyList(),
+    val localTracks: List<Track> = emptyList(),
+    val relatedMixes: List<RelatedSearchMix> = emptyList(),
+    val relatedQueries: List<String> = emptyList(),
+    val lyricsMatches: List<RankedSearchHit> = emptyList()
 )
 
 data class SearchState(
     val query: String = "",
     val isSearching: Boolean = false,
     val selectedTab: SearchTab = SearchTab.ALL,
+    val resultFilter: SearchResultFilter = SearchResultFilter.ALL,
     val searchResults: List<Track> = emptyList(),
+    val rankedHits: List<RankedSearchHit> = emptyList(),
     val searchAlbums: List<Playlist> = emptyList(),
+    val searchPlaylists: List<Playlist> = emptyList(),
     val searchArtists: List<String> = emptyList(),
+    val searchPodcasts: List<PodcastShow> = emptyList(),
     val localAudioTracks: List<Track> = emptyList(),
+    val relatedMixes: List<RelatedSearchMix> = emptyList(),
+    val relatedQueries: List<String> = emptyList(),
+    val lyricsMatches: List<RankedSearchHit> = emptyList(),
     val liveSuggestions: List<String> = emptyList(),
     val songRecommendations: List<Track> = emptyList(),
     val recentSearches: List<String> = emptyList(),
+    val selectedRegion: TrendingRegion = TrendingRegion.INDIA,
+    val mostPlayedChart: List<Track> = emptyList(),
+    val trendingRegionTracks: List<Track> = emptyList(),
+    val recommendedSearchChips: List<String> = listOf("Om 2026", "Trending", "Devara", "Pushpa 2", "The Weeknd", "Sid Sriram"),
     val isShowingSuggestions: Boolean = false,
     val categories: List<CategoryItem> = listOf(
         CategoryItem("pop", "Global Pop", CategoryPop, "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80", "Pop Hits"),
@@ -84,7 +117,10 @@ sealed interface SearchEvent : UiEvent {
     data class ExecuteSearch(val query: String) : SearchEvent
     data class SelectSuggestion(val suggestion: String) : SearchEvent
     data class TabSelected(val tab: SearchTab) : SearchEvent
+    data class FilterSelected(val filter: SearchResultFilter) : SearchEvent
+    data class RegionSelected(val region: TrendingRegion) : SearchEvent
     data class PlayTrack(val track: Track, val queue: List<Track>) : SearchEvent
+    data class PlayRadio(val track: Track) : SearchEvent
     data class RemoveRecentSearch(val query: String) : SearchEvent
     data object ClearRecentSearches : SearchEvent
     data object ClearQuery : SearchEvent
@@ -109,6 +145,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     init {
+        loadIdleChartsAndTrending(TrendingRegion.INDIA)
         viewModelScope.launch {
             historyRepository.history.collect { history ->
                 _uiState.update { it.copy(recentSearches = history) }
@@ -125,10 +162,38 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { current ->
                     current.copy(
                         searchResults = current.searchResults.map(syncFav),
+                        rankedHits = current.rankedHits.map { it.copy(track = syncFav(it.track)) },
                         songRecommendations = current.songRecommendations.map(syncFav),
-                        localAudioTracks = current.localAudioTracks.map(syncFav)
+                        localAudioTracks = current.localAudioTracks.map(syncFav),
+                        mostPlayedChart = current.mostPlayedChart.map(syncFav),
+                        trendingRegionTracks = current.trendingRegionTracks.map(syncFav)
                     )
                 }
+            }
+        }
+    }
+
+    private fun loadIdleChartsAndTrending(region: TrendingRegion) {
+        _uiState.update {
+            it.copy(
+                selectedRegion = region,
+                recommendedSearchChips = repository.getRecommendedSearches(region)
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val mostPlayedDef = async {
+                runCatching { repository.getMostPlayedChart(10) }.getOrDefault(emptyList())
+            }
+            val trendingDef = async {
+                runCatching { repository.getTrendingByRegion(region, 12) }.getOrDefault(emptyList())
+            }
+            val chart = mostPlayedDef.await().ifEmpty { SampleCatalog.sampleTracks.take(8) }
+            val reg = trendingDef.await().ifEmpty { SampleCatalog.sampleTracks.take(8) }
+            _uiState.update {
+                it.copy(
+                    mostPlayedChart = chart,
+                    trendingRegionTracks = reg
+                )
             }
         }
     }
@@ -139,7 +204,10 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             is SearchEvent.ExecuteSearch -> executeDirectSearch(event.query)
             is SearchEvent.SelectSuggestion -> executeDirectSearch(event.suggestion)
             is SearchEvent.TabSelected -> _uiState.update { it.copy(selectedTab = event.tab) }
+            is SearchEvent.FilterSelected -> _uiState.update { it.copy(resultFilter = event.filter) }
+            is SearchEvent.RegionSelected -> loadIdleChartsAndTrending(event.region)
             is SearchEvent.PlayTrack -> musicController.playTrack(event.track, event.queue)
+            is SearchEvent.PlayRadio -> musicController.playSameGenreRadio(event.track)
             is SearchEvent.RemoveRecentSearch -> historyRepository.remove(event.query)
             is SearchEvent.ClearRecentSearches -> historyRepository.clear()
             is SearchEvent.ClearQuery -> {
@@ -150,12 +218,19 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                         query = "",
                         isSearching = false,
                         isShowingSuggestions = false,
+                        resultFilter = SearchResultFilter.ALL,
                         liveSuggestions = emptyList(),
                         songRecommendations = emptyList(),
                         searchResults = emptyList(),
+                        rankedHits = emptyList(),
                         searchAlbums = emptyList(),
+                        searchPlaylists = emptyList(),
                         searchArtists = emptyList(),
-                        localAudioTracks = emptyList()
+                        searchPodcasts = emptyList(),
+                        localAudioTracks = emptyList(),
+                        relatedMixes = emptyList(),
+                        relatedQueries = emptyList(),
+                        lyricsMatches = emptyList()
                     )
                 }
             }
@@ -241,9 +316,15 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isSearching = false,
                     searchResults = cached.tracks.map(syncFav),
+                    rankedHits = cached.rankedHits.map { h -> h.copy(track = syncFav(h.track)) },
                     searchAlbums = cached.albums,
+                    searchPlaylists = cached.playlists,
                     searchArtists = cached.artists,
-                    localAudioTracks = cached.localTracks.map(syncFav)
+                    searchPodcasts = cached.podcasts,
+                    localAudioTracks = cached.localTracks.map(syncFav),
+                    relatedMixes = cached.relatedMixes,
+                    relatedQueries = cached.relatedQueries,
+                    lyricsMatches = cached.lyricsMatches.map { h -> h.copy(track = syncFav(h.track)) }
                 )
             }
             return
@@ -251,12 +332,15 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
         _uiState.update { it.copy(isSearching = true) }
 
-        val (tracks, albums, artists, local) = coroutineScope {
+        val bundle = coroutineScope {
             val tracksDeferred = async(Dispatchers.IO) {
                 runCatching { repository.search(trimmed) }.getOrDefault(emptyList())
             }
             val albumsDeferred = async(Dispatchers.IO) {
                 runCatching { repository.searchAlbums(trimmed) }.getOrDefault(emptyList())
+            }
+            val playlistsDeferred = async(Dispatchers.IO) {
+                runCatching { repository.searchPlaylists(trimmed) }.getOrDefault(emptyList())
             }
             val localDeferred = async(Dispatchers.IO) {
                 runCatching {
@@ -269,13 +353,45 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 }.getOrDefault(emptyList())
             }
 
-            val rankedTracks = SearchRankingEngine.rankTracks(trimmed, tracksDeferred.await())
+            val rawTracks = tracksDeferred.await()
+            val trendingIds = (_uiState.value.mostPlayedChart + _uiState.value.trendingRegionTracks)
+                .mapTo(HashSet()) { it.id }
+            val detailedHits = SearchRankingEngine.rankTracksDetailed(
+                query = trimmed,
+                tracks = rawTracks,
+                recentQueries = _uiState.value.recentSearches,
+                trendingIds = trendingIds
+            )
+            val rankedTracks = detailedHits.map { it.track }
             val fetchedAlbums = albumsDeferred.await()
+            val fetchedPlaylists = playlistsDeferred.await()
             val rankedLocal = SearchRankingEngine.rankTracks(trimmed, localDeferred.await())
             val fetchedArtists = rankedTracks
                 .flatMap { WorldOnboardingCatalog.extractArtistTokens(it.artistName) }
                 .distinctBy { it.lowercase() }
-            SearchResultsBundle(rankedTracks, fetchedAlbums, fetchedArtists, rankedLocal)
+            val matchedPodcasts = PodcastCatalog.search(trimmed)
+            val lyricPool = (rawTracks + _uiState.value.mostPlayedChart + SampleCatalog.sampleTracks).distinctBy { it.id }
+            val lyricsHits = SearchRankingEngine.searchLyricsMatches(trimmed, lyricPool)
+            val relatedMixes = SearchRankingEngine.buildRelatedMixes(
+                query = trimmed,
+                tracks = rankedTracks,
+                catalogPool = _uiState.value.trendingRegionTracks + SampleCatalog.sampleTracks
+            )
+            AudioRepository.registerGeneratedPlaylists(relatedMixes.map { it.playlist })
+            val relatedQueries = SearchRankingEngine.buildRelatedQueries(trimmed, rankedTracks, fetchedAlbums)
+
+            SearchResultsBundle(
+                tracks = rankedTracks,
+                rankedHits = detailedHits,
+                albums = fetchedAlbums,
+                playlists = fetchedPlaylists,
+                artists = fetchedArtists,
+                podcasts = matchedPodcasts,
+                localTracks = rankedLocal,
+                relatedMixes = relatedMixes,
+                relatedQueries = relatedQueries,
+                lyricsMatches = lyricsHits
+            )
         }
 
         if (_uiState.value.query.trim() != trimmed) return
@@ -285,20 +401,34 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             val fav = t.id in favIds
             if (t.isFavorite == fav) t else t.copy(isFavorite = fav)
         }
-        val syncedTracks = tracks.map(syncFav)
-        val syncedLocal = local.map(syncFav)
+        val syncedTracks = bundle.tracks.map(syncFav)
+        val syncedHits = bundle.rankedHits.map { it.copy(track = syncFav(it.track)) }
+        val syncedLocal = bundle.localTracks.map(syncFav)
+        val syncedLyrics = bundle.lyricsMatches.map { it.copy(track = syncFav(it.track)) }
+        val syncedBundle = bundle.copy(
+            tracks = syncedTracks,
+            rankedHits = syncedHits,
+            localTracks = syncedLocal,
+            lyricsMatches = syncedLyrics
+        )
 
         synchronized(searchCacheLock) {
-            searchCache[cacheKey] = SearchResultsBundle(syncedTracks, albums, artists, syncedLocal)
+            searchCache[cacheKey] = syncedBundle
         }
 
         _uiState.update {
             it.copy(
                 isSearching = false,
                 searchResults = syncedTracks,
-                searchAlbums = albums,
-                searchArtists = artists,
-                localAudioTracks = syncedLocal
+                rankedHits = syncedHits,
+                searchAlbums = bundle.albums,
+                searchPlaylists = bundle.playlists,
+                searchArtists = bundle.artists,
+                searchPodcasts = bundle.podcasts,
+                localAudioTracks = syncedLocal,
+                relatedMixes = bundle.relatedMixes,
+                relatedQueries = bundle.relatedQueries,
+                lyricsMatches = syncedLyrics
             )
         }
     }

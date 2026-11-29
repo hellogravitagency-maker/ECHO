@@ -71,6 +71,9 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
 
+    @Query("UPDATE playlist_tracks SET position = :position WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun updateTrackPosition(playlistId: String, trackId: String, position: Int)
+
     @Query("SELECT * FROM playlist_tracks ORDER BY position ASC")
     fun getAllPlaylistTrackCrossRefs(): Flow<List<PlaylistTrackCrossRef>>
 

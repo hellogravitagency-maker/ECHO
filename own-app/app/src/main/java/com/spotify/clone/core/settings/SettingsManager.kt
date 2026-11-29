@@ -12,6 +12,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+enum class NavBarStyle(val id: String) {
+    LIQUID_PILL("liquid_pill"),
+    MATERIAL_DOCK("material_dock"),
+    HIDDEN("hidden");
+
+    companion object {
+        fun fromId(id: String?): NavBarStyle =
+            entries.find { it.id == id } ?: LIQUID_PILL
+    }
+}
+
 /**
  * Persisted audio, playback, and same-genre radio preferences for ECHO.
  */
@@ -28,6 +39,8 @@ object SettingsManager {
     private const val KEY_LYRICS_SIZE_TIER = "lyrics_size_tier"
     private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
     private const val KEY_LYRICS_USE_ROMANIZED = "lyrics_use_romanized"
+    private const val KEY_NAV_BAR_STYLE = "nav_bar_style"
+    private const val KEY_COLLAPSING_NAV_BAR = "collapsing_nav_bar"
 
     private var prefs: SharedPreferences? = null
 
@@ -67,6 +80,12 @@ object SettingsManager {
     private val _lyricsUseRomanized = MutableStateFlow(true)
     val lyricsUseRomanized: StateFlow<Boolean> = _lyricsUseRomanized.asStateFlow()
 
+    private val _navBarStyle = MutableStateFlow(NavBarStyle.LIQUID_PILL)
+    val navBarStyle: StateFlow<NavBarStyle> = _navBarStyle.asStateFlow()
+
+    private val _collapsingNavBar = MutableStateFlow(false)
+    val collapsingNavBar: StateFlow<Boolean> = _collapsingNavBar.asStateFlow()
+
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun init(context: Context) {
@@ -89,6 +108,8 @@ object SettingsManager {
             _lyricsSizeTier.value = p.getString(KEY_LYRICS_SIZE_TIER, "STANDARD") ?: "STANDARD"
             _lyricsOffsetMs.value = p.getLong(KEY_LYRICS_OFFSET_MS, 0L).coerceIn(-10_000L, 10_000L)
             _lyricsUseRomanized.value = p.getBoolean(KEY_LYRICS_USE_ROMANIZED, true)
+            _navBarStyle.value = NavBarStyle.fromId(p.getString(KEY_NAV_BAR_STYLE, NavBarStyle.LIQUID_PILL.id))
+            _collapsingNavBar.value = p.getBoolean(KEY_COLLAPSING_NAV_BAR, false)
         }
     }
 
@@ -127,6 +148,7 @@ object SettingsManager {
     fun setAutoGenreEq(enabled: Boolean) {
         _autoGenreEq.value = enabled
         prefs?.edit()?.putBoolean(KEY_AUTO_GENRE_EQ, enabled)?.apply()
+        notifyEqualizerChanged()
     }
 
     fun setLyricsSizeTier(tierName: String) {
@@ -143,6 +165,16 @@ object SettingsManager {
     fun setLyricsUseRomanized(useRomanized: Boolean) {
         _lyricsUseRomanized.value = useRomanized
         prefs?.edit()?.putBoolean(KEY_LYRICS_USE_ROMANIZED, useRomanized)?.apply()
+    }
+
+    fun setNavBarStyle(style: NavBarStyle) {
+        _navBarStyle.value = style
+        prefs?.edit()?.putString(KEY_NAV_BAR_STYLE, style.id)?.apply()
+    }
+
+    fun setCollapsingNavBar(enabled: Boolean) {
+        _collapsingNavBar.value = enabled
+        prefs?.edit()?.putBoolean(KEY_COLLAPSING_NAV_BAR, enabled)?.apply()
     }
 
     fun notifyEqualizerChanged() {

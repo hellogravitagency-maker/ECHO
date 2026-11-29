@@ -24,10 +24,13 @@ import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.designsystem.EchoTheme
 import com.spotify.clone.core.designsystem.ThemeManager
 import com.spotify.clone.core.designsystem.updateSystemBarsAppearance
+import com.spotify.clone.core.player.dsp.DspPreferences
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.ui.navigation.AppNavHost
+import com.spotify.clone.ui.player.PlayerChromePreferences
 import com.spotify.clone.ui.splash.EchoSplashOverlay
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -74,6 +77,10 @@ class MainActivity : ComponentActivity() {
         ThemeManager.init(this)
         SettingsManager.init(this)
         UserProfileManager.init(this)
+        DspPreferences.init(this)
+        PlayerChromePreferences.init(this)
+        com.spotify.clone.core.data.PinnedLibraryStore.init(this)
+        applySavedLocaleIfNeeded()
         if (savedInstanceState == null) {
             pendingIntent = intent
         }
@@ -145,7 +152,15 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            updateSystemBarsAppearance(window.decorView, lightBars = !ThemeManager.isDarkMode.value)
+            val lightBars = !ThemeManager.isDarkMode.value
+            updateSystemBarsAppearance(window.decorView, lightBars = lightBars, updateEdgeToEdge = true)
+            // Material3 ModalBottomSheet dialog teardown can reset system bar flags right after focus returns.
+            window.decorView.post {
+                updateSystemBarsAppearance(window.decorView, lightBars = !ThemeManager.isDarkMode.value, updateEdgeToEdge = true)
+            }
+            window.decorView.postDelayed({
+                updateSystemBarsAppearance(window.decorView, lightBars = !ThemeManager.isDarkMode.value)
+            }, 220L)
         }
     }
 
@@ -153,6 +168,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingIntent = intent
+    }
+
+    private fun applySavedLocaleIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+        val tag = getSharedPreferences("echo_locale_prefs", MODE_PRIVATE)
+            .getString("app_locale_tag", null)
+            ?.takeIf { it.isNotBlank() } ?: return
+        val locale = Locale.forLanguageTag(tag)
+        Locale.setDefault(locale)
+        val config = resources.configuration
+        config.setLocale(locale)
+        @Suppress("DEPRECATION")
+        resources.updateConfiguration(config, resources.displayMetrics)
     }
 
     private fun requestAppPermissions() {

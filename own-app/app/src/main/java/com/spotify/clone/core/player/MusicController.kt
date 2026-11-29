@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.spotify.clone.core.cast.EchoCastPlayback
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.FullTrackStreamResolver
 import com.spotify.clone.core.data.SampleCatalog
@@ -21,17 +22,31 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.PlaybackState
 import com.spotify.clone.core.model.PositionState
 import com.spotify.clone.core.model.RepeatMode
+import com.spotify.clone.core.model.ShuffleMode
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.player.automix.AutoMixPreferences
+import com.spotify.clone.core.player.automix.DualDeckMixer
+import com.spotify.clone.core.player.automix.TrackAnalyzer
+import com.spotify.clone.core.player.automix.TransitionPlanner
+import com.spotify.clone.core.player.haptics.MusicHapticsController
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
+import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import com.spotify.clone.core.recommendation.TasteSignalType
 import com.spotify.clone.core.settings.SettingsManager
+import com.spotify.clone.core.social.discord.DiscordPresenceManager
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
+import com.spotify.clone.core.social.scrobble.ScrobbleManager
 import com.spotify.clone.widget.EchoWidgetManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,9 +86,19 @@ class MusicController private constructor(rawContext: Context) {
     private var lastWidgetError: String? = null
 
     private val repository = AudioRepository(context.applicationContext)
+    private val scrobbleManager = ScrobbleManager.getInstance(context.applicationContext)
+    private val discordPresence = DiscordPresenceManager.getInstance(context.applicationContext)
+    private val jamRepository = JamRepository.getInstance(context.applicationContext)
+    val hapticsController = MusicHapticsController(context.applicationContext)
+    val castPlayback = EchoCastPlayback(context.applicationContext)
+    val dualDeckMixer = DualDeckMixer(context.applicationContext)
+    private var lastAutoMixPlannedTrackId: String? = null
     private var currentQueue: List<Track> = emptyList()
     private var originalQueueOrder: List<Track> = emptyList()
     private var isSpotifyShuffleEnabled: Boolean = false
+    private var currentShuffleMode: ShuffleMode = ShuffleMode.OFF
+    @Volatile private var cachedFavorites: List<Track> = emptyList()
+    @Volatile private var cachedRecentlyPlayed: List<Track> = emptyList()
 
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -103,6 +128,7 @@ class MusicController private constructor(rawContext: Context) {
 
     init {
         SettingsManager.init(context)
+        AutoMixPreferences.init(context)
         EchoRecommendationEngine.init(context)
         _playbackSpeed.value = SettingsManager.playbackSpeed.value
         _isSmartRadioEnabled.value = SettingsManager.smartRadioEnabled.value
@@ -134,6 +160,16 @@ class MusicController private constructor(rawContext: Context) {
         scope.launch {
             SettingsManager.autoMatchGenre.collectLatest { auto ->
                 _autoMatchGenre.value = auto
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repository.getFavoriteTracks().collectLatest { favs ->
+                cachedFavorites = favs
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            repository.getRecentlyPlayedTracks().collectLatest { recent ->
+                cachedRecentlyPlayed = recent
             }
         }
     }
@@ -184,6 +220,24 @@ class MusicController private constructor(rawContext: Context) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) consecutiveErrorSkips = 0
                 updateState()
+                val activeTrack = _playbackState.value.currentTrack
+                val posMs = player.currentPosition.coerceAtLeast(0L)
+                if (activeTrack != null) {
+                    discordPresence.updatePresence(
+                        track = activeTrack,
+                        quality = TrackDownloadManager.getInstance(context).downloadQuality.value,
+                        isPlaying = isPlaying,
+                        positionMs = posMs
+                    )
+                }
+                if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
+                    jamRepository.syncPlayback(activeTrack, posMs, isPlaying)
+                }
+                if (castPlayback.sessionState.value.isConnected &&
+                    castPlayback.sessionState.value.isPlaying != isPlaying
+                ) {
+                    castPlayback.togglePlayPause()
+                }
                 if (isPlaying) startProgressPolling() else stopProgressPolling()
             }
 
@@ -234,10 +288,24 @@ class MusicController private constructor(rawContext: Context) {
 
                 if (track != null) {
                     lastCompletedTrackId = null
+                    lastAutoMixPlannedTrackId = null
                     _playbackState.update { it.copy(currentTrack = track, errorMessage = null) }
                     SmartRadioQueue.recordTrackPlayed(track)
                     EchoRecommendationEngine.recordTrackPlay(track)
                     applyAutoGenreEqIfEnabled(track)
+                    scrobbleManager.onTrackStarted(track)
+                    discordPresence.updatePresence(
+                        track = track,
+                        quality = TrackDownloadManager.getInstance(context).downloadQuality.value,
+                        isPlaying = player.isPlaying,
+                        positionMs = 0L
+                    )
+                    if (castPlayback.sessionState.value.isConnected) {
+                        castPlayback.castTrack(track, 0L)
+                    }
+                    if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
+                        jamRepository.syncPlayback(track, 0L, player.isPlaying)
+                    }
                     scope.launch(Dispatchers.IO) {
                         try { repository.recordTrackPlayed(track) } catch (_: Exception) {}
                     }
@@ -456,7 +524,8 @@ class MusicController private constructor(rawContext: Context) {
                 durationMs = dur,
                 queue = currentQueue,
                 queueIndex = player.currentMediaItemIndex,
-                shuffleMode = isSpotifyShuffleEnabled
+                shuffleMode = isSpotifyShuffleEnabled,
+                smartShuffleMode = currentShuffleMode
             )
         }
         notifyWidgetIfNeeded()
@@ -529,9 +598,32 @@ class MusicController private constructor(rawContext: Context) {
                 }
 
                 val activeTrack = _playbackState.value.currentTrack
-                if (activeTrack != null && dur > 15_000L && pos >= (dur * 0.75).toLong() && lastCompletedTrackId != activeTrack.id) {
-                    lastCompletedTrackId = activeTrack.id
-                    EchoTasteMlModel.recordInteraction(activeTrack, TasteSignalType.COMPLETION)
+                if (activeTrack != null) {
+                    scrobbleManager.onPlaybackProgress(activeTrack, pos)
+                    if (dur > 15_000L && pos >= (dur * 0.75).toLong() && lastCompletedTrackId != activeTrack.id) {
+                        lastCompletedTrackId = activeTrack.id
+                        EchoTasteMlModel.recordInteraction(activeTrack, TasteSignalType.COMPLETION)
+                    }
+                    if (AutoMixPreferences.enabled.value && dur > 20_000L && lastAutoMixPlannedTrackId != activeTrack.id) {
+                        val leadWindowMs = AutoMixPreferences.maxTransitionSeconds.value * 1000L
+                        if (dur - pos <= leadWindowMs) {
+                            val nextIdx = (player.currentMediaItemIndex + 1)
+                            val nextTrack = currentQueue.getOrNull(nextIdx)
+                            if (nextTrack != null) {
+                                lastAutoMixPlannedTrackId = activeTrack.id
+                                val outProfile = TrackAnalyzer.analyze(activeTrack)
+                                val inProfile = TrackAnalyzer.analyze(nextTrack)
+                                val plan = TransitionPlanner.planTransition(
+                                    outgoing = activeTrack,
+                                    outgoingProfile = outProfile,
+                                    incoming = nextTrack,
+                                    incomingProfile = inProfile,
+                                    maxDurationMs = leadWindowMs
+                                )
+                                dualDeckMixer.prepareStandbyTrack(nextTrack, plan.incomingStartMs, plan.tempoRatio)
+                            }
+                        }
+                    }
                 }
 
                 delay(pollDelayMs)
@@ -552,19 +644,27 @@ class MusicController private constructor(rawContext: Context) {
         ensureFullVolume(controller)
     }
 
-    fun playTrack(track: Track, queue: List<Track> = listOf(track)) {
+    fun playTrack(track: Track, queue: List<Track> = listOf(track), startPositionMs: Long = 0L) {
         val baseQueue = queue.ifEmpty { listOf(track) }
         val clickedIdx = baseQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         originalQueueOrder = baseQueue
 
-        val activeQueue = if (isSpotifyShuffleEnabled && baseQueue.size > 1) {
-            EchoRecommendationEngine.orderUnplayedFirstShuffle(
-                queue = baseQueue,
-                currentIndex = clickedIdx,
-                playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
-            )
-        } else {
-            baseQueue
+        val activeQueue = when {
+            currentShuffleMode == ShuffleMode.SMART_SHUFFLE && baseQueue.size > 1 ->
+                EchoRecommendationEngine.buildSmartShuffleQueue(
+                    queue = baseQueue,
+                    currentIndex = clickedIdx,
+                    catalogPool = SampleCatalog.sampleTracks,
+                    favorites = cachedFavorites,
+                    recentlyPlayed = cachedRecentlyPlayed
+                )
+            isSpotifyShuffleEnabled && baseQueue.size > 1 ->
+                EchoRecommendationEngine.orderUnplayedFirstShuffle(
+                    queue = baseQueue,
+                    currentIndex = clickedIdx,
+                    playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+                )
+            else -> baseQueue
         }
         val startIndex = activeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         val generation = ++queueGenerationId
@@ -579,6 +679,7 @@ class MusicController private constructor(rawContext: Context) {
                 queue = activeQueue,
                 queueIndex = startIndex,
                 shuffleMode = isSpotifyShuffleEnabled,
+                smartShuffleMode = currentShuffleMode,
                 errorMessage = null
             )
         }
@@ -630,10 +731,11 @@ class MusicController private constructor(rawContext: Context) {
                     if (generation != queueGenerationId) return@withContext
                     currentQueue = updatedQueue
                     val player = controller
+                    val clampedStartMs = startPositionMs.coerceAtLeast(0L)
                     if (player != null) {
                         ensureFullVolume(player)
                         player.shuffleModeEnabled = false
-                        player.setMediaItems(mediaItems, startIndex, 0L)
+                        player.setMediaItems(mediaItems, startIndex, clampedStartMs)
                         player.prepare()
                         player.play()
                     } else {
@@ -641,7 +743,7 @@ class MusicController private constructor(rawContext: Context) {
                             controller?.let {
                                 ensureFullVolume(it)
                                 it.shuffleModeEnabled = false
-                                it.setMediaItems(mediaItems, startIndex, 0L)
+                                it.setMediaItems(mediaItems, startIndex, clampedStartMs)
                                 it.prepare()
                                 it.play()
                             }
@@ -661,6 +763,7 @@ class MusicController private constructor(rawContext: Context) {
                             queue = updatedQueue,
                             queueIndex = startIndex,
                             shuffleMode = isSpotifyShuffleEnabled,
+                            smartShuffleMode = currentShuffleMode,
                             errorMessage = null
                         )
                     }
@@ -749,18 +852,24 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     /**
-     * Launches an endless Same-Genre Radio station for any [MusicGenre].
+     * Launches an endless deep Same-Genre Player station for any [MusicGenre] (hydrates across
+     * all genre search queries + persisted/sample tracks up to 60 songs).
      */
     fun playGenreRadio(genre: MusicGenre) {
         setGenreLock(genre)
         scope.launch(Dispatchers.IO) {
-            val query = genre.searchQueries.firstOrNull() ?: "top hits"
+            val queries = genre.searchQueries.ifEmpty { listOf("top hits") }.take(4)
             val online = if (genre == MusicGenre.ALL) {
                 runCatching { repository.getDailyTop100() }.getOrDefault(emptyList())
             } else {
-                runCatching { repository.search(query) }.getOrDefault(emptyList())
+                coroutineScope {
+                    queries.map { q ->
+                        async { runCatching { repository.search(q) }.getOrDefault(emptyList()) }
+                    }.awaitAll().flatten()
+                }
             }
-            val pool = (online + SampleCatalog.sampleTracks)
+            val persisted = runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
+            val pool = (online + persisted + cachedRecentlyPlayed + cachedFavorites + SampleCatalog.sampleTracks)
                 .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
             val matching = if (genre == MusicGenre.ALL) {
                 pool
@@ -769,16 +878,45 @@ class MusicController private constructor(rawContext: Context) {
                     .ifEmpty { pool }
             }
             val seed = matching.firstOrNull() ?: SampleCatalog.sampleTracks.firstOrNull() ?: return@launch
-            val orderedQueue = EchoRecommendationEngine.buildSameGenreOrderedQueue(
-                seedTrack = seed,
-                candidates = matching,
+            val orderedQueue = GenreAlbumCreator.buildMaxGenreTracks(
                 targetGenre = genre,
-                limit = 20
-            )
+                candidatePool = pool,
+                seedTracks = listOf(seed),
+                favorites = cachedFavorites,
+                recentlyPlayed = cachedRecentlyPlayed,
+                maxTracks = 60,
+                harmonizeOrder = true
+            ).ifEmpty {
+                EchoRecommendationEngine.buildSameGenreOrderedQueue(
+                    seedTrack = seed,
+                    candidates = matching,
+                    targetGenre = genre,
+                    limit = 60
+                )
+            }
             withContext(Dispatchers.Main) {
-                playTrack(seed, orderedQueue)
+                playTrack(orderedQueue.firstOrNull() ?: seed, orderedQueue)
             }
         }
+    }
+
+    /**
+     * Infers the active genre from currently playing & recently played tracks and launches
+     * a continuous deep Same-Genre Player queue following the user's played songs.
+     */
+    fun playPlayedSongsSameGenre(seedOverride: Track? = null): MusicGenre {
+        val activeSeed = seedOverride ?: _playbackState.value.currentTrack ?: cachedRecentlyPlayed.firstOrNull()
+        val inferred = GenreAlbumCreator.detectPlayedSongsGenre(
+            currentTrack = activeSeed,
+            recentlyPlayed = cachedRecentlyPlayed,
+            favorites = cachedFavorites
+        )
+        if (activeSeed != null) {
+            playSameGenreRadio(activeSeed, inferred)
+        } else {
+            playGenreRadio(inferred)
+        }
+        return inferred
     }
 
     fun setGenreLock(genre: MusicGenre) {
@@ -876,6 +1014,22 @@ class MusicController private constructor(rawContext: Context) {
             bufferedPositionMs = _positionState.value.bufferedPositionMs,
             durationMs = dur
         )
+        val activeTrack = _playbackState.value.currentTrack
+        val playing = controller?.isPlaying == true
+        if (activeTrack != null) {
+            discordPresence.updatePresence(
+                track = activeTrack,
+                quality = TrackDownloadManager.getInstance(context).downloadQuality.value,
+                isPlaying = playing,
+                positionMs = positionMs
+            )
+        }
+        if (castPlayback.sessionState.value.isConnected) {
+            castPlayback.seekTo(positionMs)
+        }
+        if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
+            jamRepository.syncPlayback(activeTrack, positionMs, playing)
+        }
         notifyWidgetIfNeeded(force = true)
     }
 
@@ -885,33 +1039,69 @@ class MusicController private constructor(rawContext: Context) {
      * without interrupting the currently playing audio stream.
      */
     fun toggleShuffle() {
-        isSpotifyShuffleEnabled = !isSpotifyShuffleEnabled
+        val next = if (currentShuffleMode == ShuffleMode.OFF) ShuffleMode.SHUFFLE else ShuffleMode.OFF
+        applyShuffleMode(next)
+    }
+
+    /**
+     * Spotify 3-state Shuffle Cycle: OFF -> SHUFFLE -> SMART_SHUFFLE (with AI recommendations) -> OFF.
+     */
+    fun cycleShuffleMode() {
+        val next = when (currentShuffleMode) {
+            ShuffleMode.OFF -> ShuffleMode.SHUFFLE
+            ShuffleMode.SHUFFLE -> ShuffleMode.SMART_SHUFFLE
+            ShuffleMode.SMART_SHUFFLE -> ShuffleMode.OFF
+        }
+        applyShuffleMode(next)
+    }
+
+    private fun applyShuffleMode(nextMode: ShuffleMode) {
+        currentShuffleMode = nextMode
+        isSpotifyShuffleEnabled = nextMode != ShuffleMode.OFF
         val player = controller
         val currentIdx = player?.currentMediaItemIndex ?: _playbackState.value.queueIndex
         val activeTrack = currentQueue.getOrNull(currentIdx) ?: _playbackState.value.currentTrack
 
         if (currentQueue.size > 1 && activeTrack != null) {
-            val reordered = if (isSpotifyShuffleEnabled) {
-                EchoRecommendationEngine.orderUnplayedFirstShuffle(
+            val reordered = when (nextMode) {
+                ShuffleMode.SHUFFLE -> EchoRecommendationEngine.orderUnplayedFirstShuffle(
                     queue = currentQueue,
                     currentIndex = currentIdx.coerceIn(0, currentQueue.lastIndex),
                     playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
                 )
-            } else {
-                // Restore original playlist order for remaining tracks after activeTrack
-                val base = originalQueueOrder.ifEmpty { currentQueue }
-                val baseActiveIdx = base.indexOfFirst { it.id == activeTrack.id }
-                if (baseActiveIdx != -1) {
-                    val tail = base.subList(baseActiveIdx + 1, base.size)
-                    val head = base.subList(0, baseActiveIdx)
-                    listOf(activeTrack) + tail + head
-                } else {
-                    currentQueue
+                ShuffleMode.SMART_SHUFFLE -> {
+                    val smartBaseQueue = if (originalQueueOrder.isNotEmpty()) {
+                        if (originalQueueOrder.any { it.id == activeTrack.id }) {
+                            originalQueueOrder
+                        } else {
+                            listOf(activeTrack) + originalQueueOrder
+                        }
+                    } else {
+                        currentQueue
+                    }
+                    EchoRecommendationEngine.buildSmartShuffleQueue(
+                        queue = smartBaseQueue,
+                        currentIndex = smartBaseQueue.indexOfFirst { it.id == activeTrack.id }
+                            .takeIf { it >= 0 } ?: 0,
+                        catalogPool = SampleCatalog.sampleTracks,
+                        favorites = cachedFavorites,
+                        recentlyPlayed = cachedRecentlyPlayed
+                    )
+                }
+                ShuffleMode.OFF -> {
+                    val base = originalQueueOrder.ifEmpty { currentQueue }
+                    val baseActiveIdx = base.indexOfFirst { it.id == activeTrack.id }
+                    if (baseActiveIdx != -1) {
+                        val tail = base.subList(baseActiveIdx + 1, base.size)
+                        val head = base.subList(0, baseActiveIdx)
+                        listOf(activeTrack) + tail + head
+                    } else {
+                        currentQueue
+                    }
                 }
             }
 
             if (player != null && currentIdx in 0 until player.mediaItemCount) {
-                // Remove items after & before currentIndex without touching the playing item
                 if (currentIdx + 1 < player.mediaItemCount) {
                     player.removeMediaItems(currentIdx + 1, player.mediaItemCount)
                 }
@@ -929,11 +1119,38 @@ class MusicController private constructor(rawContext: Context) {
         _playbackState.update {
             it.copy(
                 shuffleMode = isSpotifyShuffleEnabled,
+                smartShuffleMode = currentShuffleMode,
                 queue = currentQueue,
                 queueIndex = controller?.currentMediaItemIndex ?: 0
             )
         }
         notifyWidgetIfNeeded()
+    }
+
+    /**
+     * Reorders upcoming queue tracks via Spotify Harmonize (BPM + Camelot harmonic key flow).
+     * Returns average harmonic compatibility (0f..1f).
+     */
+    fun harmonizeUpcomingQueue(): Float {
+        if (currentQueue.size < 3) return 1f
+        val currentIdx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
+            .coerceIn(0, currentQueue.lastIndex)
+        val activeAndPast = currentQueue.subList(0, currentIdx + 1)
+        val upcoming = currentQueue.subList(currentIdx + 1, currentQueue.size)
+        if (upcoming.size < 2) return 1f
+
+        val (harmonized, avgScore) = EchoRecommendationEngine.harmonizeTracks(upcoming)
+        val newQueue = activeAndPast + harmonized
+        val player = controller
+        if (player != null && currentIdx in 0 until player.mediaItemCount) {
+            if (currentIdx + 1 < player.mediaItemCount) {
+                player.removeMediaItems(currentIdx + 1, player.mediaItemCount)
+            }
+            player.addMediaItems(harmonized.map { it.toMediaItem() })
+        }
+        currentQueue = newQueue
+        _playbackState.update { it.copy(queue = currentQueue) }
+        return avgScore
     }
 
     fun toggleRepeat() {
@@ -987,8 +1204,9 @@ class MusicController private constructor(rawContext: Context) {
         val activeTrack = currentQueue.getOrNull(currentIdx)
 
         // Remove duplicate upcoming entries in player if present
+        val ctrlCount = controller?.mediaItemCount ?: 0
         for (i in currentQueue.lastIndex downTo (currentIdx + 1)) {
-            if (currentQueue[i].id == track.id) {
+            if (currentQueue[i].id == track.id && i < ctrlCount) {
                 controller?.removeMediaItem(i)
             }
         }
@@ -1016,7 +1234,10 @@ class MusicController private constructor(rawContext: Context) {
         val item = updated.removeAt(fromIndex)
         updated.add(toIndex, item)
         currentQueue = updated
-        controller?.moveMediaItem(fromIndex, toIndex)
+        val ctrlCount = controller?.mediaItemCount ?: 0
+        if (fromIndex < ctrlCount && toIndex < ctrlCount) {
+            controller?.moveMediaItem(fromIndex, toIndex)
+        }
         val nextQueueIdx = controller?.currentMediaItemIndex ?: run {
             val prevIdx = _playbackState.value.queueIndex
             when {
@@ -1035,7 +1256,10 @@ class MusicController private constructor(rawContext: Context) {
         val removed = updated.removeAt(index)
         currentQueue = updated
         originalQueueOrder = originalQueueOrder.filterNot { it.id == removed.id }
-        controller?.removeMediaItem(index)
+        val ctrlCount = controller?.mediaItemCount ?: 0
+        if (index < ctrlCount) {
+            controller?.removeMediaItem(index)
+        }
         if (currentQueue.isEmpty()) {
             _positionState.value = PositionState()
             _playbackState.update {
@@ -1170,9 +1394,37 @@ class MusicController private constructor(rawContext: Context) {
         _sleepTimerRemainingSeconds.value = null
     }
 
+    fun stopAndClear() {
+        playJob?.cancel()
+        playJob = null
+        continuationJob?.cancel()
+        continuationJob = null
+        cancelSleepTimer()
+        controller?.stop()
+        controller?.clearMediaItems()
+        currentQueue = emptyList()
+        originalQueueOrder = emptyList()
+        _positionState.value = PositionState()
+        _playbackState.update {
+            it.copy(
+                currentTrack = null,
+                isPlaying = false,
+                isLoading = false,
+                errorMessage = null,
+                queue = emptyList(),
+                queueIndex = 0,
+            )
+        }
+        notifyWidgetIfNeeded(force = true)
+    }
+
     fun release() {
         stopProgressPolling()
         cancelSleepTimer()
+        discordPresence.clearPresence()
+        hapticsController.detach()
+        dualDeckMixer.release()
+        castPlayback.release()
         playJob?.cancel()
         playJob = null
         continuationJob?.cancel()

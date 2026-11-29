@@ -4,9 +4,19 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+enum class AccentPreset(val id: String, val label: String, val color: Color) {
+    VIOLET("violet", "Violet", Color(0xFF7C4DFF)),
+    CORAL("coral", "Coral", Color(0xFFFF5277)),
+    EMERALD("emerald", "Emerald", Color(0xFF00BFA5)),
+    AMBER("amber", "Amber", Color(0xFFFFAB40)),
+    CYAN("cyan", "Cyan", Color(0xFF00B0FF)),
+    ROSE("rose", "Rose", Color(0xFFFF4081))
+}
 
 enum class AppThemeOption(
     val id: String,
@@ -28,48 +38,48 @@ enum class AppThemeOption(
     PASTEL_PRISM(
         id = "pastel_prism",
         displayName = "Expressive Violet",
-        subtitle = "Vibrant Material 3 expressive violet, rose & aqua tokens",
+        subtitle = "Crisp Apple surfaces with vibrant violet, rose & aqua accents",
         primaryColor = Color(0xFF6750A4),
         primaryColorDark = Color(0xFFD0BCFF),
         primaryPressed = Color(0xFF4F378B),
-        darkBackgroundColor = Color(0xFF0E0D14),
-        darkSurfaceColor = Color(0xFF14131D),
-        darkCardColor = Color(0xFF1E1C2A),
-        lightBackgroundColor = Color(0xFFFAF8FF),
-        lightSurfaceColor = Color(0xFFFAF8FF),
-        lightCardColor = Color(0xFFF1ECF8),
+        darkBackgroundColor = Color(0xFF0A0A0E),
+        darkSurfaceColor = Color(0xFF141418),
+        darkCardColor = Color(0xFF1C1C22),
+        lightBackgroundColor = Color(0xFFFFFFFF),
+        lightSurfaceColor = Color(0xFFFFFFFF),
+        lightCardColor = Color(0xFFF5F5F7),
         gradientStart = Color(0xFFFF6B9D),
         gradientEnd = Color(0xFF2DD4BF),
         tokens = ExpressiveSurfaceTokens(
             primaryContainerLight = Color(0xFFE9DDFF),
             onPrimaryContainerLight = Color(0xFF22005D),
             secondaryLight = Color(0xFF625B71),
-            secondaryContainerLight = Color(0xFFE8DEF8),
+            secondaryContainerLight = Color(0xFFEEEBF5),
             onSecondaryContainerLight = Color(0xFF1E192B),
             tertiaryLight = Color(0xFF984061),
             tertiaryContainerLight = Color(0xFFFFD9E2),
             onTertiaryContainerLight = Color(0xFF3E001D),
             surfaceLowestLight = Color(0xFFFFFFFF),
-            surfaceLowLight = Color(0xFFF5F1FA),
-            surfaceContainerLight = Color(0xFFEFE9F6),
-            surfaceHighLight = Color(0xFFE9E2F1),
-            surfaceHighestLight = Color(0xFFE2DBEC),
-            outlineVariantLight = Color(0xFFCAC4D5),
+            surfaceLowLight = Color(0xFFF8F8FB),
+            surfaceContainerLight = Color(0xFFF3F3F7),
+            surfaceHighLight = Color(0xFFECECF1),
+            surfaceHighestLight = Color(0xFFE5E5EC),
+            outlineVariantLight = Color(0xFFD6D5DE),
 
             primaryContainerDark = Color(0xFF4F378B),
             onPrimaryContainerDark = Color(0xFFEADDFF),
             secondaryDark = Color(0xFFCCC2DC),
-            secondaryContainerDark = Color(0xFF3A3549),
+            secondaryContainerDark = Color(0xFF2D2C36),
             onSecondaryContainerDark = Color(0xFFE8DEF8),
             tertiaryDark = Color(0xFFFFB0C8),
             tertiaryContainerDark = Color(0xFF632842),
             onTertiaryContainerDark = Color(0xFFFFD9E2),
-            surfaceLowestDark = Color(0xFF09080E),
-            surfaceLowDark = Color(0xFF14131D),
-            surfaceContainerDark = Color(0xFF1B1926),
-            surfaceHighDark = Color(0xFF252333),
-            surfaceHighestDark = Color(0xFF302D41),
-            outlineVariantDark = Color(0xFF464258)
+            surfaceLowestDark = Color(0xFF000000),
+            surfaceLowDark = Color(0xFF141418),
+            surfaceContainerDark = Color(0xFF1C1C22),
+            surfaceHighDark = Color(0xFF25252C),
+            surfaceHighestDark = Color(0xFF2F2F38),
+            outlineVariantDark = Color(0xFF3C3C46)
         )
     ),
     ELECTRIC_CORAL(
@@ -212,6 +222,53 @@ enum class AppThemeOption(
             surfaceHighestDark = Color(0xFF392E22),
             outlineVariantDark = Color(0xFF524334)
         )
+    ),
+    SIGNATURE(
+        id = "signature",
+        displayName = "Echo Signature",
+        subtitle = "Liquid glass obsidian with electric indigo & prism cyan",
+        primaryColor = Color(0xFF4C3AE3),
+        primaryColorDark = Color(0xFF9FA8FF),
+        primaryPressed = Color(0xFF3728B8),
+        darkBackgroundColor = Color(0xFF070812),
+        darkSurfaceColor = Color(0xFF0E1020),
+        darkCardColor = Color(0xFF161930),
+        lightBackgroundColor = Color(0xFFF6F7FF),
+        lightSurfaceColor = Color(0xFFF6F7FF),
+        lightCardColor = Color(0xFFEBEEFF),
+        gradientStart = Color(0xFF6366F1),
+        gradientEnd = Color(0xFF22D3EE),
+        tokens = ExpressiveSurfaceTokens(
+            primaryContainerLight = Color(0xFFE0E2FF),
+            onPrimaryContainerLight = Color(0xFF0E0664),
+            secondaryLight = Color(0xFF5A5D72),
+            secondaryContainerLight = Color(0xFFDFE1F9),
+            onSecondaryContainerLight = Color(0xFF171A2C),
+            tertiaryLight = Color(0xFF006874),
+            tertiaryContainerLight = Color(0xFF9EEFFD),
+            onTertiaryContainerLight = Color(0xFF001F24),
+            surfaceLowestLight = Color(0xFFFFFFFF),
+            surfaceLowLight = Color(0xFFF0F2FF),
+            surfaceContainerLight = Color(0xFFE8EBFA),
+            surfaceHighLight = Color(0xFFE1E4F5),
+            surfaceHighestLight = Color(0xFFDADDEF),
+            outlineVariantLight = Color(0xFFC5C7D8),
+
+            primaryContainerDark = Color(0xFF31289A),
+            onPrimaryContainerDark = Color(0xFFE0E2FF),
+            secondaryDark = Color(0xFFC3C5DD),
+            secondaryContainerDark = Color(0xFF2B2E43),
+            onSecondaryContainerDark = Color(0xFFDFE1F9),
+            tertiaryDark = Color(0xFF5CE1F5),
+            tertiaryContainerDark = Color(0xFF004F58),
+            onTertiaryContainerDark = Color(0xFF9EEFFD),
+            surfaceLowestDark = Color(0xFF04050C),
+            surfaceLowDark = Color(0xFF0E1020),
+            surfaceContainerDark = Color(0xFF14172B),
+            surfaceHighDark = Color(0xFF1D213B),
+            surfaceHighestDark = Color(0xFF272C4B),
+            outlineVariantDark = Color(0xFF3B4063)
+        )
     );
 
     fun resolvedPrimary(isDark: Boolean): Color = if (isDark) primaryColorDark else primaryColor
@@ -225,6 +282,12 @@ object ThemeManager {
     private const val KEY_DARK_MODE = "is_dark_mode"
     private const val KEY_REDUCED_MOTION = "reduced_motion"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+    private const val KEY_AMOLED_MODE = "amoled_mode"
+    private const val KEY_MONOCHROME_MODE = "monochrome_mode"
+    private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
+    private const val KEY_CUSTOM_ACCENT = "custom_accent_argb"
+    private const val KEY_BOLD_FONT = "bold_font_enabled"
+    private const val KEY_USE_APP_FONT = "use_app_font"
 
     private var prefs: SharedPreferences? = null
 
@@ -240,6 +303,24 @@ object ThemeManager {
 
     private val _dynamicColorEnabled = MutableStateFlow(false)
     val dynamicColorEnabled: StateFlow<Boolean> = _dynamicColorEnabled.asStateFlow()
+
+    private val _amoledMode = MutableStateFlow(false)
+    val amoledMode: StateFlow<Boolean> = _amoledMode.asStateFlow()
+
+    private val _monochromeMode = MutableStateFlow(false)
+    val monochromeMode: StateFlow<Boolean> = _monochromeMode.asStateFlow()
+
+    private val _liquidGlassEnabled = MutableStateFlow(true)
+    val liquidGlassEnabled: StateFlow<Boolean> = _liquidGlassEnabled.asStateFlow()
+
+    private val _customAccentColor = MutableStateFlow<Color?>(null)
+    val customAccentColor: StateFlow<Color?> = _customAccentColor.asStateFlow()
+
+    private val _boldFontEnabled = MutableStateFlow(false)
+    val boldFontEnabled: StateFlow<Boolean> = _boldFontEnabled.asStateFlow()
+
+    private val _useAppFont = MutableStateFlow(true)
+    val useAppFont: StateFlow<Boolean> = _useAppFont.asStateFlow()
 
     fun init(context: Context) {
         if (prefs == null) {
@@ -261,6 +342,13 @@ object ThemeManager {
             _isDarkMode.value = prefs?.getBoolean(KEY_DARK_MODE, systemDark) ?: systemDark
             _reducedMotion.value = prefs?.getBoolean(KEY_REDUCED_MOTION, systemNoAnimations) ?: systemNoAnimations
             _dynamicColorEnabled.value = prefs?.getBoolean(KEY_DYNAMIC_COLOR, false) ?: false
+            _amoledMode.value = prefs?.getBoolean(KEY_AMOLED_MODE, false) ?: false
+            _monochromeMode.value = prefs?.getBoolean(KEY_MONOCHROME_MODE, false) ?: false
+            _liquidGlassEnabled.value = prefs?.getBoolean(KEY_LIQUID_GLASS, true) ?: true
+            val savedAccent = prefs?.getInt(KEY_CUSTOM_ACCENT, 0) ?: 0
+            _customAccentColor.value = if (savedAccent != 0) Color(savedAccent) else null
+            _boldFontEnabled.value = prefs?.getBoolean(KEY_BOLD_FONT, false) ?: false
+            _useAppFont.value = prefs?.getBoolean(KEY_USE_APP_FONT, true) ?: true
         }
     }
 
@@ -286,5 +374,42 @@ object ThemeManager {
     fun setDynamicColorEnabled(enabled: Boolean) {
         _dynamicColorEnabled.value = enabled
         prefs?.edit()?.putBoolean(KEY_DYNAMIC_COLOR, enabled)?.apply()
+    }
+
+    fun setAmoledMode(enabled: Boolean) {
+        _amoledMode.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AMOLED_MODE, enabled)?.apply()
+    }
+
+    fun setMonochromeMode(enabled: Boolean) {
+        _monochromeMode.value = enabled
+        prefs?.edit()?.putBoolean(KEY_MONOCHROME_MODE, enabled)?.apply()
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        _liquidGlassEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_LIQUID_GLASS, enabled)?.apply()
+    }
+
+    fun setCustomAccentColor(color: Color?) {
+        _customAccentColor.value = color
+        prefs?.edit()?.apply {
+            if (color == null) remove(KEY_CUSTOM_ACCENT) else putInt(KEY_CUSTOM_ACCENT, color.toArgb())
+            apply()
+        }
+    }
+
+    fun selectAccentPreset(preset: AccentPreset) {
+        setCustomAccentColor(preset.color)
+    }
+
+    fun setBoldFontEnabled(enabled: Boolean) {
+        _boldFontEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BOLD_FONT, enabled)?.apply()
+    }
+
+    fun setUseAppFont(enabled: Boolean) {
+        _useAppFont.value = enabled
+        prefs?.edit()?.putBoolean(KEY_USE_APP_FONT, enabled)?.apply()
     }
 }

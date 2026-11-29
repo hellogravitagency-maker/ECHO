@@ -74,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -946,31 +947,45 @@ fun EchoArtistAvatar(
  */
 @Composable
 fun EchoArtworkImage(
-    imageUrl: String,
+    imageUrl: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     seedKey: String = contentDescription.orEmpty(),
-    iconSize: Dp = 28.dp
+    iconSize: Dp = 28.dp,
+    cornerRadius: Dp = 0.dp
 ) {
+    val resolvedUrl = imageUrl.orEmpty()
     val palette = remember(seedKey) {
         val idx = kotlin.math.abs(seedKey.lowercase().hashCode()) % FALLBACK_AVATAR_PALETTES.size
         FALLBACK_AVATAR_PALETTES[idx]
     }
+    var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
+    val showFallbackArtwork = resolvedUrl.isBlank() || loadFailed
     Box(
-        modifier = modifier.background(Brush.linearGradient(listOf(palette.first, palette.second))),
+        modifier = modifier
+            .then(if (cornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
+            .then(
+                if (showFallbackArtwork) {
+                    Modifier.background(Brush.linearGradient(listOf(palette.first, palette.second)))
+                } else {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Filled.MusicNote,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.88f),
-            modifier = Modifier.size(iconSize)
-        )
-        if (imageUrl.isNotBlank()) {
+        if (showFallbackArtwork) {
+            Icon(
+                imageVector = Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.88f),
+                modifier = Modifier.size(iconSize)
+            )
+        }
+        if (resolvedUrl.isNotBlank()) {
             val context = LocalContext.current
-            val req = remember(imageUrl, context) {
+            val req = remember(resolvedUrl, context) {
                 ImageRequest.Builder(context)
-                    .data(imageUrl)
+                    .data(resolvedUrl)
                     .crossfade(true)
                     .build()
             }
@@ -978,6 +993,8 @@ fun EchoArtworkImage(
                 model = req,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.matchParentSize()
             )
         }
@@ -1065,6 +1082,139 @@ fun <T> EchoSegmentedControl(
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Apple-style optical Section Header with crisp negative-tracked headline, optional plain-language
+ * subtitle, and an unobtrusive trailing action with chevron.
+ */
+@Composable
+fun AppleSectionHeader(
+    title: String,
+    subtitle: String? = null,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = EchoSpacing.screenHorizontalMargin, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (onActionClick != null) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .echoPressable(scaleOnPress = 0.95f, hapticOnClick = true, onClick = onActionClick)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!actionLabel.isNullOrBlank()) {
+                    Text(
+                        text = actionLabel,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = actionLabel ?: "See more",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Warm, beginner-friendly Apple-style Empty State with soft tonal icon badge,
+ * clear plain-language guidance, and an optional primary pill action button.
+ */
+@Composable
+fun AppleEmptyState(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = title,
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(modifier = Modifier.height(20.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onAction)
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = actionLabel,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.labelLarge
                 )
             }
         }

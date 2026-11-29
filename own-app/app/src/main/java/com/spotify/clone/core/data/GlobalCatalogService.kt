@@ -14,6 +14,22 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
+
+enum class TrendingRegion(
+    val id: String,
+    val label: String,
+    val countryCode: String,
+    val regionalQuery: String
+) {
+    GLOBAL("global", "Global", "US", "global top hits 2026"),
+    INDIA("india", "India", "IN", "trending indian hits 2026"),
+    HYDERABAD("hyderabad", "Hyderabad (Telugu)", "IN", "telugu trending 2026"),
+    MUMBAI("mumbai", "Mumbai (Hindi)", "IN", "hindi trending 2026"),
+    USA("usa", "United States", "US", "us billboard hits 2026"),
+    KOREA("korea", "Seoul (K-Pop)", "KR", "kpop trending 2026"),
+    JAPAN("japan", "Tokyo (J-Pop)", "JP", "jpop trending 2026")
+}
 
 /**
  * Service providing direct access to both Regional (Telugu / Indian) and Global (Western / Worldwide)
@@ -91,6 +107,8 @@ class GlobalCatalogService {
 
                     val encUrl = moreInfo?.safeOptString("encrypted_media_url") ?: ""
                     val mediaUri = if (encUrl.isNotBlank()) "saavn_enc:$encUrl" else ""
+                    val year = item.safeOptString("year").ifBlank { moreInfo?.safeOptString("year").orEmpty() }
+                    val playCount = item.safeOptString("play_count").toLongOrNull() ?: 0L
 
                     tracks.add(
                         Track(
@@ -101,7 +119,10 @@ class GlobalCatalogService {
                             coverArtUrl = highResCover,
                             durationMs = durationMs,
                             mediaUri = mediaUri,
-                            isExplicit = item.safeOptString("explicit_content", "0") == "1"
+                            isExplicit = item.safeOptString("explicit_content", "0") == "1",
+                            releaseYear = year,
+                            playCountHint = playCount,
+                            badgeLabel = if (year == "2026") "2026" else null
                         )
                     )
                 }
@@ -175,6 +196,7 @@ class GlobalCatalogService {
                     val duration = item.optLong("trackTimeMillis", 210000L)
                     val previewUrl = item.safeOptString("previewUrl")
                     val isExplicit = item.safeOptString("trackExplicitness") == "explicit"
+                    val releaseYear = item.safeOptString("releaseDate").take(4)
 
                     tracks.add(
                         Track(
@@ -185,7 +207,9 @@ class GlobalCatalogService {
                             coverArtUrl = highResCover,
                             durationMs = duration,
                             mediaUri = previewUrl,
-                            isExplicit = isExplicit
+                            isExplicit = isExplicit,
+                            releaseYear = releaseYear,
+                            badgeLabel = if (releaseYear == "2026") "2026" else null
                         )
                     )
                 }
@@ -205,8 +229,16 @@ class GlobalCatalogService {
     suspend fun searchTracks(query: String, limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
 
-        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val saavnDeferred = async { fetchSaavnTracks(query, limit = limit) }
+        val cleanQuery = query.trim()
+        val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+        val saavnDeferred = async { fetchSaavnTracks(cleanQuery, limit = limit) }
+        val shouldExpandMovie2026 = cleanQuery.length <= 6 && !cleanQuery.contains("202")
+        val movie2026Deferred = async {
+            if (shouldExpandMovie2026) fetchSaavnTracks("$cleanQuery 2026", limit = 10) else emptyList()
+        }
+        val movieOstDeferred = async {
+            if (shouldExpandMovie2026) fetchSaavnTracks("$cleanQuery movie songs", limit = 8) else emptyList()
+        }
         val indiaDeferred = async {
             val urlIndia = "https://itunes.apple.com/search?term=$encoded&country=IN&entity=song&limit=$limit"
             fetchAppleTracks(urlIndia)
@@ -217,12 +249,16 @@ class GlobalCatalogService {
         }
 
         val saavnTracks = saavnDeferred.await()
+        val movie2026Tracks = movie2026Deferred.await()
+        val movieOstTracks = movieOstDeferred.await()
         val inTracks = indiaDeferred.await()
         val globalTracks = globalDeferred.await()
 
         val combined = mutableListOf<Track>()
-        // 1. Regional studio streams first
+        // 1. Regional studio streams & 2026 / movie expansion first
         combined.addAll(saavnTracks)
+        combined.addAll(movie2026Tracks)
+        combined.addAll(movieOstTracks)
         // 2. India storefront
         combined.addAll(inTracks)
         // 3. Global international storefront
@@ -231,8 +267,135 @@ class GlobalCatalogService {
         val distinct = combined.distinctBy {
             "${it.title.lowercase().trim()}_${it.artistName.lowercase().trim()}"
         }
-        Log.d(TAG, "Search '$query' merged ${distinct.size} tracks across Saavn and Apple storefronts")
+        Log.d(TAG, "Search '$cleanQuery' merged ${distinct.size} tracks across Saavn, 2026/Movie expansion & Apple storefronts")
         distinct
+    }
+
+    /**
+     * Searches curated playlists matching a query (including movie/year playlists like "om 2026").
+     */
+    suspend fun searchPlaylists(query: String, limit: Int = 8): List<Playlist> = withContext(Dispatchers.IO) {
+        val playlists = mutableListOf<Playlist>()
+        var conn: HttpURLConnection? = null
+        try {
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val url = "https://www.jiosaavn.com/api.php?__call=search.getPlaylistResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=$limit&p=1&q=$encoded"
+            conn = openConnection(url, referer = "https://www.jiosaavn.com/")
+            if (conn.responseCode == 200) {
+                val json = JSONObject(conn.inputStream.use { NetworkSecurity.readBoundedText(it) })
+                val results = json.optJSONArray("results") ?: return@withContext emptyList()
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val id = item.safeOptString("id")
+                    val rawTitle = item.safeOptString("title")
+                    if (id.isBlank() || rawTitle.isBlank()) continue
+                    val title = Html.fromHtml(rawTitle, Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                    val sub = Html.fromHtml(item.safeOptString("subtitle", "Playlist"), Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                    val cover = item.safeOptString("image").replace("150x150", "500x500")
+                    playlists.add(
+                        Playlist(
+                            id = "saavn_pl_$id",
+                            name = title,
+                            description = sub.ifBlank { "Curated Playlist" },
+                            coverArtUrl = cover,
+                            ownerName = "Playlist",
+                            tracks = emptyList()
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in searchPlaylists for '$query'", e)
+        } finally {
+            conn?.disconnect()
+        }
+        playlists
+    }
+
+    /**
+     * Most Played Chart (Spotify most-played/v1/chart & SongDNA searchcontent.mostplayed equivalent).
+     */
+    suspend fun getMostPlayedChart(limit: Int = 15): List<Track> = withContext(Dispatchers.IO) {
+        val top = getDailyTop100(limit = limit.coerceAtLeast(10))
+        top.mapIndexed { idx, track ->
+            val rankHint = ((limit - idx).coerceAtLeast(1) * 125_000L)
+            track.copy(
+                playCountHint = maxOf(track.playCountHint, rankHint),
+                badgeLabel = track.badgeLabel ?: if (idx < 3) "#${idx + 1} MOST PLAYED" else null
+            )
+        }
+    }
+
+    /**
+     * Trending Near You (Spotify trending-near-you/v1/locations:suggest & geo-trending equivalent).
+     */
+    suspend fun getTrendingByRegion(region: TrendingRegion, limit: Int = 15): List<Track> = withContext(Dispatchers.IO) {
+        val raw = when (region.countryCode) {
+            "IN" -> fetchSaavnTracks(region.regionalQuery, limit = limit).ifEmpty {
+                searchTracks(region.regionalQuery, limit = limit)
+            }
+            else -> {
+                val url = "https://rss.applemarketingtools.com/api/v2/${region.countryCode.lowercase(Locale.ROOT)}/music/most-played/$limit/songs.json"
+                val apple = fetchRssSongsUrl(url)
+                apple.ifEmpty { searchTracks(region.regionalQuery, limit = limit) }
+            }
+        }
+        raw.mapIndexed { idx, track ->
+            track.copy(
+                releaseYear = track.releaseYear.ifBlank { "2026" },
+                badgeLabel = track.badgeLabel ?: if (idx < 3) "TRENDING" else null
+            )
+        }
+    }
+
+    fun getRecommendedSearches(region: TrendingRegion): List<String> = when (region) {
+        TrendingRegion.HYDERABAD -> listOf("Om 2026", "Devara", "Pushpa 2", "Anirudh 2026", "Sid Sriram", "Kalki 2898 AD")
+        TrendingRegion.MUMBAI -> listOf("Om 2026", "Arijit Singh", "Bollywood 2026", "Stree 2", "Shilpa Rao", "Pritam Hits")
+        TrendingRegion.INDIA -> listOf("Om 2026", "Trending India 2026", "Telugu Hits", "Hindi Top 50", "Anirudh", "Arijit Singh")
+        TrendingRegion.KOREA -> listOf("K-Pop 2026", "NewJeans", "BTS", "BLACKPINK", "Stray Kids", "ILLIT")
+        TrendingRegion.JAPAN -> listOf("J-Pop 2026", "Fujii Kaze", "YOASOBI", "Anime OST", "Ado", "Kenshi Yonezu")
+        else -> listOf("Om 2026", "Global Top 50", "The Weeknd", "Sabrina Carpenter", "Kendrick Lamar", "2026 Soundtracks")
+    }
+
+    private fun fetchRssSongsUrl(urlStr: String): List<Track> {
+        val tracks = mutableListOf<Track>()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openConnection(urlStr)
+            if (conn.responseCode == 200) {
+                val json = JSONObject(conn.inputStream.use { NetworkSecurity.readBoundedText(it) })
+                val results = json.optJSONObject("feed")?.optJSONArray("results")
+                if (results != null) {
+                    for (i in 0 until results.length()) {
+                        val item = results.optJSONObject(i) ?: continue
+                        val id = item.safeOptString("id")
+                        val title = item.safeOptString("name")
+                        val artist = item.safeOptString("artistName", "Unknown Artist")
+                        val rawArt = item.safeOptString("artworkUrl100")
+                        val cover = rawArt.replace("100x100bb", "600x600bb")
+                        val releaseYear = item.safeOptString("releaseDate", "2026").take(4)
+                        if (id.isBlank() || title.isBlank()) continue
+                        tracks.add(
+                            Track(
+                                id = "apple_rss_$id",
+                                title = title,
+                                artistName = artist,
+                                albumName = "Trending Chart",
+                                coverArtUrl = cover,
+                                durationMs = 210_000L,
+                                mediaUri = "",
+                                releaseYear = releaseYear,
+                                badgeLabel = if (releaseYear == "2026") "2026" else null
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
+        return tracks
     }
 
     /**

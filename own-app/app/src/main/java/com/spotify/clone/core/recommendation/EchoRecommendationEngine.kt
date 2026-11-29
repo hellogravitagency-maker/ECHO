@@ -10,12 +10,22 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.player.automix.CamelotClassifier
+import com.spotify.clone.core.player.automix.TrackAnalyzer
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.random.Random
+
+data class LikedAlbumShelfItem(
+    val playlist: Playlist,
+    val reasonSubtitle: String,
+    val matchedLikedCount: Int
+)
 
 enum class TimeOfDayBucket(val label: String) {
     MORNING("Morning Flow"),
@@ -53,6 +63,10 @@ object EchoRecommendationEngine {
     private const val KEY_SEED_GENRES = "onboarded_genres"
     private const val KEY_SEED_LANGUAGES = "onboarded_languages"
     private const val KEY_SEED_SONGS = "onboarded_songs"
+    private const val KEY_DISMISSED_PREFIX = "dismissed_snooze_"
+    private const val SNOOZE_DURATION_MS = 30L * 24L * 60L * 60L * 1000L
+
+    private val inMemoryDismissedUntil = ConcurrentHashMap<String, Long>()
 
     @Volatile private var inMemorySeedArtists: Set<String> = emptySet()
     @Volatile private var inMemorySeedGenres: Set<String> = emptySet()
@@ -90,6 +104,12 @@ object EchoRecommendationEngine {
             inMemorySeedLanguages = p.getStringSet(KEY_SEED_LANGUAGES, emptySet())?.toSet() ?: emptySet()
             inMemorySeedSongs = p.getStringSet(KEY_SEED_SONGS, emptySet())?.toSet() ?: emptySet()
             inMemorySeedSongTracks = inMemorySeedSongs.mapNotNull { WorldOnboardingCatalog.findSongById(it)?.toTrack() }
+            val now = System.currentTimeMillis()
+            p.all.forEach { (k, v) ->
+                if (k.startsWith(KEY_DISMISSED_PREFIX) && v is Long && v > now) {
+                    inMemoryDismissedUntil[k.removePrefix(KEY_DISMISSED_PREFIX)] = v
+                }
+            }
         }
     }
 
@@ -226,8 +246,40 @@ object EchoRecommendationEngine {
         inMemorySeedLanguages = emptySet()
         inMemorySeedSongs = emptySet()
         inMemorySeedSongTracks = emptyList()
+        inMemoryDismissedUntil.clear()
         EchoTasteMlModel.resetForTests()
         prefs?.edit()?.clear()?.apply()
+    }
+
+    /**
+     * Explicit Feedback / 30-day Snooze (Spotify home.explicitfeedback.proto.Feedback &
+     * CollectionItemdata$SnoozedRecsItemData). Immediately hides the track from recommendations
+     * and applies an early-skip signal to EchoTasteMlModel.
+     */
+    @JvmOverloads
+    fun dismissRecommendation(
+        track: Track,
+        durationMs: Long = SNOOZE_DURATION_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val songKey = SmartRadioQueue.normalizedSongKey(track.title, track.artistName)
+        val expiry = nowMs + durationMs
+        inMemoryDismissedUntil[songKey] = expiry
+        EchoTasteMlModel.recordInteraction(track, TasteSignalType.EARLY_SKIP, nowMs = nowMs)
+        prefs?.edit()?.putLong("$KEY_DISMISSED_PREFIX$songKey", expiry)?.apply()
+    }
+
+    fun isDismissed(track: Track, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val songKey = SmartRadioQueue.normalizedSongKey(track.title, track.artistName)
+        val expiry = inMemoryDismissedUntil[songKey]
+            ?: prefs?.getLong("$KEY_DISMISSED_PREFIX$songKey", 0L)
+            ?: 0L
+        if (expiry <= 0L) return false
+        if (nowMs >= expiry) {
+            inMemoryDismissedUntil.remove(songKey)
+            return false
+        }
+        return true
     }
 
     fun getTopLearnedArtists(
@@ -307,20 +359,27 @@ object EchoRecommendationEngine {
             .distinct()
             .take(3)
 
+        val usedCovers = mutableSetOf<String>()
         val genreMixes = clusterGenres.mapIndexedNotNull { idx, genre ->
             val genreTracks = allTracks.filter {
                 genre.matchesTrack(it) || MusicGenre.inferGenre(it) == genre
             }
             if (genreTracks.size < 3) return@mapIndexedNotNull null
             val seed = genreTracks.firstOrNull {
+                primaryArtistOf(it.artistName).lowercase(Locale.ROOT) in inMemorySeedArtists &&
+                    it.coverArtUrl !in usedCovers
+            } ?: genreTracks.firstOrNull {
                 primaryArtistOf(it.artistName).lowercase(Locale.ROOT) in inMemorySeedArtists
-            } ?: genreTracks.first()
+            } ?: genreTracks.firstOrNull { it.coverArtUrl !in usedCovers } ?: genreTracks.first()
             val ordered = buildSameGenreOrderedQueue(
                 seedTrack = seed,
                 candidates = genreTracks,
                 targetGenre = genre,
                 limit = 14
             )
+            val coverUrl = ordered.firstOrNull { it.coverArtUrl.isNotBlank() && it.coverArtUrl !in usedCovers }?.coverArtUrl
+                ?: seed.coverArtUrl
+            if (coverUrl.isNotBlank()) usedCovers.add(coverUrl)
             val featuredArtists = ordered
                 .map { primaryArtistOf(it.artistName) }
                 .distinct()
@@ -331,7 +390,7 @@ object EchoRecommendationEngine {
                 id = "daily_mix_${idx + 1}_${genre.id}",
                 name = "Daily Mix ${idx + 1}",
                 description = "${genre.displayName} • Featuring $featuredArtists",
-                coverArtUrl = seed.coverArtUrl,
+                coverArtUrl = coverUrl,
                 ownerName = genre.shortLabel,
                 tracks = ordered
             )
@@ -355,11 +414,14 @@ object EchoRecommendationEngine {
 
         val discoverPlaylist = if (discoverRecs.size >= 3) {
             val topArtists = discoverRecs.map { primaryArtistOf(it.artistName) }.distinct().take(3).joinToString(", ")
+            val discoverCover = discoverRecs.firstOrNull { it.coverArtUrl.isNotBlank() && it.coverArtUrl !in usedCovers }?.coverArtUrl
+                ?: discoverRecs.first().coverArtUrl
+            if (discoverCover.isNotBlank()) usedCovers.add(discoverCover)
             Playlist(
                 id = "daily_mix_discover_${DailyFeedCoordinator.formatDateKey()}",
                 name = "Discover Daily",
                 description = "AI-picked fresh tracks tailored to your taste • $topArtists",
-                coverArtUrl = discoverRecs.first().coverArtUrl,
+                coverArtUrl = discoverCover,
                 ownerName = "echo AI",
                 tracks = spotifyArtistInterleave(discoverRecs)
             )
@@ -783,6 +845,7 @@ object EchoRecommendationEngine {
         val seededGenres = getOnboardedGenres()
 
         val mergedPool = SongUpgradeEngine.upgradeCatalogFast(catalogPool + inMemorySeedSongTracks + SampleCatalog.sampleTracks)
+            .filter { !isDismissed(it) }
         val catalogTrackIds = catalogPool.mapTo(HashSet()) { it.id }
         val catalogSongKeys = catalogPool.mapTo(HashSet()) {
             SmartRadioQueue.normalizedSongKey(it.title, it.artistName)
@@ -911,6 +974,229 @@ object EchoRecommendationEngine {
                 tracks = ordered
             )
         }.take(limit)
+    }
+
+    /**
+     * Generates "Albums featuring songs you like" (Spotify casita EnrichedHeading + ActionCardCarousel),
+     * grouping soundtrack/studio albums containing liked or recently loved tracks and ranking by
+     * liked overlap + ML taste affinity.
+     */
+    @JvmOverloads
+    fun generateAlbumsFeaturingLikes(
+        favorites: List<Track>,
+        recentlyPlayed: List<Track>,
+        catalogPool: List<Track>,
+        existingAlbums: List<Playlist> = emptyList(),
+        limit: Int = 10
+    ): List<LikedAlbumShelfItem> {
+        val seeds = (favorites + recentlyPlayed.take(10) + inMemorySeedSongTracks)
+            .filter { !isDismissed(it) }
+            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+        if (seeds.isEmpty() && existingAlbums.isEmpty()) return emptyList()
+
+        val favKeys = favorites.map { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }.toSet()
+        val favArtists = favorites.map { primaryArtistOf(it.artistName).lowercase(Locale.ROOT) }.toSet()
+        val allTracks = SongUpgradeEngine.upgradeCatalogFast(catalogPool + seeds + SampleCatalog.sampleTracks)
+            .filter { !isDismissed(it) }
+
+        val byAlbumName = allTracks
+            .filter {
+                val alb = it.albumName.trim()
+                alb.isNotBlank() &&
+                    !alb.equals("Single", ignoreCase = true) &&
+                    !alb.equals("Unknown Album", ignoreCase = true) &&
+                    !alb.contains("Apple Music", ignoreCase = true)
+            }
+            .groupBy { it.albumName.trim() }
+
+        val derivedItems = byAlbumName.entries.mapNotNull { (albumTitle, tracks) ->
+            val distinctTracks = tracks.distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            val matchedFavs = distinctTracks.filter {
+                SmartRadioQueue.normalizedSongKey(it.title, it.artistName) in favKeys
+            }
+            val matchedArtists = distinctTracks.count {
+                primaryArtistOf(it.artistName).lowercase(Locale.ROOT) in favArtists
+            }
+            if (matchedFavs.isEmpty() && matchedArtists == 0) return@mapNotNull null
+
+            val anchorTrack = matchedFavs.firstOrNull() ?: distinctTracks.first()
+            val reason = if (matchedFavs.isNotEmpty()) {
+                "Because you liked ${anchorTrack.title}"
+            } else {
+                "Featuring ${primaryArtistOf(anchorTrack.artistName)}"
+            }
+            val slug = albumTitle.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_")
+            val pl = Playlist(
+                id = "liked_album_$slug",
+                name = albumTitle,
+                description = "$reason • ${distinctTracks.size} tracks",
+                coverArtUrl = anchorTrack.coverArtUrl.ifBlank { distinctTracks.first().coverArtUrl },
+                ownerName = primaryArtistOf(anchorTrack.artistName),
+                tracks = distinctTracks
+            )
+            LikedAlbumShelfItem(
+                playlist = pl,
+                reasonSubtitle = reason,
+                matchedLikedCount = matchedFavs.size * 3 + matchedArtists
+            )
+        }
+
+        val albumMatched = existingAlbums.mapNotNull { alb ->
+            val albLower = alb.name.lowercase(Locale.ROOT)
+            val ownerLower = alb.ownerName.lowercase(Locale.ROOT)
+            val anchor = seeds.firstOrNull {
+                albLower.contains(it.albumName.lowercase(Locale.ROOT)) ||
+                    ownerLower.contains(primaryArtistOf(it.artistName).lowercase(Locale.ROOT))
+            } ?: return@mapNotNull null
+            LikedAlbumShelfItem(
+                playlist = alb,
+                reasonSubtitle = "Because you liked ${anchor.title}",
+                matchedLikedCount = 2
+            )
+        }
+
+        return (derivedItems + albumMatched)
+            .distinctBy { it.playlist.name.lowercase(Locale.ROOT) }
+            .sortedByDescending { it.matchedLikedCount }
+            .take(limit)
+    }
+
+    /**
+     * Generates a Spotify-style "Daylist" evolving across Morning / Afternoon / Evening / Late Night.
+     */
+    @JvmOverloads
+    fun generateDaylistPlaylist(
+        recentlyPlayed: List<Track>,
+        favorites: List<Track>,
+        catalogPool: List<Track>,
+        timeBucket: TimeOfDayBucket = getTimeOfDayBucket(),
+        dailySeed: Long = DailyFeedCoordinator.dailySeed()
+    ): Playlist? {
+        val pool = SongUpgradeEngine.upgradeCatalogFast(catalogPool + SampleCatalog.sampleTracks)
+            .filter { !isDismissed(it) && !isJunkTitle(it.title) }
+        if (pool.isEmpty()) return null
+
+        val ranked = EchoTasteMlModel.rankCandidatesWithMl(
+            candidates = pool,
+            favorites = favorites,
+            recentlyPlayed = recentlyPlayed,
+            timeBucket = timeBucket,
+            limit = 20,
+            explorationAlpha = 0.25f,
+            dailySeed = dailySeed + timeBucket.ordinal * 131L
+        ).map { it.track }
+
+        if (ranked.isEmpty()) return null
+        val topGenres = ranked.take(8).map { MusicGenre.inferGenre(it).shortLabel }.distinct().take(2)
+        val vibeDescriptor = when (timeBucket) {
+            TimeOfDayBucket.MORNING -> "Sunrise Warmth"
+            TimeOfDayBucket.AFTERNOON -> "Sunlit Momentum"
+            TimeOfDayBucket.EVENING -> "Golden Hour Pulse"
+            TimeOfDayBucket.NIGHT -> "Midnight Neon Calm"
+        }
+        val genrePair = topGenres.joinToString(" & ").ifBlank { "Personal Flow" }
+        val ordered = harmonizeTracks(spotifyArtistInterleave(ranked)).first
+        val artists = ordered.map { primaryArtistOf(it.artistName) }.distinct().take(3).joinToString(", ")
+
+        return Playlist(
+            id = "daylist_${DailyFeedCoordinator.formatDateKey()}_${timeBucket.name.lowercase(Locale.ROOT)}",
+            name = "Daylist • $vibeDescriptor",
+            description = "${timeBucket.label} $genrePair mix • $artists",
+            coverArtUrl = ordered.first().coverArtUrl,
+            ownerName = "Updated ${timeBucket.label}",
+            tracks = ordered
+        )
+    }
+
+    /**
+     * Spotify Smart Shuffle (extender/v2/extendp + SignalPayload):
+     * Shuffles playlist tracks using unplayed-first artist spacing and injects 1 ML-recommended
+     * track (tagged with badgeLabel = "Smart Shuffle") every 3 base tracks.
+     */
+    fun buildSmartShuffleQueue(
+        queue: List<Track>,
+        currentIndex: Int,
+        catalogPool: List<Track>,
+        favorites: List<Track>,
+        recentlyPlayed: List<Track>
+    ): List<Track> {
+        if (queue.isEmpty()) return emptyList()
+        val shuffledBase = orderUnplayedFirstShuffle(
+            queue = queue,
+            currentIndex = currentIndex.coerceIn(0, queue.lastIndex),
+            playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+        )
+        val active = shuffledBase.first()
+        val remainingBase = shuffledBase.drop(1)
+
+        val baseKeys = queue.mapTo(HashSet()) { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+        val extPool = SongUpgradeEngine.upgradeCatalogFast(catalogPool + SampleCatalog.sampleTracks)
+            .filter {
+                !isDismissed(it) &&
+                    !isJunkTitle(it.title) &&
+                    SmartRadioQueue.normalizedSongKey(it.title, it.artistName) !in baseKeys
+            }
+
+        val recommendations = EchoTasteMlModel.rankCandidatesWithMl(
+            candidates = extPool,
+            favorites = favorites,
+            recentlyPlayed = recentlyPlayed + listOf(active),
+            limit = (remainingBase.size / 3).coerceIn(2, 10),
+            explorationAlpha = 0.38f
+        ).map { it.track.copy(badgeLabel = "Smart Shuffle") }
+
+        if (recommendations.isEmpty()) return shuffledBase
+
+        val woven = ArrayList<Track>(shuffledBase.size + recommendations.size)
+        woven.add(active)
+        var recIdx = 0
+        remainingBase.forEachIndexed { idx, track ->
+            woven.add(track)
+            if ((idx + 1) % 3 == 0 && recIdx < recommendations.size) {
+                woven.add(recommendations[recIdx++])
+            }
+        }
+        if (recIdx < recommendations.size && woven.size < 25) {
+            woven.add(recommendations[recIdx])
+        }
+        return woven
+    }
+
+    /**
+     * Spotify Playlist Harmonize (com.spotify.playlistmixing.proto.HarmonizeRequestBody):
+     * Reorders [tracks] greedily via BPM delta + Camelot harmonic wheel compatibility + energy
+     * continuity using TrackAnalyzer & CamelotClassifier, returning (harmonizedList, avgScore).
+     */
+    fun harmonizeTracks(tracks: List<Track>): Pair<List<Track>, Float> {
+        if (tracks.size < 3) return tracks to 1f
+        val remaining = tracks.toMutableList()
+        val profiles = tracks.associate { it.id to TrackAnalyzer.analyze(it) }
+        val result = ArrayList<Track>(tracks.size)
+        var current = remaining.removeAt(0)
+        result.add(current)
+        var scoreSum = 0f
+
+        while (remaining.isNotEmpty()) {
+            val curProf = profiles[current.id] ?: TrackAnalyzer.analyze(current)
+            var bestIdx = 0
+            var bestPairScore = -1f
+            for (i in remaining.indices) {
+                val candProf = profiles[remaining[i].id] ?: TrackAnalyzer.analyze(remaining[i])
+                val keyCompat = CamelotClassifier.compatibilityScore(curProf.camelotKey, candProf.camelotKey)
+                val bpmRatio = minOf(curProf.bpm, candProf.bpm) / maxOf(curProf.bpm, candProf.bpm).coerceAtLeast(1f)
+                val energyDiff = 1f - abs(curProf.energy - candProf.energy)
+                val combined = keyCompat * 0.50f + bpmRatio * 0.30f + energyDiff * 0.20f
+                if (combined > bestPairScore) {
+                    bestPairScore = combined
+                    bestIdx = i
+                }
+            }
+            scoreSum += bestPairScore.coerceIn(0f, 1f)
+            current = remaining.removeAt(bestIdx)
+            result.add(current)
+        }
+        val avg = if (result.size > 1) scoreSum / (result.size - 1) else 1f
+        return result to avg
     }
 
     /**
@@ -1118,5 +1404,184 @@ object EchoRecommendationEngine {
                 targetQuery = "Chuttamalle Devara"
             )
         }
+    }
+
+    /**
+     * Infers the dominant [MusicGenre] of an album from its songs, falling back to
+     * [fallbackText] (e.g., album title + primary artist) when the tracklist is empty.
+     */
+    fun dominantGenreOf(tracks: List<Track>, fallbackText: String = ""): MusicGenre {
+        if (tracks.isNotEmpty()) {
+            val counts = mutableMapOf<MusicGenre, Int>()
+            tracks.forEach { tr ->
+                val g = MusicGenre.inferGenre(tr)
+                if (g != MusicGenre.ALL) {
+                    counts[g] = (counts[g] ?: 0) + 1
+                }
+            }
+            val top = counts.maxByOrNull { it.value }?.key
+            if (top != null) return top
+        }
+        if (fallbackText.isNotBlank()) {
+            val probe = Track(
+                id = "genre_probe",
+                title = fallbackText,
+                artistName = fallbackText,
+                albumName = fallbackText,
+                coverArtUrl = "",
+                durationMs = 0L,
+                mediaUri = ""
+            )
+            val inferred = MusicGenre.inferGenre(probe)
+            if (inferred != MusicGenre.ALL) return inferred
+        }
+        return MusicGenre.ALL
+    }
+
+    /**
+     * Aligns an album's tracks, per-song genre metadata, description, and optional harmonic sync
+     * flow to follow the songs' actual genre & tempo/key sync.
+     */
+    @JvmOverloads
+    fun alignAlbumWithSongsGenreAndSync(
+        album: Playlist,
+        reorderByFlow: Boolean = false
+    ): Playlist {
+        val dominant = dominantGenreOf(album.tracks, "${album.name} ${album.ownerName}")
+        val stampedTracks = album.tracks
+            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            .map { tr ->
+                val inferred = MusicGenre.inferGenre(tr)
+                val resolvedGenre = when {
+                    !tr.genre.isNullOrBlank() && !tr.genre.equals("All", ignoreCase = true) -> tr.genre
+                    inferred != MusicGenre.ALL -> inferred.shortLabel
+                    dominant != MusicGenre.ALL -> dominant.shortLabel
+                    else -> "Music"
+                }
+                if (tr.genre == resolvedGenre) tr else tr.copy(genre = resolvedGenre)
+            }
+
+        val finalTracks = if (reorderByFlow && stampedTracks.size >= 3) {
+            harmonizeTracks(stampedTracks).first
+        } else {
+            stampedTracks
+        }
+
+        val cleanedDescParts = album.description
+            .split("•")
+            .map { it.trim() }
+            .filter { part ->
+                part.isNotBlank() &&
+                    !part.matches(Regex("""^\d+\s+songs?$""", RegexOption.IGNORE_CASE)) &&
+                    !part.matches(Regex("""^\d+\s+tracks?$""", RegexOption.IGNORE_CASE)) &&
+                    (dominant == MusicGenre.ALL || !part.equals(dominant.shortLabel, ignoreCase = true))
+            }
+
+        val descBuilder = mutableListOf<String>()
+        if (cleanedDescParts.isEmpty()) {
+            descBuilder += "Album"
+        } else {
+            descBuilder.addAll(cleanedDescParts.take(2))
+        }
+        if (dominant != MusicGenre.ALL) {
+            descBuilder += dominant.shortLabel
+        }
+        if (finalTracks.isNotEmpty()) {
+            descBuilder += "${finalTracks.size} ${if (finalTracks.size == 1) "song" else "songs"}"
+        }
+
+        return album.copy(
+            coverArtUrl = album.coverArtUrl.ifBlank { finalTracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty() },
+            tracks = finalTracks,
+            description = descBuilder.joinToString(" • ")
+        )
+    }
+
+    /**
+     * Keeps candidate tracks aligned to an album's dominant song genre (plus neighbor genres
+     * only if direct matches are insufficient), preventing unrelated-genre fallback pollution.
+     */
+    fun filterTracksForAlbumGenre(
+        tracks: List<Track>,
+        targetGenre: MusicGenre,
+        albumName: String,
+        ownerName: String
+    ): List<Track> {
+        val clean = tracks.filter { !isDismissed(it) && !isJunkTitle(it.title) }
+        if (clean.isEmpty() || targetGenre == MusicGenre.ALL) return clean
+
+        val albumLower = albumName.trim().lowercase(Locale.ROOT)
+        val ownerLower = primaryArtistOf(ownerName).lowercase(Locale.ROOT)
+
+        val direct = clean.filter { tr ->
+            MusicGenre.inferGenre(tr) == targetGenre ||
+                targetGenre.matchesTrack(tr) ||
+                (albumLower.isNotBlank() && tr.albumName.lowercase(Locale.ROOT).contains(albumLower)) ||
+                (ownerLower.length >= 3 && tr.artistName.lowercase(Locale.ROOT).contains(ownerLower))
+        }
+        if (direct.size >= 4) return direct
+
+        val neighbors = targetGenre.neighborGenres().toSet()
+        val expanded = clean.filter { tr ->
+            tr in direct || MusicGenre.inferGenre(tr) in neighbors
+        }
+        return expanded.ifEmpty { clean }
+    }
+
+    /**
+     * Generates genre-synced Auto Albums curated from the user's listening history,
+     * favorites, and catalog tracks, with harmonic BPM & Camelot flow ordering.
+     */
+    fun generateAutoSyncedAlbums(
+        recentlyPlayed: List<Track>,
+        favorites: List<Track>,
+        catalogPool: List<Track>,
+        limit: Int = 6
+    ): List<Playlist> {
+        val seedTrack = recentlyPlayed.firstOrNull() ?: favorites.firstOrNull()
+        val combined = SongUpgradeEngine.upgradeCatalogFast(
+            favorites + recentlyPlayed + catalogPool + SampleCatalog.sampleTracks
+        )
+            .filter { !isDismissed(it) && !isJunkTitle(it.title) }
+            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+
+        if (combined.isEmpty()) return emptyList()
+
+        val preferredGenres = EchoTasteMlModel.getRankedPreferredGenres(favorites, recentlyPlayed)
+            .filter { it != MusicGenre.ALL }
+        val seedGenre = seedTrack?.let { MusicGenre.inferGenre(it) }?.takeIf { it != MusicGenre.ALL }
+        val activeGenres = (listOfNotNull(seedGenre) + preferredGenres + MusicGenre.entries.filter { it != MusicGenre.ALL })
+            .distinct()
+
+        val autoAlbums = mutableListOf<Playlist>()
+        for (genre in activeGenres) {
+            if (autoAlbums.size >= limit) break
+            val sameGenreTracks = combined.filter { tr ->
+                MusicGenre.inferGenre(tr) == genre || genre.matchesTrack(tr)
+            }
+            if (sameGenreTracks.size < 3) continue
+
+            val ranked = EchoTasteMlModel.rankCandidatesWithMl(
+                candidates = sameGenreTracks,
+                favorites = favorites,
+                recentlyPlayed = recentlyPlayed,
+                limit = 10,
+                lambdaMmr = 0.72f
+            ).map { it.track }
+            val ordered = harmonizeTracks(spotifyArtistInterleave(ranked)).first
+            if (ordered.isEmpty()) continue
+
+            val primaryArtist = primaryArtistOf(ordered.first().artistName)
+            val rawAlbum = Playlist(
+                id = "album_auto_${genre.id}",
+                name = "${genre.shortLabel} Auto Album",
+                description = "Auto-Synced Album • ${genre.displayName}",
+                coverArtUrl = ordered.first().coverArtUrl,
+                ownerName = if (primaryArtist.isNotBlank()) "$primaryArtist & More" else "echo Auto Studio",
+                tracks = ordered
+            )
+            autoAlbums.add(alignAlbumWithSongsGenreAndSync(rawAlbum, reorderByFlow = true))
+        }
+        return autoAlbums
     }
 }

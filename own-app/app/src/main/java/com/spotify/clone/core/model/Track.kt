@@ -12,7 +12,10 @@ data class Track(
     val isFavorite: Boolean = false,
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsSyncType: LyricsSyncType = LyricsSyncType.LINE_SYNCED,
-    val genre: String = "All"
+    val genre: String = "All",
+    val releaseYear: String = "",
+    val playCountHint: Long = 0L,
+    val badgeLabel: String? = null
 )
 
 enum class LyricsSyncType {
