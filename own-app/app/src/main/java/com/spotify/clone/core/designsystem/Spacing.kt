@@ -160,10 +160,10 @@ val EchoExpressiveShapes = Shapes(
  */
 object EchoInsets {
     val tabBarHeight: Dp = 49.dp
-    val miniPlayerHeight: Dp = 60.dp
-    val miniPlayerSideMargin: Dp = 8.dp
+    val miniPlayerHeight: Dp = 62.dp
+    val miniPlayerSideMargin: Dp = 16.dp
     /** Mini-player + its 8 dp gaps. */
-    val miniPlayerClearance: Dp = 76.dp
+    val miniPlayerClearance: Dp = 78.dp
     val navBarHeight: Dp = 44.dp
     val contentTailPadding: Dp = 16.dp
 

@@ -30,14 +30,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.SearchOff
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,7 +65,6 @@ import com.spotify.clone.core.designsystem.EchoButtonSize
 import com.spotify.clone.core.designsystem.EchoButtonStyle
 import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.designsystem.EchoEmptyState
-import com.spotify.clone.core.designsystem.EchoGroupSection
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoInsets
 import com.spotify.clone.core.designsystem.EchoNavBar
@@ -85,7 +81,6 @@ import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.adaptiveContentWidth
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.CategoryCard
-import com.spotify.clone.ui.components.SoundCodeScannerBottomSheet
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import com.spotify.clone.ui.podcast.PodcastCatalog
@@ -99,6 +94,7 @@ import java.util.Locale
  * route mode (`showBack = true`) shows a back button. One list hosts all three states (idle,
  * suggestions, results) so the pinned [EchoSearchField] keeps focus while typing.
  */
+@Suppress("UNUSED_PARAMETER")
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
@@ -122,7 +118,6 @@ fun SearchScreen(
 
     var selectedTrackForOptions by remember { mutableStateOf<Track?>(null) }
     var selectedPodcastShow by remember { mutableStateOf<PodcastShow?>(null) }
-    var showSoundCodeScanner by remember { mutableStateOf(false) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -279,6 +274,7 @@ fun SearchScreen(
                             },
                             placeholder = "Songs, artists, podcasts, lyrics",
                             onSearch = { submitQueryOrEchoUri(state.query) },
+                            onVoiceSearch = ::launchVoiceSearch,
                             focused = showBack,
                         )
                     }
@@ -384,7 +380,7 @@ fun SearchScreen(
                                 EchoEmptyState(
                                     icon = Icons.Outlined.SearchOff,
                                     title = "No results for \"${state.query.trim()}\"",
-                                    message = "Try another keyword, use Voice Search, or tap Identify Song.",
+                                    message = "Try another keyword or use Voice Search.",
                                     modifier = Modifier.padding(top = s.s7),
                                 )
                             }
@@ -549,14 +545,6 @@ fun SearchScreen(
                     }
 
                     else -> {
-                        item(key = "search_tools") {
-                            EchoGroupSection(header = "Tools", modifier = Modifier.padding(top = s.s3)) {
-                                row(Icons.Filled.Mic, "Voice search", onClick = ::launchVoiceSearch)
-                                row(Icons.Filled.GraphicEq, "Identify song", onClick = onOpenRecognition)
-                                row(Icons.Rounded.QrCodeScanner, "Scan code", onClick = { showSoundCodeScanner = true })
-                            }
-                        }
-
                         item(key = "quick_tags") {
                             val quickTags = remember(state.recommendedSearchChips) {
                                 (state.recommendedSearchChips + listOf("Melodies", "Lo-Fi", "Rock", "Anirudh"))
@@ -566,7 +554,7 @@ fun SearchScreen(
                                     .take(7)
                             }
                             LazyRow(
-                                modifier = sectionTop,
+                                modifier = Modifier.padding(top = s.s2),
                                 contentPadding = shelfPadding,
                                 horizontalArrangement = Arrangement.spacedBy(s.s2),
                             ) {
@@ -678,14 +666,6 @@ fun SearchScreen(
             musicController = musicController,
             onDismiss = { selectedTrackForOptions = null },
             onViewArtist = { artist -> onArtistClick?.invoke(artist) },
-        )
-    }
-
-    if (showSoundCodeScanner) {
-        SoundCodeScannerBottomSheet(
-            sampleTrack = playbackState.currentTrack ?: state.mostPlayedChart.firstOrNull(),
-            onSubmitCode = ::submitQueryOrEchoUri,
-            onDismiss = { showSoundCodeScanner = false },
         )
     }
 

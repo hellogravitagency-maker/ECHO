@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -104,10 +107,14 @@ object FloatingNavDefaults {
     @Composable
     fun contentBottomPadding(): Dp {
         val navBarStyle by SettingsManager.navBarStyle.collectAsState()
-        return chromeHeight(navBarStyle) +
+        val systemBottom = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            .asPaddingValues().calculateBottomPadding()
+        val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+        val chromeBottom = chromeHeight(navBarStyle) +
             EchoInsets.contentTailPadding +
             LocalMiniPlayerScrollClearance.current +
-            WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+            systemBottom
+        return maxOf(chromeBottom, imeBottom + EchoInsets.contentTailPadding)
     }
 }
 
@@ -130,7 +137,11 @@ internal fun EchoTabBar(
     if (navBarStyle == NavBarStyle.HIDDEN) return
     val c = Echo.colors
     val reduced = LocalReducedMotion.current
-    val insets = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+    // Exclude IME from chrome insets so the bottom navigation bar never sits on top of the keyboard.
+    val insets = Modifier.windowInsetsPadding(
+        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+    )
     val createRotation by animateFloatAsState(
         targetValue = if (createSheetOpen && !reduced) 45f else 0f,
         animationSpec = EchoMotion.Snappy,

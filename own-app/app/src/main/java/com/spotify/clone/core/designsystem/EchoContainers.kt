@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -243,6 +244,7 @@ fun EchoSearchField(
     onValueChange: (String) -> Unit,
     placeholder: String = "Artists, songs, podcasts",
     onSearch: (() -> Unit)? = null,
+    onVoiceSearch: (() -> Unit)? = null,
     focused: Boolean = false,
     onFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -287,6 +289,8 @@ fun EchoSearchField(
             }
             if (value.isNotEmpty()) {
                 EchoIconButton(Icons.Filled.Close, "Clear", { onValueChange("") }, tint = c.textSecondary)
+            } else if (onVoiceSearch != null) {
+                EchoIconButton(Icons.Filled.Mic, "Voice search", onVoiceSearch, tint = c.textSecondary)
             } else {
                 Spacer(Modifier.width(Echo.spacing.s3))
             }

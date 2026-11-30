@@ -2,7 +2,9 @@ package com.spotify.clone.ui.player
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -150,6 +152,7 @@ fun PlayerHost(
         if (expansionTarget == 0f) playerMounted = false
     }
 
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val playerLayerShown by remember { derivedStateOf { playerExpansion.value > 0f } }
     val contentCovered by remember { derivedStateOf { playerExpansion.value >= 1f } }
     val showMiniPlayer by remember { derivedStateOf { playerExpansion.value < 0.45f } }
@@ -169,7 +172,7 @@ fun PlayerHost(
     val chromeCollapse = rememberChromeCollapseState(enabled = effectiveHasNav && collapsingNavBar)
     val chromeDocking by remember { derivedStateOf { chromeCollapse.progress() > 0f } }
 
-    val miniClearance = if (hasTrack && !hideMiniPlayer) Echo.spacing.miniPlayerHeight + Echo.spacing.s3 else Echo.spacing.s0
+    val miniClearance = if (hasTrack && !hideMiniPlayer && !imeVisible) Echo.spacing.miniPlayerHeight + Echo.spacing.s3 else Echo.spacing.s0
 
     CompositionLocalProvider(
         LocalMusicController provides musicController,
@@ -200,8 +203,8 @@ fun PlayerHost(
                 }
             }
 
-            // 2. MiniPlayer Bar (docks beside collapsed nav pill on scroll)
-            if (hasTrack && !hideMiniPlayer && showMiniPlayer) {
+            // 2. MiniPlayer Bar (docks beside collapsed nav pill on scroll; hidden while IME keyboard is open)
+            if (hasTrack && !hideMiniPlayer && showMiniPlayer && !imeVisible) {
                 val miniBottomPadding = FloatingNavDefaults.miniPlayerBottomPadding(
                     if (effectiveHasNav) navBarStyle else NavBarStyle.HIDDEN
                 )
@@ -291,8 +294,8 @@ fun PlayerHost(
                 }
             }
 
-            // 4. Slot-hosted Bottom Navigation (coordinates with Player expansion)
-            if (showBottomNav) {
+            // 4. Slot-hosted Bottom Navigation (coordinates with Player expansion; hidden while IME keyboard is open)
+            if (showBottomNav && !imeVisible) {
                 Box(
                     Modifier
                         .fillMaxSize()
