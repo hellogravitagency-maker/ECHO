@@ -185,13 +185,19 @@ class PlaybackService : MediaSessionService() {
             Log.w(TAG, "Failed applying EQ settings: ${e.message}")
         }
 
+        // Route loudness normalization cleanly through the 32-bit float LoudnessNormalizer DSP
+        // stage and keep Android HAL LoudnessEnhancer disabled so HAL lookahead compression does
+        // not crush transients or double-process the signal.
+        if (::loudnessNormalizer.isInitialized) {
+            loudnessNormalizer.setNormalizationEnabled(normEnabled)
+        }
         try {
             loudnessEnhancer?.let { le ->
-                le.enabled = normEnabled
-                le.setTargetGain(if (normEnabled) NORMALIZATION_TARGET_GAIN_MB else 0)
+                le.enabled = false
+                le.setTargetGain(0)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed applying LoudnessEnhancer: ${e.message}")
+            Log.w(TAG, "Failed resetting LoudnessEnhancer: ${e.message}")
         }
     }
 
@@ -288,7 +294,17 @@ class PlaybackService : MediaSessionService() {
                                 C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
                                 else -> 16
                             }
-                            val bitrateKbps = (audioFormat.bitrate.takeIf { it > 0 } ?: 320_000) / 1000
+                            val uriStr = player?.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                            val urlInferredKbps = when {
+                                uriStr.contains("_320.", ignoreCase = true) -> 320
+                                uriStr.contains("_160.", ignoreCase = true) -> 160
+                                uriStr.contains("_96.", ignoreCase = true) -> 96
+                                else -> 320
+                            }
+                            val bitrateKbps = audioFormat.bitrate
+                                .takeIf { it > 0 }
+                                ?.div(1000)
+                                ?: urlInferredKbps
                             SignalPathInspector.updateSource(
                                 codec = codec,
                                 sampleRateHz = sampleRate,
@@ -356,7 +372,9 @@ class PlaybackService : MediaSessionService() {
             val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
                 .setChannelId(SpotifyCloneApp.PLAYBACK_CHANNEL_ID)
                 .setChannelName(R.string.app_name)
-                .build()
+                .build().apply {
+                    setSmallIcon(R.drawable.ic_notif_music)
+                }
             setMediaNotificationProvider(notificationProvider)
         } catch (e: Exception) {
             Log.w(TAG, "Notification provider fallback: ${e.message}")

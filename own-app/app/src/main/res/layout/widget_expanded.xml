@@ -27,7 +27,7 @@
             android:layout_weight="1"
             android:letterSpacing="0.08"
             android:text="echo • Studio Master"
-            android:textColor="#7AA7FF"
+            android:textColor="#B3FFFFFF"
             android:textSize="11sp"
             android:textStyle="bold" />
 
@@ -87,7 +87,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Feel the sound"
-                android:textColor="#A79BFF"
+                android:textColor="#CCFFFFFF"
                 android:textSize="13sp" />
 
             <TextView
@@ -98,7 +98,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Organic Sound Architecture"
-                android:textColor="#8E8B9E"
+                android:textColor="#8E8E93"
                 android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
@@ -113,7 +113,7 @@
         android:layout_marginBottom="6dp"
         android:max="100"
         android:progress="0"
-        android:progressTint="#A79BFF" />
+        android:progressTint="#FFFFFF" />
 
     <!-- Transport Controls -->
     <LinearLayout

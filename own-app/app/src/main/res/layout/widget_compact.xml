@@ -51,7 +51,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Feel the sound"
-            android:textColor="#7AA7FF"
+            android:textColor="#B3FFFFFF"
             android:textSize="12sp" />
     </LinearLayout>
 

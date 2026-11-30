@@ -1,21 +1,18 @@
 package com.spotify.clone.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.util.Log
-import android.view.View
 import android.widget.RemoteViews
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
-import com.spotify.clone.MainActivity
 import com.spotify.clone.R
 import com.spotify.clone.core.model.PlaybackState
 import com.spotify.clone.core.model.Track
@@ -27,23 +24,30 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Authoritative Widget Manager for ECHO
- * Coordinates state updates, asynchronous artwork caching, and safe RemoteViews generation
- * across both Compact and Expanded home-screen widgets without battery-draining polling.
+ * Authoritative Widget Manager for ECHO.
+ * Coordinates state persistence, asynchronous rounded/circular artwork caching,
+ * and RemoteViews generation across all 6 home-screen widgets:
+ * Compact (3x1), Expanded (4x2), Strip (4x1), Glass (2x2), Circular (2x2), and Library Hub (4x2).
  */
 object EchoWidgetManager {
     private const val TAG = "EchoWidgetManager"
     private const val PREFS_NAME = "echo_widget_state"
 
-    const val ACTION_PLAY_PAUSE = "com.spotify.clone.widget.ACTION_PLAY_PAUSE"
-    const val ACTION_NEXT = "com.spotify.clone.widget.ACTION_NEXT"
-    const val ACTION_PREV = "com.spotify.clone.widget.ACTION_PREV"
+    const val ACTION_PLAY_PAUSE   = "com.spotify.clone.widget.ACTION_PLAY_PAUSE"
+    const val ACTION_NEXT         = "com.spotify.clone.widget.ACTION_NEXT"
+    const val ACTION_PREV         = "com.spotify.clone.widget.ACTION_PREV"
     const val ACTION_OPEN_LIBRARY = "com.spotify.clone.widget.ACTION_OPEN_LIBRARY"
+
+    enum class WidgetKind {
+        COMPACT, EXPANDED, STRIP, GLASS, CIRCULAR, LIBRARY
+    }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var updateJob: Job? = null
     @Volatile private var lastCachedArtUrl: String? = null
     @Volatile private var lastCachedBitmap: Bitmap? = null
+    @Volatile private var lastCachedCircleUrl: String? = null
+    @Volatile private var lastCachedCircleBitmap: Bitmap? = null
     @Volatile private var lastPersistedSignature: String? = null
 
     fun updateAll(context: Context, state: PlaybackState) {
@@ -52,18 +56,16 @@ object EchoWidgetManager {
         val sig = "${track?.id}|${track?.coverArtUrl}|${state.isPlaying}|${(state.progress * 50).toInt()}"
         if (sig != lastPersistedSignature) {
             lastPersistedSignature = sig
-            // Persist state so widgets retain context across reboots and process recreation
             persistState(appContext, state)
         }
 
         val appWidgetManager = AppWidgetManager.getInstance(appContext) ?: return
-        val compactComponent = ComponentName(appContext, EchoCompactWidgetProvider::class.java)
-        val expandedComponent = ComponentName(appContext, EchoExpandedWidgetProvider::class.java)
-        val compactIds = appWidgetManager.getAppWidgetIds(compactComponent)
-        val expandedIds = appWidgetManager.getAppWidgetIds(expandedComponent)
-        if (compactIds.isEmpty() && expandedIds.isEmpty()) {
-            return
+        val activeKinds = providerMapping.mapNotNull { (cls, kind) ->
+            val component = ComponentName(appContext, cls)
+            val ids = appWidgetManager.getAppWidgetIds(component)
+            if (ids.isNotEmpty()) Triple(component, ids, kind) else null
         }
+        if (activeKinds.isEmpty()) return
 
         updateJob?.cancel()
         updateJob = scope.launch {
@@ -71,22 +73,46 @@ object EchoWidgetManager {
             val isPlaying = state.isPlaying
             val progress = state.progress
 
-            // Asynchronously resolve album art bitmap with rounded corners (cached by URL)
-            val artBitmap = loadRoundedArtwork(appContext, resolvedTrack?.coverArtUrl)
+            val artBitmap = loadArtwork(appContext, resolvedTrack?.coverArtUrl, circular = false)
+            val needsCircle = activeKinds.any { it.third == WidgetKind.CIRCULAR }
+            val circleBitmap = if (needsCircle) {
+                loadArtwork(appContext, resolvedTrack?.coverArtUrl, circular = true)
+            } else null
 
-            if (compactIds.isNotEmpty()) {
-                val compactViews = buildCompactRemoteViews(appContext, resolvedTrack, isPlaying, artBitmap)
-                appWidgetManager.updateAppWidget(compactComponent, compactViews)
-            }
-
-            if (expandedIds.isNotEmpty()) {
-                val expandedViews = buildExpandedRemoteViews(appContext, resolvedTrack, isPlaying, progress, artBitmap)
-                appWidgetManager.updateAppWidget(expandedComponent, expandedViews)
+            for ((component, _, kind) in activeKinds) {
+                val views = buildViewsForKind(
+                    context = appContext,
+                    kind = kind,
+                    track = resolvedTrack,
+                    isPlaying = isPlaying,
+                    progress = progress,
+                    artBitmap = if (kind == WidgetKind.CIRCULAR) circleBitmap else artBitmap
+                )
+                appWidgetManager.updateAppWidget(component, views)
             }
         }
     }
 
-    fun updateSingleProvider(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray, isCompact: Boolean) {
+    fun updateSingleProvider(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        isCompact: Boolean
+    ) {
+        updateProvider(
+            context = context,
+            appWidgetManager = appWidgetManager,
+            appWidgetIds = appWidgetIds,
+            kind = if (isCompact) WidgetKind.COMPACT else WidgetKind.EXPANDED
+        )
+    }
+
+    fun updateProvider(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        kind: WidgetKind
+    ) {
         if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext
 
@@ -94,50 +120,67 @@ object EchoWidgetManager {
             val track = getPersistedTrack(appContext)
             val isPlaying = getPersistedIsPlaying(appContext)
             val progress = getPersistedProgress(appContext)
-            val artBitmap = loadRoundedArtwork(appContext, track?.coverArtUrl)
-
-            val views = if (isCompact) {
-                buildCompactRemoteViews(appContext, track, isPlaying, artBitmap)
-            } else {
-                buildExpandedRemoteViews(appContext, track, isPlaying, progress, artBitmap)
-            }
-
+            val artBitmap = loadArtwork(
+                appContext,
+                track?.coverArtUrl,
+                circular = (kind == WidgetKind.CIRCULAR)
+            )
+            val views = buildViewsForKind(
+                context = appContext,
+                kind = kind,
+                track = track,
+                isPlaying = isPlaying,
+                progress = progress,
+                artBitmap = artBitmap
+            )
             for (widgetId in appWidgetIds) {
                 appWidgetManager.updateAppWidget(widgetId, views)
             }
         }
     }
 
+    private fun buildViewsForKind(
+        context: Context,
+        kind: WidgetKind,
+        track: Track?,
+        isPlaying: Boolean,
+        progress: Float,
+        artBitmap: Bitmap?
+    ): RemoteViews = when (kind) {
+        WidgetKind.COMPACT -> buildCompactRemoteViews(context, track, isPlaying, artBitmap)
+        WidgetKind.EXPANDED -> buildExpandedRemoteViews(context, track, isPlaying, progress, artBitmap)
+        WidgetKind.STRIP -> buildStripRemoteViews(context, track, isPlaying, artBitmap)
+        WidgetKind.GLASS -> buildGlassRemoteViews(context, track, isPlaying, artBitmap)
+        WidgetKind.CIRCULAR -> buildCircularRemoteViews(context, track, isPlaying, artBitmap)
+        WidgetKind.LIBRARY -> buildLibraryRemoteViews(context, track, isPlaying, artBitmap)
+    }
+
+    private fun bindArtwork(views: RemoteViews, viewId: Int, artBitmap: Bitmap?) {
+        if (artBitmap != null) {
+            views.setImageViewBitmap(viewId, artBitmap)
+        } else {
+            views.setImageViewResource(viewId, R.drawable.ic_echo_symbol)
+        }
+    }
+
+    private fun playPauseDrawable(isPlaying: Boolean): Int =
+        if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+
     private fun buildCompactRemoteViews(
         context: Context,
         track: Track?,
         isPlaying: Boolean,
         artBitmap: Bitmap?
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_compact)
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_compact).apply {
+        setTextViewText(R.id.widget_track_title, track?.title ?: "echo")
+        setTextViewText(R.id.widget_artist_name, track?.artistName ?: "Feel the sound")
+        bindArtwork(this, R.id.widget_album_art, artBitmap)
+        setImageViewResource(R.id.widget_btn_play_pause, playPauseDrawable(isPlaying))
 
-        // Set metadata
-        views.setTextViewText(R.id.widget_track_title, track?.title ?: "echo")
-        views.setTextViewText(R.id.widget_artist_name, track?.artistName ?: "Feel the sound")
-
-        // Artwork
-        if (artBitmap != null) {
-            views.setImageViewBitmap(R.id.widget_album_art, artBitmap)
-        } else {
-            views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_echo_symbol)
-        }
-
-        // Play/Pause icon
-        val playPauseIcon = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
-        views.setImageViewResource(R.id.widget_btn_play_pause, playPauseIcon)
-
-        // Pending Intents
-        views.setOnClickPendingIntent(R.id.widget_compact_root, createOpenAppPendingIntent(context))
-        views.setOnClickPendingIntent(R.id.widget_btn_play_pause, createBroadcastPendingIntent(context, ACTION_PLAY_PAUSE, 101))
-        views.setOnClickPendingIntent(R.id.widget_btn_next, createBroadcastPendingIntent(context, ACTION_NEXT, 102))
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, createBroadcastPendingIntent(context, ACTION_PREV, 103))
-
-        return views
+        setOnClickPendingIntent(R.id.widget_compact_root, EchoNewWidgetHelper.openAppIntent(context, 300))
+        setOnClickPendingIntent(R.id.widget_btn_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 101))
+        setOnClickPendingIntent(R.id.widget_btn_next, EchoNewWidgetHelper.actionIntent(context, ACTION_NEXT, 102))
+        setOnClickPendingIntent(R.id.widget_btn_prev, EchoNewWidgetHelper.actionIntent(context, ACTION_PREV, 103))
     }
 
     private fun buildExpandedRemoteViews(
@@ -146,85 +189,123 @@ object EchoWidgetManager {
         isPlaying: Boolean,
         progress: Float,
         artBitmap: Bitmap?
-    ): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_expanded)
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_expanded).apply {
+        setTextViewText(R.id.widget_track_title, track?.title ?: "echo")
+        setTextViewText(R.id.widget_artist_name, track?.artistName ?: "Feel the sound")
+        setTextViewText(R.id.widget_album_name, track?.albumName?.ifBlank { "Studio Master" } ?: "Studio Master")
+        setProgressBar(R.id.widget_progress_bar, 100, (progress * 100f).toInt().coerceIn(0, 100), false)
+        bindArtwork(this, R.id.widget_album_art, artBitmap)
+        setImageViewResource(R.id.widget_btn_play_pause, playPauseDrawable(isPlaying))
 
-        // Set metadata
-        views.setTextViewText(R.id.widget_track_title, track?.title ?: "echo")
-        views.setTextViewText(R.id.widget_artist_name, track?.artistName ?: "Feel the sound")
-        views.setTextViewText(R.id.widget_album_name, track?.albumName ?: "Studio Master")
-
-        // Progress bar
-        val progressPercent = (progress * 100f).toInt().coerceIn(0, 100)
-        views.setProgressBar(R.id.widget_progress_bar, 100, progressPercent, false)
-
-        // Artwork
-        if (artBitmap != null) {
-            views.setImageViewBitmap(R.id.widget_album_art, artBitmap)
-        } else {
-            views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_echo_symbol)
-        }
-
-        // Play/Pause icon
-        val playPauseIcon = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
-        views.setImageViewResource(R.id.widget_btn_play_pause, playPauseIcon)
-
-        // Pending Intents
-        views.setOnClickPendingIntent(R.id.widget_expanded_root, createOpenAppPendingIntent(context))
-        views.setOnClickPendingIntent(R.id.widget_btn_play_pause, createBroadcastPendingIntent(context, ACTION_PLAY_PAUSE, 201))
-        views.setOnClickPendingIntent(R.id.widget_btn_next, createBroadcastPendingIntent(context, ACTION_NEXT, 202))
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, createBroadcastPendingIntent(context, ACTION_PREV, 203))
-        views.setOnClickPendingIntent(R.id.widget_btn_library, createOpenAppPendingIntent(context, "tab_library"))
-
-        return views
+        setOnClickPendingIntent(R.id.widget_expanded_root, EchoNewWidgetHelper.openAppIntent(context, 300))
+        setOnClickPendingIntent(R.id.widget_btn_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 201))
+        setOnClickPendingIntent(R.id.widget_btn_next, EchoNewWidgetHelper.actionIntent(context, ACTION_NEXT, 202))
+        setOnClickPendingIntent(R.id.widget_btn_prev, EchoNewWidgetHelper.actionIntent(context, ACTION_PREV, 203))
+        setOnClickPendingIntent(R.id.widget_btn_library, EchoNewWidgetHelper.openAppIntent(context, 301, "tab_library"))
     }
 
-    private fun createOpenAppPendingIntent(context: Context, extraTab: String? = null): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (extraTab != null) {
-                putExtra("nav_tab", extraTab)
+    private fun buildStripRemoteViews(
+        context: Context,
+        track: Track?,
+        isPlaying: Boolean,
+        artBitmap: Bitmap?
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_strip).apply {
+        setTextViewText(R.id.widget_strip_title, track?.title ?: "echo")
+        setTextViewText(R.id.widget_strip_artist, track?.artistName ?: "Feel the sound")
+        bindArtwork(this, R.id.widget_strip_art, artBitmap)
+        setImageViewResource(R.id.widget_strip_play_pause, playPauseDrawable(isPlaying))
+
+        setOnClickPendingIntent(R.id.widget_strip_root, EchoNewWidgetHelper.openAppIntent(context, 400))
+        setOnClickPendingIntent(R.id.widget_strip_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 401))
+        setOnClickPendingIntent(R.id.widget_strip_next, EchoNewWidgetHelper.actionIntent(context, ACTION_NEXT, 402))
+        setOnClickPendingIntent(R.id.widget_strip_prev, EchoNewWidgetHelper.actionIntent(context, ACTION_PREV, 403))
+    }
+
+    private fun buildGlassRemoteViews(
+        context: Context,
+        track: Track?,
+        isPlaying: Boolean,
+        artBitmap: Bitmap?
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_glass).apply {
+        setTextViewText(R.id.widget_glass_title, track?.title ?: "echo")
+        setTextViewText(R.id.widget_glass_artist, track?.artistName ?: "Feel the sound")
+        bindArtwork(this, R.id.widget_glass_art, artBitmap)
+        setImageViewResource(R.id.widget_glass_play_pause, playPauseDrawable(isPlaying))
+
+        setOnClickPendingIntent(R.id.widget_glass_root, EchoNewWidgetHelper.openAppIntent(context, 500))
+        setOnClickPendingIntent(R.id.widget_glass_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 501))
+        setOnClickPendingIntent(R.id.widget_glass_next, EchoNewWidgetHelper.actionIntent(context, ACTION_NEXT, 502))
+        setOnClickPendingIntent(R.id.widget_glass_prev, EchoNewWidgetHelper.actionIntent(context, ACTION_PREV, 503))
+    }
+
+    private fun buildCircularRemoteViews(
+        context: Context,
+        track: Track?,
+        isPlaying: Boolean,
+        artBitmap: Bitmap?
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_circular).apply {
+        setTextViewText(R.id.widget_circular_title, track?.title ?: "echo")
+        bindArtwork(this, R.id.widget_circular_art, artBitmap)
+        setImageViewResource(R.id.widget_circular_play_pause, playPauseDrawable(isPlaying))
+
+        setOnClickPendingIntent(R.id.widget_circular_root, EchoNewWidgetHelper.openAppIntent(context, 600))
+        setOnClickPendingIntent(R.id.widget_circular_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 601))
+    }
+
+    private fun buildLibraryRemoteViews(
+        context: Context,
+        track: Track?,
+        isPlaying: Boolean,
+        artBitmap: Bitmap?
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_library).apply {
+        setTextViewText(R.id.widget_library_title, track?.title ?: "echo")
+        setTextViewText(R.id.widget_library_artist, track?.artistName ?: "Feel the sound")
+        bindArtwork(this, R.id.widget_library_art, artBitmap)
+        setImageViewResource(R.id.widget_library_play_pause, playPauseDrawable(isPlaying))
+
+        setOnClickPendingIntent(R.id.widget_library_root, EchoNewWidgetHelper.openAppIntent(context, 700))
+        setOnClickPendingIntent(R.id.widget_library_play_pause, EchoNewWidgetHelper.actionIntent(context, ACTION_PLAY_PAUSE, 701))
+        setOnClickPendingIntent(R.id.widget_library_next, EchoNewWidgetHelper.actionIntent(context, ACTION_NEXT, 702))
+        setOnClickPendingIntent(R.id.widget_library_prev, EchoNewWidgetHelper.actionIntent(context, ACTION_PREV, 703))
+        setOnClickPendingIntent(R.id.widget_shortcut_home, EchoNewWidgetHelper.openAppIntent(context, 704, "tab_home"))
+        setOnClickPendingIntent(R.id.widget_shortcut_search, EchoNewWidgetHelper.openAppIntent(context, 705, "tab_search"))
+        setOnClickPendingIntent(R.id.widget_shortcut_library, EchoNewWidgetHelper.openAppIntent(context, 706, "tab_library"))
+    }
+
+    private suspend fun loadArtwork(
+        context: Context,
+        url: String?,
+        circular: Boolean
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isNullOrBlank()) return@withContext null
+        if (circular) {
+            if (url == lastCachedCircleUrl) {
+                lastCachedCircleBitmap?.takeIf { !it.isRecycled }?.let { return@withContext it }
+            }
+        } else {
+            if (url == lastCachedArtUrl) {
+                lastCachedBitmap?.takeIf { !it.isRecycled }?.let { return@withContext it }
             }
         }
-        return PendingIntent.getActivity(
-            context,
-            if (extraTab != null) 301 else 300,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun createBroadcastPendingIntent(context: Context, action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(context, EchoWidgetActionReceiver::class.java).apply {
-            this.action = action
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private suspend fun loadRoundedArtwork(context: Context, url: String?): Bitmap? = withContext(Dispatchers.IO) {
-        if (url.isNullOrBlank()) return@withContext null
-        if (url == lastCachedArtUrl) {
-            lastCachedBitmap?.takeIf { !it.isRecycled }?.let { return@withContext it }
-        }
         try {
-            val loader = context.imageLoader
+            val transformation = if (circular) CircleCropTransformation() else RoundedCornersTransformation(24f)
             val request = ImageRequest.Builder(context)
                 .data(url)
                 .size(300, 300)
                 .allowHardware(false)
-                .transformations(RoundedCornersTransformation(24f))
+                .transformations(transformation)
                 .build()
-            val result = loader.execute(request)
+            val result = context.imageLoader.execute(request)
             if (result is SuccessResult) {
-                val rounded = result.drawable.toBitmap()
-                lastCachedArtUrl = url
-                lastCachedBitmap = rounded
-                return@withContext rounded
+                val bmp = result.drawable.toBitmap()
+                if (circular) {
+                    lastCachedCircleUrl = url
+                    lastCachedCircleBitmap = bmp
+                } else {
+                    lastCachedArtUrl = url
+                    lastCachedBitmap = bmp
+                }
+                return@withContext bmp
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load artwork for widget: ${e.message}")
@@ -264,11 +345,18 @@ object EchoWidgetManager {
         )
     }
 
-    private fun getPersistedIsPlaying(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("is_playing", false)
-    }
+    private fun getPersistedIsPlaying(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("is_playing", false)
 
-    private fun getPersistedProgress(context: Context): Float {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat("progress", 0f)
-    }
+    private fun getPersistedProgress(context: Context): Float =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getFloat("progress", 0f)
+
+    private val providerMapping: List<Pair<Class<out AppWidgetProvider>, WidgetKind>> = listOf(
+        EchoCompactWidgetProvider::class.java to WidgetKind.COMPACT,
+        EchoExpandedWidgetProvider::class.java to WidgetKind.EXPANDED,
+        EchoStripWidgetProvider::class.java to WidgetKind.STRIP,
+        EchoGlassWidgetProvider::class.java to WidgetKind.GLASS,
+        EchoCircularWidgetProvider::class.java to WidgetKind.CIRCULAR,
+        EchoLibraryWidgetProvider::class.java to WidgetKind.LIBRARY,
+    )
 }

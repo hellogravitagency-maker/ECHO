@@ -45,8 +45,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.notifications.EchoNotificationManager
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.UserProfileManager
+import com.spotify.clone.core.social.jam.JamProtocol
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.core.update.AppUpdateManager
 import com.spotify.clone.core.update.UpdateInfo
 import com.spotify.clone.ui.artist.ArtistDetailScreen
@@ -134,6 +137,11 @@ fun AppNavHost(
                         val installedVer = AppUpdateManager.getInstalledVersionName(context)
                         AppUpdateManager.checkForUpdates(context, installedVer).getOrNull()?.let { update ->
                             availableLiveUpdate = update
+                            EchoNotificationManager.showUpdateAvailable(
+                                context = context,
+                                versionName = update.versionName,
+                                releaseNotes = update.releaseTitle
+                            )
                         }
                     }
                 }
@@ -187,6 +195,46 @@ fun AppNavHost(
                 }
             }
 
+            intent.getStringExtra(EchoNotificationManager.EXTRA_DEEP_LINK)?.let { rawLink ->
+                val link = rawLink.trim()
+                val path = link.substringBefore("?").lowercase()
+                val query = link.substringAfter("?", "")
+                when (path) {
+                    "now_playing" -> {
+                        if (musicController.hasActiveTrackSnapshot()) {
+                            isPlayerExpanded = true
+                        } else {
+                            returnToMainShellTab(0)
+                        }
+                    }
+                    "jam", "social" -> {
+                        isPlayerExpanded = false
+                        val code = query.split("&")
+                            .firstOrNull { it.startsWith("code=") }
+                            ?.substringAfter("code=")
+                            .orEmpty()
+                        if (code.isNotBlank()) {
+                            JamRepository.getInstance(context).joinRoom(code)
+                        }
+                        navController.navigate(Screen.Jam.route) { launchSingleTop = true }
+                    }
+                    "recognition" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Recognition.route) { launchSingleTop = true }
+                    }
+                    "library" -> returnToMainShellTab(2)
+                    "discover" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Discover.route) { launchSingleTop = true }
+                    }
+                    "settings" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Settings.route) { launchSingleTop = true }
+                    }
+                    "home" -> returnToMainShellTab(0)
+                }
+            }
+
             val dataUri = intent.data
             if (dataUri != null && dataUri.scheme == "echo") {
                 val (linkType, decodedArg) = if (!dataUri.host.isNullOrBlank()) {
@@ -232,6 +280,10 @@ fun AppNavHost(
                     }
                     "jam" -> {
                         isPlayerExpanded = false
+                        val rawUri = dataUri.toString()
+                        if (JamProtocol.parseInviteInput(rawUri) != null) {
+                            JamRepository.getInstance(context).joinRoom(rawUri)
+                        }
                         navController.navigate(Screen.Jam.route) { launchSingleTop = true }
                     }
                 }
@@ -559,6 +611,7 @@ private fun RootNavHost(
             val playbackState by musicController.playbackState.collectAsState()
             PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
                 JamScreen(
+                    musicController = musicController,
                     currentTrack = playbackState.currentTrack,
                     onNavigateBack = { navController.safePopBackStack(backStackEntry) },
                 )

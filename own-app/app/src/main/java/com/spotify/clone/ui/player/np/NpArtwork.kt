@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,11 +89,6 @@ internal fun NpArtwork(
         animationSpec = if (reduced) tween(SWAP_MS) else EchoMotion.Smooth,
         label = "np_art_scale",
     )
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (isPlaying && !showVideo && ambientGlow != Color.Transparent) 0.42f else 0f,
-        animationSpec = EchoMotion.effects(),
-        label = "np_art_glow",
-    )
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val regionHeight = maxHeight
@@ -129,30 +124,6 @@ internal fun NpArtwork(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (glowAlpha > 0.01f) {
-                Canvas(
-                    Modifier
-                        .size(artSize * 1.24f)
-                        .graphicsLayer {
-                            alpha = glowAlpha
-                            translationX = offsetX.value * 0.5f
-                            val s = scale.value
-                            scaleX = s
-                            scaleY = s
-                        },
-                ) {
-                    val r = size.minDimension / 2f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ambientGlow.copy(alpha = 0.65f), Color.Transparent),
-                            center = center,
-                            radius = r,
-                        ),
-                        radius = r,
-                        center = center,
-                    )
-                }
-            }
             AnimatedContent(
                 targetState = track,
                 contentKey = { it.id },
@@ -186,8 +157,15 @@ internal fun NpArtwork(
                             }
                             alpha = 1f - abs(dragRatio) * 0.18f
                         }
-                        .shadow(Echo.spacing.s6, Echo.shapes.nowPlayingArt, clip = false)
+                        .shadow(
+                            elevation = Echo.spacing.s6,
+                            shape = Echo.shapes.nowPlayingArt,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = if (Echo.colors.isDark) 0.45f else 0.14f),
+                            spotColor = Color.Black.copy(alpha = if (Echo.colors.isDark) 0.65f else 0.22f),
+                        )
                         .clip(Echo.shapes.nowPlayingArt)
+                        .border(Echo.spacing.hairline, Echo.colors.separator, Echo.shapes.nowPlayingArt)
                         .background(if (showVideo) Color.Black else Echo.colors.surfaceRaised),
                 ) {
                     if (showVideo) {

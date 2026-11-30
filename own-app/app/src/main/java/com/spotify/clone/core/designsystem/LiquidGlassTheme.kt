@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -53,25 +54,12 @@ val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
 @Deprecated("Use EchoMaterial")
 object LiquidGlassTokens {
     fun surfaceBrush(isDark: Boolean, tint: Color): Brush {
-        val topAlpha = if (isDark) 0.24f else 0.72f
-        val bottomAlpha = if (isDark) 0.12f else 0.52f
-        val base = if (isDark) Color(0xFF141320) else Color(0xFFFFFFFF)
-        return Brush.verticalGradient(
-            listOf(
-                base.copy(alpha = topAlpha),
-                tint.copy(alpha = 0.08f),
-                base.copy(alpha = bottomAlpha)
-            )
-        )
+        val base = if (isDark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
+        return SolidColor(base.copy(alpha = if (isDark) 0.85f else 0.92f))
     }
 
     fun specularBorder(isDark: Boolean): Brush {
-        return Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = if (isDark) 0.32f else 0.75f),
-                Color.White.copy(alpha = if (isDark) 0.08f else 0.25f)
-            )
-        )
+        return SolidColor(if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f))
     }
 }
 

@@ -4,6 +4,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -136,7 +137,8 @@
         <!-- ECHO Home Screen Widgets -->
         <receiver
             android:name=".widget.EchoCompactWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_compact_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -147,7 +149,8 @@
 
         <receiver
             android:name=".widget.EchoExpandedWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_expanded_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -207,6 +210,20 @@
         <receiver
             android:name=".widget.EchoWidgetActionReceiver"
             android:exported="false" />
+
+        <!-- ECHO Notification Action Receiver -->
+        <receiver
+            android:name=".core.notifications.EchoNotificationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.echo.musicplayer.notif.ACTION_PLAY_PAUSE" />
+                <action android:name="com.echo.musicplayer.notif.ACTION_SKIP_NEXT" />
+                <action android:name="com.echo.musicplayer.notif.ACTION_SKIP_PREV" />
+                <action android:name="com.echo.musicplayer.notif.ACTION_DISMISS_JAM" />
+                <action android:name="com.echo.musicplayer.notif.ACTION_JOIN_JAM" />
+                <action android:name="com.echo.musicplayer.notif.ACTION_PLAY_TRACK" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

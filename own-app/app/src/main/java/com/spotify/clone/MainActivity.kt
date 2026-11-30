@@ -107,7 +107,9 @@ class MainActivity : ComponentActivity() {
         )
         updateSystemBarsAppearance(window.decorView, lightBars = !initialDark)
 
-        val hasDeepLink = intent?.data != null || intent?.hasExtra("nav_tab") == true
+        val hasDeepLink = intent?.data != null ||
+            intent?.hasExtra("nav_tab") == true ||
+            intent?.hasExtra("echo_deep_link") == true
 
         setContent {
             EchoTheme {

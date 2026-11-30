@@ -186,4 +186,21 @@ class DspEngineUnitTest {
         assertEquals(96_000, path.sourceSampleRateHz)
         assertFalse(path.stages.isEmpty())
     }
+
+    @Test
+    fun testLoudnessNormalizerUnityBypassWhenDisabled() {
+        val normalizer = LoudnessNormalizer()
+        normalizer.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+        normalizer.flush()
+        normalizer.setMode(LoudnessMode.TRACK)
+        normalizer.setPreampDb(0f)
+        normalizer.setNormalizationEnabled(false)
+
+        val input = createFloatSineBuffer(1000.0, 48_000, 2048, amplitude = 0.1f)
+        val inRms = computeRms(input)
+        normalizer.queueInput(input)
+        val outRms = computeRms(normalizer.output)
+
+        assertEquals(inRms, outRms, 0.0005)
+    }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure White 5-Bar Acoustic Mark for Dark Native Splash -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33.3,48.7 A2.7,2.7 0 0,1 38.7,48.7 L38.7,59.3 A2.7,2.7 0 0,1 33.3,59.3 Z
+                          M42.3,41.7 A2.7,2.7 0 0,1 47.7,41.7 L47.7,66.3 A2.7,2.7 0 0,1 42.3,66.3 Z
+                          M51.3,34.7 A2.7,2.7 0 0,1 56.7,34.7 L56.7,73.3 A2.7,2.7 0 0,1 51.3,73.3 Z
+                          M60.3,41.7 A2.7,2.7 0 0,1 65.7,41.7 L65.7,66.3 A2.7,2.7 0 0,1 60.3,66.3 Z
+                          M69.3,48.7 A2.7,2.7 0 0,1 74.7,48.7 L74.7,59.3 A2.7,2.7 0 0,1 69.3,59.3 Z" />
+</vector>

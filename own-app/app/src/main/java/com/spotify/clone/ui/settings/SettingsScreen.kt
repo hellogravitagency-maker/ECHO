@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -62,6 +61,7 @@ import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoSpacing
 import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.echoContrastOn
 import com.spotify.clone.core.designsystem.echoRowPress
 import com.spotify.clone.core.designsystem.tabularFigures
 import com.spotify.clone.core.legal.GravitLegalCatalog
@@ -252,8 +252,12 @@ private fun EditProfileAlert(onDismiss: () -> Unit) {
                         Modifier
                             .size(EchoSpacing.s8)
                             .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(option.startColor, option.endColor)))
-                            .then(if (selected) Modifier.border(EchoSpacing.s1 / 2, c.textPrimary, CircleShape) else Modifier)
+                            .background(option.startColor)
+                            .border(
+                                if (selected) EchoSpacing.s1 / 2 else EchoSpacing.hairline,
+                                if (selected) c.textPrimary else c.separator,
+                                CircleShape,
+                            )
                             .echoPress(haptic = EchoHapticType.Selection, role = Role.RadioButton) { avatarDraft = option.id }
                             .semantics {
                                 this.selected = selected
@@ -261,7 +265,14 @@ private fun EditProfileAlert(onDismiss: () -> Unit) {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (selected) Icon(Icons.Filled.Check, null, tint = c.onArt, modifier = Modifier.size(EchoSpacing.iconInline))
+                        if (selected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                null,
+                                tint = echoContrastOn(option.startColor),
+                                modifier = Modifier.size(EchoSpacing.iconInline),
+                            )
+                        }
                     }
                 }
             }

@@ -353,39 +353,25 @@ fun Modifier.echoStaggeredEntrance(
 }
 
 /**
- * Diagonal directional shimmer highlight for skeleton placeholders.
- * Honours [LocalReducedMotion] and [LocalAmbientAnimationsEnabled] (no sweep when disabled).
+ * Apple-style gentle opacity pulse for skeleton placeholders (no gradient sweep).
+ * Honours [LocalReducedMotion] and [LocalAmbientAnimationsEnabled].
  */
 fun Modifier.echoShimmer(
     enabled: Boolean = true,
-    durationMillis: Int = 1350,
+    durationMillis: Int = 1100,
 ): Modifier = composed {
     if (!enabled || !rememberAmbientAnimationsAllowed()) return@composed this
-    val isDark = Echo.colors.isDark
     val transition = rememberInfiniteTransition(label = "echo_shimmer")
-    val progress by transition.animateFloat(
-        initialValue = -0.4f,
-        targetValue = 1.4f,
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = durationMillis, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
+            repeatMode = RepeatMode.Reverse,
         ),
         label = "echo_shimmer_phase",
     )
-    val highlight = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.55f)
-    this.drawWithContent {
-        drawContent()
-        val band = size.width * 0.55f
-        val startX = progress * size.width - band
-        val endX = startX + band
-        drawRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color.Transparent, highlight, Color.Transparent),
-                start = Offset(startX, 0f),
-                end = Offset(endX, size.height),
-            )
-        )
-    }
+    this.graphicsLayer { alpha = pulseAlpha }
 }
 
 // ---- Haptics (spec 3.7) ----

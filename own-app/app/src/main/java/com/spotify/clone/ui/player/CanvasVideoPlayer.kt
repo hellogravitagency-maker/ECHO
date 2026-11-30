@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -164,20 +163,13 @@ fun CanvasVideoPlayer(
             )
         }
 
-        // The scrim only exists while a Canvas video is on screen; the static backdrop is untouched otherwise.
+        // The scrim only exists while a Canvas video is on screen; uniform theme-matched scrim, no gradient.
         if (isVideoActive) {
+            val c = Echo.colors
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                dominantColor.copy(alpha = SCRIM_TOP_ALPHA),
-                                Color.Black.copy(alpha = SCRIM_MID_ALPHA),
-                                Color.Black.copy(alpha = SCRIM_BOTTOM_ALPHA),
-                            )
-                        )
-                    )
+                    .background(c.bg.copy(alpha = if (c.isDark) 0.72f else 0.84f))
             )
         }
 

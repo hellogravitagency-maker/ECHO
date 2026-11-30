@@ -7,6 +7,7 @@ import android.net.LocalSocketAddress
 import android.util.Log
 import com.spotify.clone.core.download.DownloadQuality
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.notifications.EchoNotificationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -99,6 +100,7 @@ class DiscordPresenceManager private constructor(context: Context) {
             val payload = buildActivityPayload(track, quality, isPlaying, positionMs)
             val statusLine = buildStateLine(track, quality)
 
+            val wasConnected = _state.value.isConnected
             val ipcOk = sendViaLocalIpc(payload)
             if (ipcOk) {
                 _state.value = _state.value.copy(
@@ -108,6 +110,14 @@ class DiscordPresenceManager private constructor(context: Context) {
                     transportMode = "Local IPC",
                     lastError = null
                 )
+                if (!wasConnected) {
+                    EchoNotificationManager.showSocialEvent(
+                        appContext,
+                        title = "Discord Rich Presence Connected",
+                        body = "Sharing ${track.title} · ${track.artistName} via Local IPC",
+                        deepLink = "settings"
+                    )
+                }
                 return@launch
             }
 
@@ -122,6 +132,14 @@ class DiscordPresenceManager private constructor(context: Context) {
                         transportMode = "RPC Bridge",
                         lastError = null
                     )
+                    if (!wasConnected) {
+                        EchoNotificationManager.showSocialEvent(
+                            appContext,
+                            title = "Discord Rich Presence Connected",
+                            body = "Sharing ${track.title} · ${track.artistName} via RPC Bridge",
+                            deepLink = "settings"
+                        )
+                    }
                     return@launch
                 }
             }

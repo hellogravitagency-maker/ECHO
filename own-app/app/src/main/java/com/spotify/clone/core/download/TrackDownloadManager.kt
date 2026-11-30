@@ -37,6 +37,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import com.spotify.clone.core.notifications.EchoNotificationManager
 
 enum class DownloadQuality(
     val id: String,
@@ -315,6 +316,10 @@ class TrackDownloadManager private constructor(context: Context) {
                     _standaloneTrackIds.value = updatedStandalone
                     prefs.edit().putStringSet(KEY_STANDALONE_TRACK_IDS, updatedStandalone.toSet()).apply()
                 }
+                // Notify user that the track is ready offline
+                EchoNotificationManager.showDownloadComplete(appContext, track)
+            } else {
+                EchoNotificationManager.showDownloadFailed(appContext, track)
             }
             withContext(Dispatchers.Main) {
                 onComplete?.invoke(success)
@@ -851,6 +856,8 @@ class TrackDownloadManager private constructor(context: Context) {
                     _downloadedPlaylistIds.value = updatedPlaylists
                     prefs.edit().putStringSet(KEY_DOWNLOADED_PLAYLIST_IDS, updatedPlaylists).apply()
                 }
+                // Notify user that the playlist is ready offline
+                EchoNotificationManager.showPlaylistDownloadComplete(appContext, playlist.name, successCount)
             }
 
             withContext(Dispatchers.Main) {

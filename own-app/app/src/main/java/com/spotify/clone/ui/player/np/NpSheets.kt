@@ -48,6 +48,8 @@ import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.player.dsp.DspPreferences
 import com.spotify.clone.core.settings.SettingsManager
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.ui.player.PlayerChromePreferences
 import com.spotify.clone.ui.player.SeekbarStyle
 import java.util.Locale
@@ -62,6 +64,7 @@ internal fun NpConnectSheet(
     val context = LocalContext.current
     val cast = controller.castPlayback
     val session by cast.sessionState.collectAsState()
+    val jamState by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
     LaunchedEffect(Unit) { cast.startDiscovery() }
     EchoSheet(
         onDismiss = {
@@ -72,13 +75,20 @@ internal fun NpConnectSheet(
         trailingAction = EchoAction("Done", onClick = { cast.stopDiscovery(); onDismiss() }),
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            val jamActive = jamState.status == JamConnectionStatus.CONNECTED && jamState.roomCode.isNotBlank()
             EchoGroupSection(footer = "Listen in real time with friends.") {
-                row(icon = Icons.Rounded.Group, title = "Start or join a Jam", onClick = {
-                    onDismiss()
-                    if (onOpenJam != null) onOpenJam() else runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("echo://jam")).setPackage(context.packageName))
-                    }
-                })
+                row(
+                    icon = Icons.Rounded.Group,
+                    title = if (jamActive) "Live Jam · ${jamState.roomCode}" else "Start or join a Jam",
+                    subtitle = if (jamActive) "${jamState.participants.size} listening" else null,
+                    value = if (jamActive) "Open" else null,
+                    onClick = {
+                        onDismiss()
+                        if (onOpenJam != null) onOpenJam() else runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("echo://jam")).setPackage(context.packageName))
+                        }
+                    },
+                )
             }
             Spacer(Modifier.height(Echo.spacing.s4))
             if (session.availableDevices.isEmpty()) {

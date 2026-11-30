@@ -60,7 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.Path
@@ -370,25 +369,18 @@ fun Modifier.echoGlassSurface(
     elevation: Dp = 10.dp
 ): Modifier {
     val containerBase = MaterialTheme.colorScheme.surfaceContainerHighest
-    val tinted = tintColor?.let {
-        Brush.horizontalGradient(
-            listOf(
-                it.copy(alpha = if (isDarkMode) 0.16f else 0.10f),
-                Color.Transparent
-            )
-        )
-    }
+    val tinted = tintColor?.copy(alpha = if (isDarkMode) 0.12f else 0.06f)
     return this
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkMode) 0.22f else 0.12f),
+            ambientColor = Color.Black.copy(alpha = if (isDarkMode) 0.25f else 0.10f),
             spotColor = Color.Black.copy(alpha = if (isDarkMode) 0.42f else 0.16f)
         )
         .clip(shape)
         .background(containerBase)
         .then(if (tinted != null) Modifier.background(tinted) else Modifier)
-        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), shape)
+        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
 }
 
 /**
@@ -577,17 +569,15 @@ fun EchoHeartButton(
     }
 }
 
-private val FALLBACK_AVATAR_PALETTES = listOf(
-    Color(0xFF6750A4) to Color(0xFF9A82DB),
-    Color(0xFFC0294E) to Color(0xFFFF6B9D),
-    Color(0xFF006B63) to Color(0xFF2DD4BF),
-    Color(0xFF2563EB) to Color(0xFF60A5FA),
-    Color(0xFF8C5000) to Color(0xFFFFB963),
-    Color(0xFF984061) to Color(0xFFA78BFA)
+private val FALLBACK_AVATAR_TONES = listOf(
+    Color(0xFF1C1C1E),
+    Color(0xFF2C2C2E),
+    Color(0xFF3A3A3C),
+    Color(0xFF48484A),
 )
 
 /**
- * Circular artist portrait with deterministic gradient monogram fallback whenever [avatarUrl] is blank.
+ * Circular artist portrait with deterministic monochrome monogram fallback whenever [avatarUrl] is blank.
  */
 @Composable
 fun EchoArtistAvatar(
@@ -598,9 +588,14 @@ fun EchoArtistAvatar(
     borderColor: Color = Color.Transparent,
     borderWidth: Dp = 0.dp
 ) {
-    val palette = remember(name) {
-        val idx = kotlin.math.abs(name.lowercase().hashCode()) % FALLBACK_AVATAR_PALETTES.size
-        FALLBACK_AVATAR_PALETTES[idx]
+    val c = Echo.colors
+    val fallbackBg = remember(name, c.isDark) {
+        if (c.isDark) {
+            val idx = kotlin.math.abs(name.lowercase().hashCode()) % FALLBACK_AVATAR_TONES.size
+            FALLBACK_AVATAR_TONES[idx]
+        } else {
+            c.surfaceHigh
+        }
     }
     val initials = remember(name) {
         name.split(" ")
@@ -614,19 +609,19 @@ fun EchoArtistAvatar(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(palette.first, palette.second)))
+            .background(fallbackBg)
             .then(
                 if (borderWidth > 0.dp && borderColor != Color.Transparent) {
                     Modifier.border(borderWidth, borderColor, CircleShape)
-                } else Modifier
+                } else Modifier.border(Echo.spacing.hairline, c.separator, CircleShape)
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = initials,
-            color = Color.White,
+            color = if (c.isDark) Color.White else c.textPrimary,
             fontSize = (size.value * 0.28f).sp,
-            fontWeight = FontWeight.ExtraBold
+            fontWeight = FontWeight.Bold
         )
         if (avatarUrl.isNotBlank()) {
             val context = LocalContext.current
@@ -649,7 +644,7 @@ fun EchoArtistAvatar(
 }
 
 /**
- * Square/rounded artwork container with gradient + MusicNote fallback when [imageUrl] is blank.
+ * Square/rounded artwork container with monochrome surface + MusicNote fallback when [imageUrl] is blank.
  */
 @Composable
 fun EchoArtworkImage(
@@ -660,30 +655,21 @@ fun EchoArtworkImage(
     iconSize: Dp = 28.dp,
     cornerRadius: Dp = 0.dp
 ) {
+    val c = Echo.colors
     val resolvedUrl = imageUrl.orEmpty()
-    val palette = remember(seedKey) {
-        val idx = kotlin.math.abs(seedKey.lowercase().hashCode()) % FALLBACK_AVATAR_PALETTES.size
-        FALLBACK_AVATAR_PALETTES[idx]
-    }
     var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
     val showFallbackArtwork = resolvedUrl.isBlank() || loadFailed
     Box(
         modifier = modifier
             .then(if (cornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(cornerRadius)) else Modifier)
-            .then(
-                if (showFallbackArtwork) {
-                    Modifier.background(Brush.linearGradient(listOf(palette.first, palette.second)))
-                } else {
-                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                }
-            ),
+            .background(if (showFallbackArtwork) c.surfaceContainer else c.surfaceHigh),
         contentAlignment = Alignment.Center
     ) {
         if (showFallbackArtwork) {
             Icon(
                 imageVector = Icons.Filled.MusicNote,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.88f),
+                tint = c.textTertiary,
                 modifier = Modifier.size(iconSize)
             )
         }

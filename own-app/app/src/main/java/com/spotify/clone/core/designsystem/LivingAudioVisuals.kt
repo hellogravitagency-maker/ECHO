@@ -69,11 +69,11 @@ private const val AMBIENT_IMAGE_ALPHA = 0.6f
 private val AMBIENT_BLUR_RADIUS = 64.dp
 
 /**
- * Now Playing backdrop (spec 4.6). Static by default: the artwork-tinted gradient, plus the artwork itself
- * blurred at [AMBIENT_IMAGE_ALPHA] when the device can blur ([artworkUrl] given). With [animated] two soft
- * colour blobs drift while [isPlaying]; that mode honours [LocalReducedMotion] and
- * `LocalAmbientAnimationsEnabled` and never runs otherwise.
+ * Now Playing backdrop (spec 4.6). Pure monochrome solid canvas matching the active Light (white)
+ * or Dark (black) theme with zero color gradients. When [animated] is enabled and blur is supported,
+ * renders a very subtle monochrome frosted artwork hint behind the solid scrim.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun EchoAmbientBackground(
     artworkColors: ArtworkColors,
@@ -82,41 +82,19 @@ fun EchoAmbientBackground(
     artworkUrl: String? = null,
     animated: Boolean = false,
 ) {
-    val stops = remember(artworkColors) { artworkColors.immersiveStops() }
-    val drift: State<Float> = if (animated && isPlaying && rememberAmbientAnimationsAllowed()) {
-        rememberInfiniteTransition(label = "ambient").animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(AMBIENT_PHASE_MS, easing = LinearEasing), RepeatMode.Restart),
-            label = "ambient_phase",
-        )
-    } else {
-        remember { mutableFloatStateOf(0f) }
-    }
-    val glow = artworkColors.ambientGlow
-    val vibrant = artworkColors.vibrantAccent
+    val c = Echo.colors
     val blurOk = rememberEchoBlurCapable()
-    Box(modifier.background(Brush.verticalGradient(stops))) {
-        if (blurOk && !artworkUrl.isNullOrBlank()) {
+    Box(modifier.background(c.bg)) {
+        if (animated && blurOk && !artworkUrl.isNullOrBlank()) {
             EchoArtworkImage(
                 imageUrl = artworkUrl,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize().blur(AMBIENT_BLUR_RADIUS).graphicsLayer { alpha = AMBIENT_IMAGE_ALPHA },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(AMBIENT_BLUR_RADIUS)
+                    .graphicsLayer { alpha = if (c.isDark) 0.12f else 0.06f },
             )
-        }
-        if (animated) {
-            Box(
-                Modifier.fillMaxSize().drawBehind {
-                    val phase = drift.value
-                    val r1 = size.maxDimension * 0.52f
-                    val c1 = Offset(size.width * (0.5f + 0.16f * cos(phase)), size.height * (0.34f + 0.11f * sin(phase * 1.3f)))
-                    drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = 0.32f), Color.Transparent), c1, r1), r1, c1)
-
-                    val r2 = size.maxDimension * 0.44f
-                    val c2 = Offset(size.width * (0.48f - 0.15f * sin(phase * 0.9f)), size.height * (0.62f + 0.09f * cos(phase * 1.1f)))
-                    drawCircle(Brush.radialGradient(listOf(vibrant.copy(alpha = 0.20f), Color.Transparent), c2, r2), r2, c2)
-                },
-            )
+            Box(Modifier.fillMaxSize().background(c.bg.copy(alpha = 0.75f)))
         }
     }
 }

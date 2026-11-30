@@ -39,6 +39,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
+import com.spotify.clone.core.notifications.EchoNotificationManager
 
 sealed class RecognitionState {
     data object Idle : RecognitionState()
@@ -440,6 +441,7 @@ class MusicRecognitionService(private val context: Context) {
 
             if (!hadNonSilentAudio) {
                 _state.value = RecognitionState.NoMatch
+                EchoNotificationManager.showRecognitionNoMatch(appContext)
                 return@coroutineScope
             }
 
@@ -458,6 +460,7 @@ class MusicRecognitionService(private val context: Context) {
                         )
                     )
                     _pendingCount.value = pendingStore.count()
+                    EchoNotificationManager.showRecognitionSavedOffline(appContext)
                 }
                 _state.value = RecognitionState.Error(
                     message = if (lastNetworkFailure is RecognitionFailure.RateLimited) {
@@ -777,6 +780,8 @@ class MusicRecognitionService(private val context: Context) {
             album = initialTrack.albumName.ifBlank { null },
             isPlayableStreamReady = false
         )
+        // Notify user of identified song
+        EchoNotificationManager.showRecognitionMatched(appContext, initialTrack)
 
         streamResolveJob?.cancel()
         streamResolveJob = scope.launch {

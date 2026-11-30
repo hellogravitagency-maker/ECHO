@@ -167,7 +167,7 @@ fun ModernLyricsView(
     val rows = remember(lyricsDoc) { buildRows(lyricsDoc) }
     val rowOfLine = remember(rows) { IntArray(lyricsDoc.size).also { m -> rows.forEachIndexed { r, row -> if (row.line >= 0) m[row.line] = r } } }
 
-    val active = remember(artworkColors) { artworkColors.lyricsActive() }
+    val active = Echo.colors.textPrimary
     val lineStyle = scaled(Echo.type.lyric, sizeTier.fontSizeSp / LyricsSizeTier.STANDARD.fontSizeSp)
     val subStyle = Echo.type.lyricSub
 

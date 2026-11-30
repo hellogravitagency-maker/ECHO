@@ -53,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -172,8 +171,9 @@ fun EchoFeatureCard(
         modifier
             .fillMaxWidth()
             .padding(horizontal = s.screenMargin)
+            .echoChromeShadow(Echo.shapes.feature, elevation = 10.dp)
             .clip(Echo.shapes.feature)
-            .background(c.surfaceContainer)
+            .background(if (c.isDark) c.surfaceContainer else c.surface)
             .border(s.hairline, c.separator, Echo.shapes.feature)
             .echoPress(pressedScale = 0.98f, haptic = EchoHapticType.Selection, onClick = onClick),
     ) {
@@ -188,15 +188,6 @@ fun EchoFeatureCard(
                 contentDescription = null,
                 seedKey = title,
                 modifier = Modifier.matchParentSize(),
-            )
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.55f))
-                        )
-                    )
             )
             if (eyebrow != null) {
                 Box(

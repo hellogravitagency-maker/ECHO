@@ -3,6 +3,7 @@ package com.spotify.clone.core.social.scrobble
 import android.content.Context
 import android.util.Log
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.notifications.EchoNotificationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -137,6 +138,14 @@ class ScrobbleManager private constructor(context: Context) {
                 Log.d(TAG, "Offline scrobble retry failed for ${item.title}: ${result.exceptionOrNull()?.message}")
                 offlineQueue.markFailed(item.id)
             }
+        }
+        if (flushed > 0) {
+            EchoNotificationManager.showSocialEvent(
+                appContext,
+                title = "Scrobbles Synced",
+                body = "Synced $flushed queued play${if (flushed == 1) "" else "s"} to your scrobble profile.",
+                deepLink = "settings"
+            )
         }
         flushed
     }

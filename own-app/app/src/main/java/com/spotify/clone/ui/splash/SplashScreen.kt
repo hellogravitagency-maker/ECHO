@@ -36,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -57,8 +56,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.spotify.clone.R
+import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.EchoPrismGradientColors
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.ThemeManager
 import kotlinx.coroutines.delay
@@ -118,11 +117,15 @@ fun EchoSplashOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    EchoAcousticLogoMark(modifier = Modifier.size(64.dp))
+                    val markColor = if (splashDarkMode) Color.White else Color.Black
+                    EchoAcousticLogoMark(
+                        color = markColor,
+                        modifier = Modifier.size(64.dp),
+                    )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
                         text = "echo",
-                        color = if (splashDarkMode) Color(0xFFF8F8FC) else Color(0xFF16161D),
+                        color = markColor,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp
@@ -252,8 +255,9 @@ private val LOGO_WAVE_FREQS = floatArrayOf(1.7f, 2.3f, 1.3f, 2.7f, 1.9f)
 private val LOGO_WAVE_OFFSETS = floatArrayOf(0.0f, 1.15f, 2.30f, 0.65f, 1.85f)
 
 /**
- * Clean 5-bar symmetric acoustic mark painted with the Pastel Prism Apple gradient (no circles).
+ * Clean 5-bar symmetric acoustic mark painted in solid Apple monochrome (white in dark, black in light).
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun EchoAcousticLogoMark(
     progress: Float = 1f,
@@ -263,21 +267,16 @@ fun EchoAcousticLogoMark(
     breathPhaseState: androidx.compose.runtime.State<Float>? = null,
     shimmerShiftState: androidx.compose.runtime.State<Float>? = null,
     playingWaveStrengthState: androidx.compose.runtime.State<Float>? = null,
+    color: Color? = null,
     modifier: Modifier = Modifier
 ) {
+    val resolvedColor = color ?: if (Echo.colors.isDark) Color.White else Color.Black
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val center = Offset(w / 2f, h / 2f)
         val livePhase = breathPhaseState?.value ?: breathPhase
-        val liveShimmer = shimmerShiftState?.value ?: shimmerShift
         val liveStrength = playingWaveStrengthState?.value ?: playingWaveStrength
-
-        val gradientBrush = Brush.linearGradient(
-            colors = EchoPrismGradientColors,
-            start = Offset(w * (0.08f + liveShimmer * 0.15f), h * 0.08f),
-            end = Offset(w * (0.92f + liveShimmer * 0.15f), h * 0.92f)
-        )
 
         val barWidth = w * 0.108f
         val pitch = w * 0.180f
@@ -302,7 +301,7 @@ fun EchoAcousticLogoMark(
             val barHeight = (h * targetFrac * staggered * waveScale).coerceIn(barWidth, h * 0.96f)
             val cx = center.x + (idx - 2) * pitch
             drawRoundRect(
-                brush = gradientBrush,
+                color = resolvedColor,
                 topLeft = Offset(cx - barWidth / 2f, center.y - barHeight / 2f),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)

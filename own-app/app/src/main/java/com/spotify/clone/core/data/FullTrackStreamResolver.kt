@@ -72,19 +72,36 @@ object FullTrackStreamResolver {
         }
     )
 
+    private val LOW_BITRATE_SAAVN_REGEX = Regex("_(12|48|96|160)\\.(mp4|m4a)(?:[?#]|$)", RegexOption.IGNORE_CASE)
+    private val EXPIRES_PARAM_REGEX = Regex("[?&]Expires=(\\d+)", RegexOption.IGNORE_CASE)
+
     fun needsResolution(track: Track): Boolean = needsResolution(track.mediaUri)
 
     internal fun needsResolution(mediaUri: String): Boolean {
         val uri = mediaUri.trim()
-        return uri.isBlank() ||
-                uri.equals("null", ignoreCase = true) ||
-                PREVIEW_URI_REGEX.containsMatchIn(uri) ||
-                uri.contains("apple.com") ||
-                uri.contains("mzstatic") ||
-                uri.contains("codeskulptor") ||
-                uri.contains("googleapis.com") ||
-                uri.startsWith("saavn_enc:") ||
-                uri.startsWith("spotify:")
+        if (uri.isBlank() ||
+            uri.equals("null", ignoreCase = true) ||
+            PREVIEW_URI_REGEX.containsMatchIn(uri) ||
+            uri.contains("apple.com") ||
+            uri.contains("mzstatic") ||
+            uri.contains("codeskulptor") ||
+            uri.contains("googleapis.com") ||
+            uri.startsWith("saavn_enc:") ||
+            uri.startsWith("spotify:")
+        ) {
+            return true
+        }
+        if (uri.contains("saavncdn.com", ignoreCase = true)) {
+            val preferredBitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
+            if (preferredBitrate == "320" && LOW_BITRATE_SAAVN_REGEX.containsMatchIn(uri)) {
+                return true
+            }
+            val expSec = EXPIRES_PARAM_REGEX.find(uri)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            if (expSec != null && (expSec - 60L) <= (System.currentTimeMillis() / 1000L)) {
+                return true
+            }
+        }
+        return false
     }
 
     internal fun getCachedStreamIfFresh(key: String, nowMs: Long = System.currentTimeMillis()): String? {
@@ -223,10 +240,11 @@ object FullTrackStreamResolver {
         ranked.sortWith { a, b -> StreamMatchScorer.compareRanked(a, b) }
 
         // The best hit might have a dead token; fall through to the next-best acceptable hit.
+        val targetBitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
         for ((candidate, _) in ranked.take(MAX_TOKEN_ATTEMPTS_PER_TRACK)) {
             val hit = hitsByCandidate[candidate] ?: continue
-            val fullUrl = resolveAuthToken(hit.encryptedUrl, bitrate = "320")
-                ?: resolveAuthToken(hit.encryptedUrl, bitrate = "160")
+            val fullUrl = resolveAuthToken(hit.encryptedUrl, bitrate = targetBitrate)
+                ?: if (targetBitrate != "160") resolveAuthToken(hit.encryptedUrl, bitrate = "160") else null
             if (!fullUrl.isNullOrBlank()) {
                 return StreamResolution(
                     streamUrl = fullUrl,
@@ -340,7 +358,10 @@ object FullTrackStreamResolver {
     /**
      * Resolves an auth_url directly from an encrypted_media_url string.
      */
-    suspend fun resolveAuthToken(encryptedMediaUrl: String, bitrate: String = "160"): String? {
+    suspend fun resolveAuthToken(
+        encryptedMediaUrl: String,
+        bitrate: String = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
+    ): String? {
         val encEncoded = URLEncoder.encode(encryptedMediaUrl, "UTF-8")
         val tokenUrl = "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=$encEncoded&bitrate=$bitrate&api_version=4&_format=json&ctx=web6dot0&_marker=0"
         val body = NetworkSecurity.httpGetText(tokenUrl, saavnHeaders()) ?: return null

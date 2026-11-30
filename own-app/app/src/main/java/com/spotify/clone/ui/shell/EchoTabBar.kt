@@ -197,8 +197,8 @@ internal fun EchoTabBar(
                                     translationX = p.coerceIn(0f, (count - 1).toFloat()) * size.width
                                 }
                                 .clip(CircleShape)
-                                .background(c.accent.copy(alpha = if (c.isDark) 0.24f else 0.16f))
-                                .border(Echo.spacing.hairline, c.accent.copy(alpha = 0.36f), CircleShape),
+                                .background(c.accent.copy(alpha = if (c.isDark) 0.15f else 0.08f))
+                                .border(Echo.spacing.hairline, c.accent.copy(alpha = if (c.isDark) 0.22f else 0.12f), CircleShape),
                         )
                     }
                     Row(

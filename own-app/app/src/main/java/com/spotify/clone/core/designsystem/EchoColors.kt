@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -80,16 +81,16 @@ data class EchoColors(
     val surfaceHigh: Color,
     val surfaceHighest: Color,
 ) {
-    /** Gradient for text over artwork: transparent -> black 60%. Same in both themes. */
+    /** Scrim for text over artwork: uniform translucent black, no gradient. */
     val onArtScrim: Brush
-        get() = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))
+        get() = SolidColor(Color.Black.copy(alpha = 0.36f))
 
     /** Text/icon colours that are always legible on artwork or video. */
     val onArt: Color get() = Color.White
     val onArtSecondary: Color get() = Color.White.copy(alpha = 0.72f)
 }
 
-val LocalEchoColors = compositionLocalOf { echoColorsFor(false, EchoAccent.Indigo.spec) }
+val LocalEchoColors = compositionLocalOf { echoColorsFor(false, EchoAccent.Default.spec) }
 
 // --------------------------------------------------------------------------------------------
 // Accent
@@ -103,20 +104,23 @@ data class EchoAccentSpec(
     val onDark: Color,
 )
 
-/** The five accent presets. Ids are persisted (see [ThemeManager.accentId]). */
+/**
+ * Monochrome & neutral Apple-grade presets for light (white) and dark (black) themes.
+ * Ids are persisted (see [ThemeManager.accentId]).
+ */
 enum class EchoAccent(
     val id: String,
     val label: String,
     val spec: EchoAccentSpec,
 ) {
-    Indigo("indigo", "Echo Indigo", EchoAccentSpec(Color(0xFF5B45E6), Color(0xFF9C8BFF), Color(0xFFFFFFFF), Color(0xFF14102B))),
-    Rose("rose", "Rose", EchoAccentSpec(Color(0xFFC23A5E), Color(0xFFFF7A9A), Color(0xFFFFFFFF), Color(0xFF2B0A14))),
-    Teal("teal", "Teal", EchoAccentSpec(Color(0xFF0B7A87), Color(0xFF4FD1C5), Color(0xFFFFFFFF), Color(0xFF04201F))),
-    Amber("amber", "Amber", EchoAccentSpec(Color(0xFFA86400), Color(0xFFFFB454), Color(0xFFFFFFFF), Color(0xFF2B1800))),
-    Graphite("graphite", "Graphite", EchoAccentSpec(Color(0xFF3A3A3C), Color(0xFFE5E5EA), Color(0xFFFFFFFF), Color(0xFF1C1C1E)));
+    Graphite("graphite", "Monochrome", EchoAccentSpec(Color(0xFF000000), Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF000000))),
+    Indigo("indigo", "Obsidian", EchoAccentSpec(Color(0xFF1C1C1E), Color(0xFFF5F5F7), Color(0xFFFFFFFF), Color(0xFF000000))),
+    Rose("rose", "Charcoal", EchoAccentSpec(Color(0xFF2C2C2E), Color(0xFFE5E5EA), Color(0xFFFFFFFF), Color(0xFF000000))),
+    Teal("teal", "Slate", EchoAccentSpec(Color(0xFF3A3A3C), Color(0xFFD1D1D6), Color(0xFFFFFFFF), Color(0xFF000000))),
+    Amber("amber", "Titanium", EchoAccentSpec(Color(0xFF48484A), Color(0xFFC7C7CC), Color(0xFFFFFFFF), Color(0xFF000000)));
 
     companion object {
-        val Default = Indigo
+        val Default = Graphite
         fun fromId(id: String?): EchoAccent? = entries.firstOrNull { it.id == id }
     }
 }
@@ -173,7 +177,7 @@ fun echoColorsFor(isDark: Boolean, accent: EchoAccentSpec): EchoColors {
             textTertiary = P.DarkTextTertiary,
             accent = a,
             onAccent = accent.onDark,
-            accentFill = lerp(P.DarkBg, a, 0.22f),
+            accentFill = lerp(P.DarkBg, a, 0.16f),
             love = P.DarkLove,
             danger = P.DarkDanger,
             success = P.DarkSuccess,
@@ -201,7 +205,7 @@ fun echoColorsFor(isDark: Boolean, accent: EchoAccentSpec): EchoColors {
             textTertiary = P.LightTextTertiary,
             accent = a,
             onAccent = accent.onLight,
-            accentFill = lerp(P.LightBg, a, 0.14f),
+            accentFill = lerp(P.LightBg, a, 0.07f),
             love = P.LightLove,
             danger = P.LightDanger,
             success = P.LightSuccess,
@@ -264,10 +268,9 @@ fun echoImmersiveBackground(artTint: Color?): Color {
     return c
 }
 
-/** Vertical gradient for the Now Playing backdrop: tinted top fading to black. */
+/** Solid dark backdrop for legacy immersive callers (no gradient). */
 fun echoImmersiveBackdropBrush(artTint: Color?): Brush {
-    val top = echoImmersiveBackground(artTint)
-    return Brush.verticalGradient(listOf(top, lerp(top, Color.Black, 0.55f), Color.Black))
+    return SolidColor(echoImmersiveBackground(artTint))
 }
 
 // --------------------------------------------------------------------------------------------

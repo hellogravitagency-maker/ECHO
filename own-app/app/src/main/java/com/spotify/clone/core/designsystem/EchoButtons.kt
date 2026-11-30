@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -304,17 +303,19 @@ fun <T> EchoSegmented(
     }
 }
 
-/** Monogram circle on the prism gradient; 44 dp hit area when clickable (spec 4.13). */
+/** Monochrome monogram circle; 44 dp hit area when clickable (spec 4.13). */
 @Composable
 fun EchoAvatar(
     initial: String,
-    gradient: List<Color> = listOf(EchoPrismRose, EchoPrismLavender),
+    gradient: List<Color> = emptyList(),
     size: Dp = Echo.spacing.avatarSmall,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     contentDescription: String = "Profile",
 ) {
-    val brush = remember(gradient) { Brush.linearGradient(gradient) }
+    val c = Echo.colors
+    val bgColor = gradient.firstOrNull() ?: c.accent
+    val fgColor = echoContrastOn(bgColor)
     val hit = if (onClick != null) maxOf(size, Echo.spacing.minHitArea) else size
     Box(
         modifier
@@ -323,8 +324,15 @@ fun EchoAvatar(
             .then(if (onClick != null) Modifier.echoPress(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(size).clip(CircleShape).background(brush), contentAlignment = Alignment.Center) {
-            Text(initial.take(1).uppercase(), style = Echo.type.headline, color = Echo.colors.onArt)
+        Box(
+            Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(bgColor)
+                .border(Echo.spacing.hairline, c.separator, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(initial.take(1).uppercase(), style = Echo.type.headline, color = fgColor)
         }
     }
 }

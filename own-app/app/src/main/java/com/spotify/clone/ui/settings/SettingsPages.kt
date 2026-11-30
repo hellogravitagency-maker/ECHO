@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -102,6 +103,7 @@ import com.spotify.clone.core.designsystem.EchoSheetDetent
 import com.spotify.clone.core.designsystem.EchoSpacing
 import com.spotify.clone.core.designsystem.HslColorPicker
 import com.spotify.clone.core.designsystem.ThemeManager
+import com.spotify.clone.core.designsystem.echoContrastOn
 import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.designsystem.tabularFigures
 import com.spotify.clone.core.download.DownloadFolderStructure
@@ -139,11 +141,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class LauncherIconOption(val aliasSuffix: String?, val label: String) {
-    DEFAULT(null, "Classic Echo"),
-    AMOLED(".MainActivityAmoled", "AMOLED"),
-    EMERALD(".MainActivityEmerald", "Emerald"),
-    NEON(".MainActivityNeon", "Neon"),
-    SUNSET(".MainActivitySunset", "Sunset"),
+    DEFAULT(null, "Classic White"),
+    AMOLED(".MainActivityAmoled", "Pure Black"),
+    EMERALD(".MainActivityEmerald", "Graphite"),
+    NEON(".MainActivityNeon", "Silver"),
+    SUNSET(".MainActivitySunset", "Charcoal"),
 }
 
 private val AppLanguages = listOf(
@@ -383,8 +385,15 @@ private fun Swatch(color: Color, selected: Boolean, description: String, icon: I
                 .then(if (selected) Modifier.border(EchoSpacing.s1 / 2, c.textPrimary, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(EchoSpacing.s7).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
-                if (selected) Icon(Icons.Filled.Check, null, tint = c.onArt, modifier = Modifier.size(EchoSpacing.iconInline))
+            Box(
+                Modifier
+                    .size(EchoSpacing.s7)
+                    .clip(CircleShape)
+                    .background(color)
+                    .border(EchoSpacing.hairline, c.separator, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) Icon(Icons.Filled.Check, null, tint = echoContrastOn(color), modifier = Modifier.size(EchoSpacing.iconInline))
                 else if (icon != null) Icon(icon, null, tint = c.textSecondary, modifier = Modifier.size(EchoSpacing.iconInline))
             }
         }
@@ -400,6 +409,7 @@ internal fun PlaybackPage() {
     val context = LocalContext.current
     val musicController = remember { MusicController.getInstance(context) }
     val autoGenreEq by SettingsManager.autoGenreEq.collectAsState()
+    val streamQuality by SettingsManager.audioStreamQuality.collectAsState()
     val crossfade by SettingsManager.crossfadeSeconds.collectAsState()
     val normalization by SettingsManager.audioNormalization.collectAsState()
     val smartRadio by SettingsManager.smartRadioEnabled.collectAsState()
@@ -424,6 +434,22 @@ internal fun PlaybackPage() {
 
     SettingsPage {
         EchoGroupSection(header = "Sound & Playback", footer = SettingsCategory.PLAYBACK_SOUND.subtitle) {
+            custom {
+                ControlCell("Streaming Audio Quality", streamQuality.subtitle) {
+                    EchoSegmented(
+                        SettingsManager.AudioStreamQuality.entries,
+                        streamQuality,
+                        {
+                            when (it) {
+                                SettingsManager.AudioStreamQuality.MAX_STUDIO -> "Max 320k"
+                                SettingsManager.AudioStreamQuality.BALANCED -> "160k"
+                                SettingsManager.AudioStreamQuality.DATA_SAVER -> "96k"
+                            }
+                        },
+                        SettingsManager::setAudioStreamQuality,
+                    )
+                }
+            }
             row(Icons.Outlined.Equalizer, "Sound Presets & Equalizer", onClick = { showEq = true })
             switchRow(
                 Icons.Outlined.AutoAwesome, "Auto-Match Sound to Genre", autoGenreEq,
@@ -435,7 +461,7 @@ internal fun PlaybackPage() {
                     SettingsSlider(crossfade.toFloat(), 0f..12f, 11) { SettingsManager.setCrossfadeSeconds(it.roundToInt()) }
                 }
             }
-            switchRow(Icons.Outlined.GraphicEq, "Consistent Volume", normalization, SettingsManager::setAudioNormalization, subtitle = "Even out quiet and loud songs")
+            switchRow(Icons.Outlined.GraphicEq, "Consistent Volume", normalization, SettingsManager::setAudioNormalization, subtitle = "Precision float loudness matching (off preserves raw master dynamics)")
             switchRow(Icons.Outlined.Radio, "Auto-Continue (Autoplay)", smartRadio, musicController::setSmartRadioEnabled, subtitle = "Keep playing similar tracks when the queue ends")
             switchRow(Icons.Outlined.MusicNote, "Match Queue to Current Vibe", autoMatchGenre, SettingsManager::setAutoMatchGenre, subtitle = "Keep Auto-Continue in the same genre")
             row(Icons.Outlined.Speed, "Playback Speed", value = if (playbackSpeed == 1.0f) "Normal" else "${playbackSpeed}x", onClick = { showSpeed = true })
@@ -655,6 +681,14 @@ internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit, onHomeSec
     val scrobbler = remember { ScrobbleManager.getInstance(context) }
     var showScrobble by remember { mutableStateOf(false) }
 
+    val notificationsEnabled by SettingsManager.notificationsEnabled.collectAsState()
+    val notifPlayback by SettingsManager.notifPlaybackEnabled.collectAsState()
+    val notifJam by SettingsManager.notifJamEnabled.collectAsState()
+    val notifRecognition by SettingsManager.notifRecognitionEnabled.collectAsState()
+    val notifDownloads by SettingsManager.notifDownloadsEnabled.collectAsState()
+    val notifDiscover by SettingsManager.notifDiscoverEnabled.collectAsState()
+    val notifSocial by SettingsManager.notifSocialEnabled.collectAsState()
+
     SettingsPage {
         EchoGroupSection(header = "Connect & Discover", footer = SettingsCategory.CONNECT_SOCIAL.subtitle) {
             row(Icons.Outlined.Group, "Listen Together (Jam)", subtitle = "Host or join a live synchronized room", onClick = onJam)
@@ -665,6 +699,57 @@ internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit, onHomeSec
                 Icons.Outlined.AutoAwesome, "Discord Rich Presence", discordState.isEnabled, discord::setEnabled,
                 subtitle = if (discordState.isConnected) "Connected to Discord" else "Share what you're listening to",
             )
+        }
+
+        EchoGroupSection(
+            header = "Notifications",
+            footer = "Choose which echo alerts appear in your notification shade."
+        ) {
+            switchRow(
+                Icons.Outlined.Notifications,
+                "All echo Notifications",
+                notificationsEnabled,
+                SettingsManager::setNotificationsEnabled,
+                subtitle = "Master toggle for every alert category"
+            )
+            if (notificationsEnabled) {
+                switchRow(
+                    title = "Music, Radio & Sleep Timer",
+                    checked = notifPlayback,
+                    onCheckedChange = SettingsManager::setNotifPlaybackEnabled,
+                    subtitle = "Smart Radio additions, Cast, and Sleep Timer"
+                )
+                switchRow(
+                    title = "Jam Sessions",
+                    checked = notifJam,
+                    onCheckedChange = SettingsManager::setNotifJamEnabled,
+                    subtitle = "Invites, listener joins, and Jam chat"
+                )
+                switchRow(
+                    title = "Song Identification",
+                    checked = notifRecognition,
+                    onCheckedChange = SettingsManager::setNotifRecognitionEnabled,
+                    subtitle = "Shazam match results and offline queued clips"
+                )
+                switchRow(
+                    title = "Downloads",
+                    checked = notifDownloads,
+                    onCheckedChange = SettingsManager::setNotifDownloadsEnabled,
+                    subtitle = "Track and playlist offline download completion"
+                )
+                switchRow(
+                    title = "Discover & AI DJ",
+                    checked = notifDiscover,
+                    onCheckedChange = SettingsManager::setNotifDiscoverEnabled,
+                    subtitle = "Daily Mixes, Discover Weekly, and AI DJ drops"
+                )
+                switchRow(
+                    title = "Social, Scrobbling & Updates",
+                    checked = notifSocial,
+                    onCheckedChange = SettingsManager::setNotifSocialEnabled,
+                    subtitle = "Discord connection, scrobble syncs, and updates"
+                )
+            }
         }
     }
     if (showScrobble) ScrobblerSheet(scrobbler) { showScrobble = false }

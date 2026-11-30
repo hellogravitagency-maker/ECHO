@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,11 +69,11 @@ import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoHeartButton
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
-import com.spotify.clone.core.designsystem.EchoImmersiveTheme
 import com.spotify.clone.core.designsystem.EchoMarqueeText
 import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoSheet
 import com.spotify.clone.core.designsystem.LocalIsDarkTheme
+import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.designsystem.rememberAnimatedArtworkColors
 import com.spotify.clone.core.designsystem.rememberEchoHaptics
 import com.spotify.clone.core.designsystem.updateSystemBarsAppearance
@@ -88,6 +90,8 @@ import com.spotify.clone.core.player.automix.AutoMixPreferences
 import com.spotify.clone.core.player.dsp.DspPreferences
 import com.spotify.clone.core.player.dsp.SignalPathInspector
 import com.spotify.clone.core.settings.SettingsManager
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.ui.components.EqualizerBottomSheet
 import com.spotify.clone.ui.components.PlaybackSpeedBottomSheet
 import com.spotify.clone.ui.components.SleepTimerBottomSheet
@@ -135,12 +139,10 @@ fun NowPlayingScreen(
     val view = LocalView.current
     val hostIsDark = LocalIsDarkTheme.current
     DisposableEffect(view, hostIsDark) {
-        updateSystemBarsAppearance(view, lightBars = false)
+        updateSystemBarsAppearance(view, lightBars = !hostIsDark)
         onDispose { updateSystemBarsAppearance(view, lightBars = !hostIsDark) }
     }
-    EchoImmersiveTheme(artColors.dominant) {
-        NowPlayingBody(musicController, state, track, artColors, onCollapse, onViewArtist, onOpenJam, modifier)
-    }
+    NowPlayingBody(musicController, state, track, artColors, onCollapse, onViewArtist, onOpenJam, modifier)
 }
 
 @Composable
@@ -172,6 +174,8 @@ private fun NowPlayingBody(
     val living by PlayerChromePreferences.livingBackground.collectAsState()
     val signal by SignalPathInspector.signalPath.collectAsState()
     val cast by controller.castPlayback.sessionState.collectAsState()
+    val jamState by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+    val jamActive = jamState.status == JamConnectionStatus.CONNECTED && jamState.roomCode.isNotBlank()
     val globalOffset by SettingsManager.lyricsOffsetMs.collectAsState()
     val sizeTierName by SettingsManager.lyricsSizeTier.collectAsState()
     val downloaded by TrackDownloadManager.getInstance(context).downloadedTrackIds.collectAsState()
@@ -282,6 +286,31 @@ private fun NowPlayingBody(
                 )
             }
 
+            if (jamActive && onOpenJam != null) {
+                Row(
+                    Modifier
+                        .clip(Echo.shapes.pill)
+                        .background(c.fill)
+                        .echoPress(onClick = { onCollapse(); onOpenJam() })
+                        .padding(horizontal = Echo.spacing.s3, vertical = Echo.spacing.s1),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s1),
+                ) {
+                    Icon(
+                        Icons.Rounded.Group,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(Echo.spacing.iconInline),
+                    )
+                    Text(
+                        "Live Jam · ${jamState.roomCode} · ${jamState.participants.size}",
+                        style = Echo.type.caption1,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+
             val reduced = com.spotify.clone.core.designsystem.LocalReducedMotion.current
             AnimatedContent(
                 targetState = lyricsOn,
@@ -388,7 +417,7 @@ private fun NowPlayingBody(
             )
             NpDock(
                 lyricsOn = lyricsOn,
-                casting = cast.isConnected,
+                casting = cast.isConnected || jamActive,
                 onLyrics = { lyricsOn = !lyricsOn; if (lyricsOn) showVideo = false },
                 onDevices = { sheet = NpSheet.Connect },
                 onQueue = { sheet = NpSheet.Queue },

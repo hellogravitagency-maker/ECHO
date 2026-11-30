@@ -70,7 +70,7 @@ object DspPreferences {
     private val _loudnessPreampDb = MutableStateFlow(0f)
     val loudnessPreampDb: StateFlow<Float> = _loudnessPreampDb.asStateFlow()
 
-    private val _loudnessTargetLufs = MutableStateFlow(-14f)
+    private val _loudnessTargetLufs = MutableStateFlow(-11f)
     val loudnessTargetLufs: StateFlow<Float> = _loudnessTargetLufs.asStateFlow()
 
     private val _karaokeVocalVolume = MutableStateFlow(1.0f)
@@ -117,7 +117,7 @@ object DspPreferences {
 
         _loudnessMode.value = p.getString(KEY_LOUDNESS_MODE, "TRACK") ?: "TRACK"
         _loudnessPreampDb.value = p.getFloat(KEY_LOUDNESS_PREAMP_DB, 0f).coerceIn(-12f, 12f)
-        _loudnessTargetLufs.value = p.getFloat(KEY_LOUDNESS_TARGET_LUFS, -14f).coerceIn(-24f, -6f)
+        _loudnessTargetLufs.value = p.getFloat(KEY_LOUDNESS_TARGET_LUFS, -11f).coerceIn(-24f, -6f)
         _karaokeVocalVolume.value = p.getFloat(KEY_KARAOKE_VOCAL_VOLUME, 1.0f).coerceIn(0f, 1f)
     }
 

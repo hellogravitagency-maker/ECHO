@@ -62,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -739,11 +738,11 @@ private fun VideoOverlay(
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(ScrimTopHeight)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = SCRIM_TOP_ALPHA), Color.Transparent)))
+                .background(Color.Black.copy(alpha = 0.42f))
         )
         Box(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(ScrimBottomHeight)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = SCRIM_BOTTOM_ALPHA))))
+                .background(Color.Black.copy(alpha = 0.56f))
         )
         Box(Modifier.fillMaxSize().then(frame)) {
             Row(

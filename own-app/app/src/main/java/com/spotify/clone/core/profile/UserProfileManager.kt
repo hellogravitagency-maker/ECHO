@@ -13,12 +13,12 @@ enum class PrismAvatarOption(
     val startColor: Color,
     val endColor: Color
 ) {
-    ROSE("prism_rose", "Rose", Color(0xFFFF8FA3), Color(0xFFFFB3C1)),
-    LAVENDER("prism_lavender", "Lavender", Color(0xFFC49BFF), Color(0xFFE0C8FF)),
-    SKY("prism_sky", "Sky", Color(0xFF8FB8FF), Color(0xFFBBD4FF)),
-    AQUA("prism_aqua", "Aqua", Color(0xFF6FE3E8), Color(0xFFA7F3F5)),
-    PRISM("prism_aurora", "Prism", Color(0xFFFF8FA3), Color(0xFF6FE3E8)),
-    TWILIGHT("prism_twilight", "Twilight", Color(0xFF8C72F5), Color(0xFF8FB8FF));
+    PRISM("prism_aurora", "Black", Color(0xFF000000), Color(0xFF000000)),
+    TWILIGHT("prism_twilight", "Obsidian", Color(0xFF1C1C1E), Color(0xFF1C1C1E)),
+    LAVENDER("prism_lavender", "Charcoal", Color(0xFF3A3A3C), Color(0xFF3A3A3C)),
+    SKY("prism_sky", "Slate", Color(0xFF636366), Color(0xFF636366)),
+    AQUA("prism_aqua", "Silver", Color(0xFFD1D1D6), Color(0xFFD1D1D6)),
+    ROSE("prism_rose", "White", Color(0xFFFFFFFF), Color(0xFFFFFFFF));
 
     companion object {
         fun fromId(id: String?): PrismAvatarOption =

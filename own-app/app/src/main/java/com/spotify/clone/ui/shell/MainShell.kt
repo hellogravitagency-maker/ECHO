@@ -68,6 +68,8 @@ import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.TasteBlendEngine
 import com.spotify.clone.core.recommendation.TasteMatchResult
 import com.spotify.clone.core.settings.NavBarStyle
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.ui.common.AmbientAnimationsGate
 import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.TasteBlendBottomSheet
@@ -522,7 +524,20 @@ fun MainShell(
                         contentDescription = "Open settings",
                     )
                 }
+                val jamRoom by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+                val jamIsLive = jamRoom.status == JamConnectionStatus.CONNECTED && jamRoom.roomCode.isNotBlank()
                 EchoGroupSection(footer = "Profile, Sound Capsule & shortcuts") {
+                    row(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Listen Together (Jam)",
+                        subtitle = if (jamIsLive) "Live · ${jamRoom.roomCode} · ${jamRoom.participants.size} listening"
+                        else "Start or join a synced listening session",
+                        value = if (jamIsLive) "Live" else null,
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenJam()
+                        },
+                    )
                     row(
                         icon = Icons.Rounded.BarChart,
                         title = "Your Sound Capsule",

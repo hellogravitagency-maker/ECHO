@@ -43,8 +43,14 @@ import com.spotify.clone.core.signals.SignalStoreProvider
 import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.core.social.discord.DiscordPresenceManager
 import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamHostServer
+import com.spotify.clone.core.social.jam.JamParticipationMode
+import com.spotify.clone.core.social.jam.JamProtocol
+import com.spotify.clone.core.social.jam.JamQueueItem
 import com.spotify.clone.core.social.jam.JamRepository
+import com.spotify.clone.core.social.jam.RemoteJamSyncEvent
 import com.spotify.clone.core.social.scrobble.ScrobbleManager
+import com.spotify.clone.core.notifications.EchoNotificationManager
 import com.spotify.clone.widget.EchoWidgetManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +122,9 @@ class MusicController private constructor(rawContext: Context) {
     private var autoplayRun = 0
     private var lastEqGenre: MusicGenre? = null
     private var lastClockResyncMs = 0L
+    private var lastJamHeartbeatMs = 0L
+    private var lastRemoteJamRevision = 0L
+    private var lastParticipationMode: JamParticipationMode? = null
 
     private var queueRevision = 0L
     private var quietQueue = false
@@ -182,6 +191,7 @@ class MusicController private constructor(rawContext: Context) {
         _autoMatchGenre.value = SettingsManager.autoMatchGenre.value
         initializeController()
         observeSettings()
+        observeJam()
     }
 
     private fun observeSettings() {
@@ -298,8 +308,8 @@ class MusicController private constructor(rawContext: Context) {
                         positionMs = posMs
                     )
                 }
-                if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
-                    jamRepository.syncPlayback(activeTrack, posMs, isPlaying)
+                if (isJamHostSession()) {
+                    publishJamHostState(activeTrack, posMs, isPlaying)
                 }
                 if (castPlayback.sessionState.value.isConnected &&
                     castPlayback.sessionState.value.isPlaying != isPlaying
@@ -372,6 +382,7 @@ class MusicController private constructor(rawContext: Context) {
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
                     controller?.pause()
                     cancelSleepTimer()
+                    EchoNotificationManager.showSleepTimerEnded(context)
                     if (track != null) {
                         tracker.start(track, sourceFor(track, reason), player.currentMediaItemIndex, isSpotifyShuffleEnabled, playing = false)
                     }
@@ -404,8 +415,8 @@ class MusicController private constructor(rawContext: Context) {
                     if (castPlayback.sessionState.value.isConnected) {
                         castPlayback.castTrack(track, 0L)
                     }
-                    if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
-                        jamRepository.syncPlayback(track, 0L, player.isPlaying)
+                    if (isJamHostSession()) {
+                        publishJamHostState(track, 0L, player.isPlaying)
                     }
                     // Legacy counters + DB lastPlayed, once per start, off Main.
                     scope.launch(Dispatchers.IO) {
@@ -475,6 +486,7 @@ class MusicController private constructor(rawContext: Context) {
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
                     unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                    EchoNotificationManager.showSmartRadioStarted(context, currentTrack, unique.size)
                     updateState()
                 }
             }
@@ -579,8 +591,10 @@ class MusicController private constructor(rawContext: Context) {
         }
         return if (track.mediaUri.startsWith("saavn_enc:")) {
             val enc = track.mediaUri.removePrefix("saavn_enc:")
-            val url = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320")
-                ?: FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160")
+            val preferredBitrate = SettingsManager.preferredSaavnBitrate
+            val url = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = preferredBitrate)
+                ?: (if (preferredBitrate != "320") FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320") else null)
+                ?: (if (preferredBitrate != "160") FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160") else null)
                 ?: FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName, track.durationMs.takeIf { it > 0L })
             if (!url.isNullOrBlank()) track.copy(mediaUri = url) else track
         } else {
@@ -612,13 +626,20 @@ class MusicController private constructor(rawContext: Context) {
             lastWidgetIsPlaying = state.isPlaying
             lastWidgetError = state.errorMessage
             val posState = _positionState.value
-            EchoWidgetManager.updateAll(
-                context,
-                state.copy(
-                    currentPositionMs = posState.currentPositionMs,
-                    bufferedPositionMs = posState.bufferedPositionMs
-                )
+            val updatedState = state.copy(
+                currentPositionMs = posState.currentPositionMs,
+                bufferedPositionMs = posState.bufferedPositionMs
             )
+            EchoWidgetManager.updateAll(context, updatedState)
+            // Local ExoPlayer playback already displays Media3's sticky system media notification
+            // via PlaybackService on CHANNEL_PLAYBACK; post standalone Cast updates only when casting.
+            if (castPlayback.sessionState.value.isConnected) {
+                EchoNotificationManager.showNowPlaying(
+                    context = context,
+                    track = state.currentTrack,
+                    isPlaying = state.isPlaying
+                )
+            }
         }
     }
 
@@ -727,6 +748,11 @@ class MusicController private constructor(rawContext: Context) {
 
                 _playbackState.value.currentTrack?.let { scrobbleManager.onPlaybackProgress(it, pos) }
 
+                if (isJamHostSession() && now - lastJamHeartbeatMs >= 4_000L) {
+                    lastJamHeartbeatMs = now
+                    publishJamHostState(_playbackState.value.currentTrack, pos, true)
+                }
+
                 delay(if (hasSubscribers) 150L else 500L)
             }
         }
@@ -738,10 +764,25 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun playTrack(track: Track, queue: List<Track> = listOf(track), startPositionMs: Long = 0L) {
+        if (isJamGuestSession()) {
+            jamRepository.requestPlayTrack(track, startPositionMs)
+            return
+        }
+        playTrackInternal(track = track, queue = queue, startPositionMs = startPositionMs, playWhenReady = true)
+    }
+
+    private fun playTrackInternal(
+        track: Track,
+        queue: List<Track>,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+        remoteSync: RemoteJamSyncEvent? = null,
+        preserveOrder: Boolean = false
+    ) {
         val baseQueue = queue.ifEmpty { listOf(track) }
         val clickedIdx = baseQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         originalQueueOrder = baseQueue
-        val mode = currentShuffleMode
+        val mode = if (preserveOrder) ShuffleMode.OFF else currentShuffleMode
 
         val generation = ++queueGenerationId
         playJob?.cancel()
@@ -755,7 +796,7 @@ class MusicController private constructor(rawContext: Context) {
         _playbackState.update {
             it.copy(
                 currentTrack = track,
-                isPlaying = true,
+                isPlaying = playWhenReady,
                 isLoading = true,
                 queue = baseQueue,
                 queueIndex = clickedIdx,
@@ -768,7 +809,7 @@ class MusicController private constructor(rawContext: Context) {
         playJob = scope.launch(Dispatchers.IO) {
             try {
                 ensureActive()
-                val activeQueue = orderForPlay(baseQueue, clickedIdx, mode)
+                val activeQueue = if (preserveOrder) baseQueue else orderForPlay(baseQueue, clickedIdx, mode)
                 val startIndex = activeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                 val downloadMgr = TrackDownloadManager.getInstance(context)
                 val updatedQueue = activeQueue.map { t ->
@@ -811,32 +852,43 @@ class MusicController private constructor(rawContext: Context) {
                     if (generation != queueGenerationId) return@withContext
                     currentQueue = updatedQueue
                     val player = controller
-                    val clampedStartMs = startPositionMs.coerceAtLeast(0L)
+                    val computedStartMs = if (remoteSync != null) {
+                        JamProtocol.extrapolatePositionMs(
+                            positionMs = remoteSync.positionMs,
+                            stateTimestampMs = remoteSync.stateTimestampMs,
+                            isPlaying = remoteSync.isPlaying,
+                            clockOffsetMs = remoteSync.clockOffsetMs,
+                            durationMs = resolved.durationMs
+                        )
+                    } else {
+                        startPositionMs
+                    }
+                    val clampedStartMs = computedStartMs.coerceAtLeast(0L)
                     if (player != null) {
                         player.shuffleModeEnabled = false
                         player.setMediaItems(mediaItems, startIndex, clampedStartMs)
                         player.prepare()
-                        player.play()
+                        if (playWhenReady) player.play() else player.pause()
                     } else {
                         pendingAction = {
                             controller?.let {
                                 it.shuffleModeEnabled = false
                                 it.setMediaItems(mediaItems, startIndex, clampedStartMs)
                                 it.prepare()
-                                it.play()
+                                if (playWhenReady) it.play() else it.pause()
                             }
                         }
                     }
 
                     _positionState.value = PositionState(
-                        currentPositionMs = 0L,
+                        currentPositionMs = clampedStartMs,
                         bufferedPositionMs = 0L,
                         durationMs = resolved.durationMs.coerceAtLeast(0L)
                     )
                     _playbackState.update {
                         it.copy(
                             currentTrack = resolved,
-                            isPlaying = true,
+                            isPlaying = playWhenReady,
                             isLoading = player == null || player.playbackState == Player.STATE_BUFFERING,
                             queue = updatedQueue,
                             queueIndex = startIndex,
@@ -846,6 +898,9 @@ class MusicController private constructor(rawContext: Context) {
                         )
                     }
                     notifyWidgetIfNeeded(force = true)
+                    if (isJamHostSession()) {
+                        publishJamHostState(resolved, clampedStartMs, playWhenReady)
+                    }
                     if (player?.isPlaying == true) {
                         startProgressPolling()
                     }
@@ -925,6 +980,7 @@ class MusicController private constructor(rawContext: Context) {
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
                     unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                    EchoNotificationManager.showSmartRadioStarted(context, seedTrack, unique.size)
                     updateState()
                 }
             }
@@ -1023,21 +1079,36 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun togglePlayPause() {
+        if (isJamGuestSession()) {
+            val jamState = jamRepository.roomState.value
+            val pos = JamProtocol.extrapolatePositionMs(
+                positionMs = jamState.positionMs,
+                stateTimestampMs = jamState.stateTimestampMs,
+                isPlaying = jamState.isPlaying,
+                clockOffsetMs = jamState.clockOffsetMs
+            )
+            jamRepository.requestTogglePlay(!jamState.isPlaying, pos)
+            return
+        }
+        togglePlayPauseInternal()
+    }
+
+    private fun togglePlayPauseInternal() {
         val state = _playbackState.value
         val player = controller
         if (player == null) {
             val targetTrack = state.currentTrack ?: EchoWidgetManager.getPersistedTrack(context)
             if (targetTrack != null) {
-                playTrack(targetTrack, currentQueue.ifEmpty { listOf(targetTrack) })
+                playTrackInternal(targetTrack, currentQueue.ifEmpty { listOf(targetTrack) }, 0L, playWhenReady = true)
             } else {
-                pendingAction = { togglePlayPause() }
+                pendingAction = { togglePlayPauseInternal() }
             }
             return
         }
         if (state.errorMessage != null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
             val current = state.currentTrack ?: EchoWidgetManager.getPersistedTrack(context)
             if (current != null) {
-                playTrack(current, currentQueue.ifEmpty { listOf(current) })
+                playTrackInternal(current, currentQueue.ifEmpty { listOf(current) }, 0L, playWhenReady = true)
                 return
             }
         }
@@ -1050,9 +1121,17 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun skipNext() {
+        if (isJamGuestSession()) {
+            jamRepository.requestSkipNext()
+            return
+        }
+        skipNextInternal()
+    }
+
+    private fun skipNextInternal() {
         val player = controller
         if (player == null) {
-            pendingAction = { skipNext() }
+            pendingAction = { skipNextInternal() }
             return
         }
         autoplayRun = 0
@@ -1062,26 +1141,45 @@ class MusicController private constructor(rawContext: Context) {
         } else {
             val nextIdx = (_playbackState.value.queueIndex + 1)
             if (nextIdx in currentQueue.indices) {
-                playTrack(currentQueue[nextIdx], currentQueue)
+                playTrackInternal(currentQueue[nextIdx], currentQueue, 0L, playWhenReady = true)
             }
         }
     }
 
     fun skipPrevious() {
+        if (isJamGuestSession()) {
+            jamRepository.requestSkipPrevious()
+            return
+        }
+        skipPreviousInternal()
+    }
+
+    private fun skipPreviousInternal() {
         val player = controller
         if (player == null) {
-            pendingAction = { skipPrevious() }
+            pendingAction = { skipPreviousInternal() }
             return
         }
         autoplayRun = 0
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
             player.seekTo(0L)
+            if (isJamHostSession()) {
+                publishJamHostState(_playbackState.value.currentTrack, 0L, player.isPlaying)
+            }
         } else {
             player.seekToPreviousMediaItem()
         }
     }
 
     fun seekTo(positionMs: Long) {
+        if (isJamGuestSession()) {
+            jamRepository.requestSeek(positionMs)
+            return
+        }
+        seekToInternal(positionMs)
+    }
+
+    private fun seekToInternal(positionMs: Long) {
         controller?.seekTo(positionMs)
         syncClock()
         val dur = controller?.duration?.coerceAtLeast(0L) ?: _playbackState.value.durationMs
@@ -1103,8 +1201,8 @@ class MusicController private constructor(rawContext: Context) {
         if (castPlayback.sessionState.value.isConnected) {
             castPlayback.seekTo(positionMs)
         }
-        if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
-            jamRepository.syncPlayback(activeTrack, positionMs, playing)
+        if (isJamHostSession()) {
+            publishJamHostState(activeTrack, positionMs, playing)
         }
         notifyWidgetIfNeeded(force = true)
     }
@@ -1236,8 +1334,16 @@ class MusicController private constructor(rawContext: Context) {
      * Splices [track] directly after the currently playing track (Spotify/LastWave Play Next).
      */
     fun playNext(track: Track) {
+        if (isJamGuestSession()) {
+            jamRepository.requestAddToQueue(track, playNext = true)
+            return
+        }
+        playNextInternal(track)
+    }
+
+    private fun playNextInternal(track: Track) {
         if (currentQueue.isEmpty()) {
-            playTrack(track)
+            playTrackInternal(track, listOf(track), 0L, playWhenReady = true)
             return
         }
         val currentIdx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
@@ -1262,20 +1368,46 @@ class MusicController private constructor(rawContext: Context) {
         _playbackState.update {
             it.copy(queue = currentQueue, queueIndex = controller?.currentMediaItemIndex ?: currentIdx)
         }
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, controller?.currentPosition ?: 0L, controller?.isPlaying == true)
+        }
     }
 
     private suspend fun recordExplicit(track: Track, signal: ExplicitSignal) =
         signalStore.recordExplicit(TrackKey.of(track), TrackKey.artist(track.artistName), signal)
 
     fun addToQueue(track: Track) {
+        if (isJamGuestSession()) {
+            jamRepository.requestAddToQueue(track, playNext = false)
+            return
+        }
+        addToQueueInternal(track)
+    }
+
+    private fun addToQueueInternal(track: Track) {
+        if (currentQueue.isEmpty()) {
+            playTrackInternal(track, listOf(track), 0L, playWhenReady = true)
+            return
+        }
         scope.launch { recordExplicit(track, ExplicitSignal.ADD_TO_QUEUE) }
         currentQueue = currentQueue + track
         originalQueueOrder = originalQueueOrder + track
         controller?.addMediaItem(track.toMediaItem())
         _playbackState.update { it.copy(queue = currentQueue) }
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, controller?.currentPosition ?: 0L, controller?.isPlaying == true)
+        }
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (isJamGuestSession()) {
+            jamRepository.requestMoveQueueItem(fromIndex, toIndex)
+            return
+        }
+        moveQueueItemInternal(fromIndex, toIndex)
+    }
+
+    private fun moveQueueItemInternal(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in currentQueue.indices || toIndex !in currentQueue.indices || fromIndex == toIndex) return
         val updated = currentQueue.toMutableList()
         val item = updated.removeAt(fromIndex)
@@ -1295,9 +1427,20 @@ class MusicController private constructor(rawContext: Context) {
             }
         }
         _playbackState.update { it.copy(queue = currentQueue, queueIndex = nextQueueIdx) }
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, controller?.currentPosition ?: 0L, controller?.isPlaying == true)
+        }
     }
 
     fun removeFromQueue(index: Int) {
+        if (isJamGuestSession()) {
+            jamRepository.requestRemoveFromQueue(index)
+            return
+        }
+        removeFromQueueInternal(index)
+    }
+
+    private fun removeFromQueueInternal(index: Int) {
         if (index !in currentQueue.indices) return
         val updated = currentQueue.toMutableList()
         val removed = updated.removeAt(index)
@@ -1330,6 +1473,9 @@ class MusicController private constructor(rawContext: Context) {
                 )
             }
         }
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, controller?.currentPosition ?: 0L, controller?.isPlaying == true)
+        }
     }
 
     /**
@@ -1349,6 +1495,9 @@ class MusicController private constructor(rawContext: Context) {
         }
         _playbackState.update { it.copy(queue = currentQueue, queueIndex = currentIdx) }
         notifyWidgetIfNeeded()
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, player?.currentPosition ?: 0L, player?.isPlaying == true)
+        }
     }
 
     /**
@@ -1366,12 +1515,23 @@ class MusicController private constructor(rawContext: Context) {
             demoted = { TrackKey.of(it) in played }
         )
         replaceUpcoming(idx, shuffled)
+        if (isJamHostSession()) {
+            publishJamHostState(_playbackState.value.currentTrack, controller?.currentPosition ?: 0L, controller?.isPlaying == true)
+        }
     }
 
     fun playQueueIndex(index: Int) {
+        if (isJamGuestSession()) {
+            val target = jamRepository.roomState.value.queue.getOrNull(index)?.track ?: return
+            jamRepository.requestPlayTrack(target, 0L)
+            return
+        }
         if (index !in currentQueue.indices) return
         autoplayRun = 0
         controller?.seekTo(index, 0L)
+        if (isJamHostSession()) {
+            publishJamHostState(currentQueue[index], 0L, controller?.isPlaying == true)
+        }
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -1393,6 +1553,7 @@ class MusicController private constructor(rawContext: Context) {
             if (remaining <= 0) {
                 controller?.pause()
                 _sleepTimerRemainingSeconds.value = null
+                EchoNotificationManager.showSleepTimerEnded(context)
             }
         }
     }
@@ -1543,6 +1704,175 @@ class MusicController private constructor(rawContext: Context) {
             }
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    private fun isJamHostSession(): Boolean {
+        val s = jamRepository.roomState.value
+        return s.status == JamConnectionStatus.CONNECTED && s.isHost
+    }
+
+    private fun isJamGuestSession(): Boolean {
+        val s = jamRepository.roomState.value
+        return s.status == JamConnectionStatus.CONNECTED && !s.isHost
+    }
+
+    private fun publishJamHostState(track: Track?, positionMs: Long, isPlaying: Boolean) {
+        val idx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
+            .coerceIn(0, (currentQueue.size - 1).coerceAtLeast(0))
+        jamRepository.publishHostPlaybackState(
+            track = track ?: _playbackState.value.currentTrack,
+            queue = currentQueue,
+            queueIndex = idx,
+            positionMs = positionMs.coerceAtLeast(0L),
+            isPlaying = isPlaying
+        )
+    }
+
+    private fun observeJam() {
+        scope.launch {
+            jamRepository.hostCommands.collect { cmd ->
+                if (!isJamHostSession()) return@collect
+                handleJamHostCommand(cmd)
+            }
+        }
+        scope.launch {
+            jamRepository.remoteSyncEvents.collect { event ->
+                if (!isJamGuestSession()) return@collect
+                applyRemoteJamSync(event)
+            }
+        }
+        scope.launch {
+            jamRepository.roomState.collectLatest { state ->
+                if (state.status != JamConnectionStatus.CONNECTED) {
+                    lastRemoteJamRevision = 0L
+                    lastParticipationMode = null
+                    return@collectLatest
+                }
+                if (!state.isHost && lastParticipationMode != state.participationMode) {
+                    lastParticipationMode = state.participationMode
+                    if (state.participationMode == JamParticipationMode.REMOTE_CONTROL) {
+                        controller?.pause()
+                    } else if (state.currentTrack != null) {
+                        applyRemoteJamSync(
+                            RemoteJamSyncEvent(
+                                revision = state.revision,
+                                track = state.currentTrack,
+                                queue = state.queue,
+                                queueIndex = state.queueIndex,
+                                positionMs = state.positionMs,
+                                stateTimestampMs = state.stateTimestampMs,
+                                clockOffsetMs = state.clockOffsetMs,
+                                isPlaying = state.isPlaying
+                            ),
+                            forceReapply = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleJamHostCommand(cmd: JamHostServer.HostCommand) {
+        when (cmd) {
+            is JamHostServer.HostCommand.RequestPlayTrack -> {
+                val existingIdx = currentQueue.indexOfFirst { it.id == cmd.track.id }
+                if (existingIdx >= 0) {
+                    playTrackInternal(cmd.track, currentQueue, cmd.positionMs, playWhenReady = true, preserveOrder = true)
+                } else {
+                    val curIdx = (_playbackState.value.queueIndex + 1).coerceAtLeast(0)
+                    val upcoming = if (curIdx < currentQueue.size) currentQueue.drop(curIdx) else emptyList()
+                    playTrackInternal(cmd.track, listOf(cmd.track) + upcoming, cmd.positionMs, playWhenReady = true, preserveOrder = true)
+                }
+            }
+            is JamHostServer.HostCommand.RequestTogglePlay -> {
+                val player = controller
+                if (player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
+                    val target = _playbackState.value.currentTrack ?: jamRepository.roomState.value.currentTrack
+                    if (target != null) {
+                        playTrackInternal(target, currentQueue.ifEmpty { listOf(target) }, cmd.positionMs, playWhenReady = cmd.isPlaying, preserveOrder = true)
+                    }
+                } else {
+                    if (cmd.isPlaying) player.play() else player.pause()
+                    if (abs((player.currentPosition.coerceAtLeast(0L)) - cmd.positionMs) > JamProtocol.DRIFT_THRESHOLD_MS) {
+                        player.seekTo(cmd.positionMs.coerceAtLeast(0L))
+                    }
+                    publishJamHostState(_playbackState.value.currentTrack, player.currentPosition.coerceAtLeast(0L), cmd.isPlaying)
+                }
+            }
+            is JamHostServer.HostCommand.RequestSeek -> seekToInternal(cmd.positionMs)
+            is JamHostServer.HostCommand.RequestSkipNext -> skipNextInternal()
+            is JamHostServer.HostCommand.RequestSkipPrevious -> skipPreviousInternal()
+            is JamHostServer.HostCommand.RequestQueueAdd -> {
+                jamRepository.rememberQueueAttribution(cmd.item)
+                if (cmd.playNext) playNextInternal(cmd.item.track) else addToQueueInternal(cmd.item.track)
+            }
+            is JamHostServer.HostCommand.RequestQueueRemove -> removeFromQueueInternal(cmd.index)
+            is JamHostServer.HostCommand.RequestQueueMove -> moveQueueItemInternal(cmd.fromIndex, cmd.toIndex)
+        }
+    }
+
+    private fun applyRemoteJamSync(event: RemoteJamSyncEvent, forceReapply: Boolean = false) {
+        if (!forceReapply && event.revision > 0L && event.revision <= lastRemoteJamRevision) return
+        if (event.revision > 0L) lastRemoteJamRevision = event.revision
+
+        val jamState = jamRepository.roomState.value
+        if (jamState.participationMode == JamParticipationMode.REMOTE_CONTROL) {
+            if (controller?.isPlaying == true) controller?.pause()
+            return
+        }
+
+        val remoteTrack = event.track ?: return
+        val targetPosMs = JamProtocol.extrapolatePositionMs(
+            positionMs = event.positionMs,
+            stateTimestampMs = event.stateTimestampMs,
+            isPlaying = event.isPlaying,
+            clockOffsetMs = event.clockOffsetMs,
+            durationMs = remoteTrack.durationMs
+        )
+
+        val currentTrack = _playbackState.value.currentTrack
+        val sameTrack = currentTrack != null && (
+            currentTrack.id == remoteTrack.id ||
+                SmartRadioQueue.normalizedSongKey(currentTrack.title, currentTrack.artistName) ==
+                SmartRadioQueue.normalizedSongKey(remoteTrack.title, remoteTrack.artistName)
+            )
+        val player = controller
+        val remoteQueueTracks = event.queue.map { it.track }.ifEmpty { listOf(remoteTrack) }
+
+        if (!sameTrack || player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
+            playTrackInternal(
+                track = remoteTrack,
+                queue = remoteQueueTracks,
+                startPositionMs = targetPosMs,
+                playWhenReady = event.isPlaying,
+                remoteSync = event,
+                preserveOrder = true
+            )
+            return
+        }
+
+        // Keep upcoming queue synced if changed
+        val currentIds = currentQueue.map { it.id }
+        val remoteIds = remoteQueueTracks.map { it.id }
+        if (currentIds != remoteIds) {
+            quietQueue = true
+            try {
+                currentQueue = remoteQueueTracks
+                originalQueueOrder = remoteQueueTracks
+            } finally {
+                quietQueue = false
+            }
+            _playbackState.update { it.copy(queue = remoteQueueTracks, queueRevision = queueRevision + 1) }
+        }
+
+        if (event.isPlaying != player.isPlaying) {
+            if (event.isPlaying) player.play() else player.pause()
+        }
+        val localPos = player.currentPosition.coerceAtLeast(0L)
+        if (JamProtocol.shouldCorrectDriftMs(localPos, targetPosMs)) {
+            player.seekTo(targetPosMs)
+            syncClock()
+        }
     }
 
     companion object {

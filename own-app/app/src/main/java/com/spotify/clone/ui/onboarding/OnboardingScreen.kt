@@ -15,7 +15,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -59,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -85,9 +83,6 @@ import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.EchoPrismLavender
-import com.spotify.clone.core.designsystem.EchoPrismRose
-import com.spotify.clone.core.designsystem.EchoPrismSky
 import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoSegmented
 import com.spotify.clone.core.designsystem.LocalReducedMotion
@@ -371,26 +366,11 @@ private fun WelcomeStep(onOpenLegal: (LegalDocumentTab) -> Unit) {
         verticalArrangement = Arrangement.Center
     ) {
         Box(
-            Modifier.echoStaggeredEntrance(0),
+            Modifier
+                .size(LogoSize)
+                .echoStaggeredEntrance(0),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(LogoSize * 2f)) {
-                val r = size.minDimension / 2f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            EchoPrismLavender.copy(alpha = if (c.isDark) 0.22f else 0.14f),
-                            EchoPrismSky.copy(alpha = if (c.isDark) 0.10f else 0.06f),
-                            EchoPrismRose.copy(alpha = 0.04f),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = r,
-                    ),
-                    radius = r,
-                    center = center,
-                )
-            }
             EchoAcousticLogoMark(modifier = Modifier.size(LogoSize))
         }
         Spacer(Modifier.height(Echo.spacing.s5))
@@ -469,8 +449,12 @@ private fun ProfileStep(
                             Modifier
                                 .size(Echo.spacing.iconTransportSecondary)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(option.startColor, option.endColor)))
-                                .then(if (selected) Modifier.border(RingWidth, c.textPrimary, CircleShape) else Modifier)
+                                .background(option.startColor)
+                                .border(
+                                    if (selected) RingWidth else Echo.spacing.hairline,
+                                    if (selected) c.textPrimary else c.separator,
+                                    CircleShape,
+                                )
                         )
                     }
                 }

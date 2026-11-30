@@ -47,10 +47,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoArtworkImage
 import com.spotify.clone.core.designsystem.EchoChip
@@ -89,6 +92,9 @@ fun QueueSheetContent(
     modifier: Modifier = Modifier
 ) {
     val c = Echo.colors
+    val context = LocalContext.current
+    val jamState by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+    val jamActive = jamState.status == JamConnectionStatus.CONNECTED && jamState.roomCode.isNotBlank()
     val activeGenreLock by musicController.activeGenreLock.collectAsState()
     val autoMatchGenre by musicController.autoMatchGenre.collectAsState()
     val autoplay by musicController.isSmartRadioEnabled.collectAsState()
@@ -108,6 +114,19 @@ fun QueueSheetContent(
     val haptics = rememberEchoHaptics()
 
     Column(modifier.fillMaxWidth().navigationBarsPadding()) {
+        if (jamActive) {
+            Text(
+                buildString {
+                    append("Live Jam · ${jamState.roomCode} · ${jamState.participants.size} listening")
+                    if (!jamState.canControlPlayback) append(" · Queue-only")
+                },
+                style = Echo.type.caption1,
+                color = c.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = Echo.spacing.s1),
+            )
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (upcoming.isNotEmpty()) "${upcoming.size} up next, ${queue.size} in queue" else "${queue.size} in queue",

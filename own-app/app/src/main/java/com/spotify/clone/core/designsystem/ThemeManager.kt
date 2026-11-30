@@ -87,11 +87,11 @@ enum class AppThemeOption(
     val gradientEnd: Color,
     val tokens: ExpressiveSurfaceTokens
 ) {
-    PASTEL_PRISM("pastel_prism", "Echo Indigo", "The default accent", EchoAccent.Indigo, EchoAccent.Indigo.spec, Color(0xFFFF6B9D), Color(0xFF2DD4BF)),
-    ELECTRIC_CORAL("electric_coral", "Rose", "A warm rose accent", EchoAccent.Rose, EchoAccent.Rose.spec, Color(0xFFFF5A7A), Color(0xFFFF9F68)),
-    AURORA_TEAL("aurora_teal", "Teal", "A calm teal accent", EchoAccent.Teal, EchoAccent.Teal.spec, Color(0xFF2DD4BF), Color(0xFF60A5FA)),
-    STUDIO_AMBER("studio_amber", "Amber", "A warm amber accent", EchoAccent.Amber, EchoAccent.Amber.spec, Color(0xFFFFB963), Color(0xFFFF6B9D)),
-    SIGNATURE("signature", "Echo Signature", "Indigo accent (legacy duplicate)", EchoAccent.Indigo, EchoAccent.Indigo.spec, Color(0xFF6366F1), Color(0xFF22D3EE));
+    PASTEL_PRISM("pastel_prism", "Monochrome", "Pure white & black", EchoAccent.Graphite, EchoAccent.Graphite.spec, Color(0xFF000000), Color(0xFF000000)),
+    ELECTRIC_CORAL("electric_coral", "Charcoal", "Deep charcoal monochrome", EchoAccent.Rose, EchoAccent.Rose.spec, Color(0xFF2C2C2E), Color(0xFF2C2C2E)),
+    AURORA_TEAL("aurora_teal", "Slate", "Cool slate monochrome", EchoAccent.Teal, EchoAccent.Teal.spec, Color(0xFF3A3A3C), Color(0xFF3A3A3C)),
+    STUDIO_AMBER("studio_amber", "Titanium", "Balanced titanium monochrome", EchoAccent.Amber, EchoAccent.Amber.spec, Color(0xFF48484A), Color(0xFF48484A)),
+    SIGNATURE("signature", "Obsidian", "Rich obsidian monochrome", EchoAccent.Indigo, EchoAccent.Indigo.spec, Color(0xFF1C1C1E), Color(0xFF1C1C1E));
 
     private constructor(
         id: String,
@@ -147,7 +147,7 @@ val LocalAppTheme = staticCompositionLocalOf { AppThemeOption.PASTEL_PRISM }
 object ThemeManager {
     private const val PREFS_NAME = "echo_theme_prefs"
     private const val KEY_SCHEMA = "theme_schema_version"
-    private const val SCHEMA_VERSION = 2
+    private const val SCHEMA_VERSION = 3
 
     private const val KEY_THEME_ID = "theme_option_id"
     private const val KEY_DARK_MODE = "is_dark_mode"
@@ -257,44 +257,26 @@ object ThemeManager {
         _liquidGlassEnabled.value = !_reduceTransparency.value
     }
 
-    /** v1 -> v2. Idempotent; writes [KEY_SCHEMA] last. */
+    /** v1/v2 -> v3. Idempotent; writes [KEY_SCHEMA] last. */
     private fun migrateIfNeeded(p: SharedPreferences) {
-        if (p.getInt(KEY_SCHEMA, 1) >= SCHEMA_VERSION) return
+        val currentSchema = p.getInt(KEY_SCHEMA, 1)
+        if (currentSchema >= SCHEMA_VERSION) return
         val edit = p.edit()
 
-        // theme id -> accent id
-        val legacyThemeId = p.getString(KEY_THEME_ID, null)
-        var accent: EchoAccent = when (legacyThemeId) {
-            "electric_coral" -> EchoAccent.Rose
-            "aurora_teal" -> EchoAccent.Teal
-            "studio_amber" -> EchoAccent.Amber
-            else -> EchoAccent.Indigo // pastel_prism, signature, unknown, unset
-        }
-
-        // legacy accent presets stored as ARGB custom colours -> preset ids; real customs are kept
-        val customArgb = p.getInt(KEY_CUSTOM_ACCENT, 0)
-        if (customArgb != 0) {
-            val legacy = legacyPresetArgb[customArgb]
-            if (legacy != null) {
-                accent = legacy
-                edit.remove(KEY_CUSTOM_ACCENT)
+        if (currentSchema < 2) {
+            // Legacy v1 migration -> monochrome white & black default
+            edit.putString(KEY_ACCENT_ID, EchoAccent.Default.id)
+            if (p.contains(KEY_LIQUID_GLASS) && !p.getBoolean(KEY_LIQUID_GLASS, true)) {
+                edit.putBoolean(KEY_REDUCE_TRANSPARENCY, true)
             }
-        }
-
-        if (p.getBoolean(KEY_MONOCHROME_MODE, false)) {
-            accent = EchoAccent.Graphite
+            edit.remove(KEY_AMOLED_MODE).remove(KEY_MONOCHROME_MODE).remove(KEY_LIQUID_GLASS)
+        } else {
+            // v2 -> v3: reset colorful accents to pure Monochrome (White & Black)
+            edit.putString(KEY_ACCENT_ID, EchoAccent.Default.id)
             edit.remove(KEY_CUSTOM_ACCENT)
         }
-        edit.putString(KEY_ACCENT_ID, accent.id)
 
-        // "liquid glass" off meant no glass; reduce transparency is its replacement
-        if (p.contains(KEY_LIQUID_GLASS) && !p.getBoolean(KEY_LIQUID_GLASS, true)) {
-            edit.putBoolean(KEY_REDUCE_TRANSPARENCY, true)
-        }
-
-        edit.remove(KEY_AMOLED_MODE).remove(KEY_MONOCHROME_MODE).remove(KEY_LIQUID_GLASS)
-            .putInt(KEY_SCHEMA, SCHEMA_VERSION)
-            .apply()
+        edit.putInt(KEY_SCHEMA, SCHEMA_VERSION).apply()
     }
 
     private val legacyPresetArgb: Map<Int, EchoAccent> = mapOf(

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -86,6 +86,8 @@ import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoRow
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.core.designsystem.EchoShelfCard
 import com.spotify.clone.core.designsystem.EchoShelfHeader
 import com.spotify.clone.core.designsystem.EchoShelfShape
@@ -178,6 +180,8 @@ fun HomeScreen(
     val avatarId by UserProfileManager.avatarId.collectAsState()
     val activeAvatar = PrismAvatarOption.fromId(avatarId)
     val avatarInitial = remember(userName) { userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E" }
+    val jamState by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+    val jamActive = jamState.status == JamConnectionStatus.CONNECTED && jamState.roomCode.isNotBlank()
 
     var selectedTrackForOptions by remember { mutableStateOf<Track?>(null) }
     var showAiDjSheet by remember { mutableStateOf(false) }
@@ -346,7 +350,7 @@ fun HomeScreen(
                                                 text = "echo",
                                                 style = Echo.type.title3.copy(
                                                     fontWeight = FontWeight.Bold,
-                                                    letterSpacing = 0.2.sp,
+                                                    letterSpacing = (-0.4).sp,
                                                 ),
                                                 color = c.textPrimary,
                                                 maxLines = 1,
@@ -356,6 +360,13 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(s.s1),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            EchoIconButton(
+                                                icon = Icons.Rounded.Group,
+                                                contentDescription = if (jamActive) "Live Jam" else "Listen Together (Jam)",
+                                                onClick = { onNavigateToRoute(Screen.Jam.route) },
+                                                style = EchoIconButtonStyle.Tinted,
+                                                tint = if (jamActive) c.accent else c.textPrimary,
+                                            )
                                             EchoIconButton(
                                                 icon = Icons.Rounded.Explore,
                                                 contentDescription = "Discover",
@@ -396,6 +407,50 @@ fun HomeScreen(
                                     ) {
                                         HomeFilter.entries.forEach { filter ->
                                             EchoChip(filter.label, selected = selectedFilter == filter, onClick = { selectedFilter = filter })
+                                        }
+                                        EchoChip(
+                                            text = if (jamActive) "Live Jam · ${jamState.participants.size}" else "Jam",
+                                            selected = jamActive,
+                                            onClick = { onNavigateToRoute(Screen.Jam.route) },
+                                        )
+                                    }
+
+                                    if (jamActive) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = s.screenMargin)
+                                                .padding(top = s.s1)
+                                                .clip(Echo.shapes.card)
+                                                .background(c.surface)
+                                                .echoPress(onClick = { onNavigateToRoute(Screen.Jam.route) })
+                                                .padding(horizontal = s.s3, vertical = s.s2),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(s.s2),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Group,
+                                                contentDescription = null,
+                                                tint = c.accent,
+                                                modifier = Modifier.size(s.iconDefault),
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    "Live Jam · ${jamState.roomCode}",
+                                                    style = Echo.type.subhead,
+                                                    color = c.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    "${jamState.participants.size} listening · Tap to open",
+                                                    style = Echo.type.caption1,
+                                                    color = c.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text("Open", style = Echo.type.subhead, color = c.accent)
                                         }
                                     }
                                 }
@@ -680,18 +735,14 @@ fun HomeScreen(
                 }
             }
 
-            // Soft status-bar scrim (not a sticky bar) so system icons stay legible as content scrolls beneath
-            if (statusBarTop > 0.dp) {
+            // Solid frosted status-bar backing when scrolled (no gradient)
+            if (statusBarTop > 0.dp && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
                 Box(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(statusBarTop + s.s2)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(c.bg.copy(alpha = 0.72f), Color.Transparent)
-                            )
-                        )
+                        .height(statusBarTop)
+                        .background(c.bg.copy(alpha = 0.88f))
                 )
             }
         }
@@ -784,23 +835,18 @@ private fun ResumeRow(
     }
 }
 
-/** Rich info card (spec 4.3): accent tint with subtle prism sheen and border, honest one-line subtitle. */
+/** Rich info card (spec 4.3): clean Apple monochrome surface with hairline border, honest one-line subtitle. */
 @Composable
 private fun AiDjCard(personaName: String, onClick: () -> Unit) {
     val c = Echo.colors
     val s = Echo.spacing
-    val sheenBrush = remember(c.accentFill, c.accent) {
-        Brush.horizontalGradient(
-            listOf(c.accentFill, c.accent.copy(alpha = if (c.isDark) 0.14f else 0.08f))
-        )
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = s.screenMargin)
             .clip(Echo.shapes.card)
-            .background(sheenBrush)
-            .border(s.hairline, c.accent.copy(alpha = 0.28f), Echo.shapes.card)
+            .background(if (c.isDark) c.surface else c.surfaceContainer)
+            .border(s.hairline, c.separator, Echo.shapes.card)
             .echoPress(haptic = com.spotify.clone.core.designsystem.EchoHapticType.Selection, onClickLabel = "Start AI DJ", onClick = onClick)
             .padding(s.s4),
         verticalAlignment = Alignment.CenterVertically,
@@ -906,20 +952,13 @@ private fun QuickPickTile(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    com.spotify.clone.core.designsystem.EchoPrismPrimary,
-                                    com.spotify.clone.core.designsystem.EchoPrismLavender,
-                                )
-                            )
-                        ),
+                        .background(c.accent),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.Favorite,
                         contentDescription = null,
-                        tint = c.onArt,
+                        tint = c.onAccent,
                         modifier = Modifier.size(Echo.spacing.iconDefault),
                     )
                 }

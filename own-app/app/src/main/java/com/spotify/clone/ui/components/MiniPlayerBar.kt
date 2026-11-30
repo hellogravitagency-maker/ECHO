@@ -53,15 +53,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -91,7 +88,6 @@ import com.spotify.clone.core.designsystem.echoChromeShadow
 import com.spotify.clone.core.designsystem.echoMaterial
 import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.designsystem.emphasized
-import com.spotify.clone.core.designsystem.rememberAnimatedArtworkColors
 import com.spotify.clone.core.designsystem.rememberEchoHaptics
 import com.spotify.clone.core.model.PlaybackState
 import com.spotify.clone.core.model.PositionState
@@ -143,7 +139,6 @@ fun MiniPlayerBar(
     val shape = remember { Echo.shapes.squircle(MiniCornerRadius) }
     val artworkRadius = remember { Echo.radius.nested(MiniCornerRadius, MiniArtworkPadding) }
     val artworkShape = remember { Echo.shapes.squircle(artworkRadius) }
-    val artColors = rememberAnimatedArtworkColors(track)
 
     val offsetX = remember(track.id) { Animatable(0f) }
     val offsetY = remember(track.id) { Animatable(0f) }
@@ -160,26 +155,10 @@ fun MiniPlayerBar(
         if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
     }
 
-    val accentInk = remember(artColors, c.isDark, c.accent) {
-        if (c.isDark) lerp(c.accent, artColors.lyricsActive(4.5f), 0.6f)
-        else c.accent
-    }
-    val washTarget = artColors.vibrantAccent.copy(
-        alpha = when {
-            c.isDark && playbackState.isPlaying -> 0.17f
-            c.isDark -> 0.10f
-            playbackState.isPlaying -> 0.10f
-            else -> 0.06f
-        },
-    )
-    val washColor by animateColorAsState(
-        targetValue = washTarget,
-        animationSpec = EchoMotion.effects(),
-        label = "mini_ambient_wash",
-    )
+    val accentInk = c.accent
     val playPillBg by animateColorAsState(
         targetValue = if (playbackState.isPlaying) {
-            accentInk.copy(alpha = if (c.isDark) 0.22f else 0.14f)
+            accentInk.copy(alpha = if (c.isDark) 0.18f else 0.10f)
         } else {
             c.fill
         },
@@ -188,21 +167,14 @@ fun MiniPlayerBar(
     )
     val playPillBorder by animateColorAsState(
         targetValue = if (playbackState.isPlaying) {
-            accentInk.copy(alpha = if (c.isDark) 0.38f else 0.28f)
+            accentInk.copy(alpha = if (c.isDark) 0.30f else 0.22f)
         } else {
             Color.Transparent
         },
         animationSpec = EchoMotion.effectsFast(),
         label = "mini_play_pill_border",
     )
-    val specularRim = remember(c.isDark, c.separator) {
-        Brush.verticalGradient(
-            listOf(
-                if (c.isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.85f),
-                if (c.isDark) Color.White.copy(alpha = 0.05f) else c.separator.copy(alpha = 0.45f),
-            ),
-        )
-    }
+    val rimBorderColor = if (c.isDark) Color.White.copy(alpha = 0.14f) else c.separator
 
     Box(
         modifier
@@ -232,18 +204,7 @@ fun MiniPlayerBar(
                     }
                     .echoChromeShadow(shape)
                     .echoMaterial(EchoMaterialKind.Chrome, shape, edge = EchoMaterialEdge.None)
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0f to washColor,
-                                0.55f to washColor.copy(alpha = washColor.alpha * 0.35f),
-                                1f to Color.Transparent,
-                                startX = 0f,
-                                endX = size.width,
-                            ),
-                        )
-                    }
-                    .border(0.75.dp, specularRim, shape)
+                    .border(EchoSpacing.hairline, rimBorderColor, shape)
                     .clip(shape)
                     .pointerInput(track.id) {
                         val velocityTracker = VelocityTracker()
@@ -467,7 +428,7 @@ fun MiniPlayerBar(
                     val fillW = size.width * progressFraction
                     if (fillW > 0f) {
                         drawRoundRect(
-                            brush = Brush.horizontalGradient(listOf(c.accent, accentInk)),
+                            color = c.accent,
                             topLeft = Offset.Zero,
                             size = Size(fillW.coerceAtLeast(size.height), size.height),
                             cornerRadius = radius,

@@ -195,4 +195,23 @@ class StreamResolverUnitTest {
         assertEquals(q.map { it.lowercase() }.distinct(), q.map { it.lowercase() })
         assertTrue(q.none { it.contains("&amp;") })
     }
+
+    @Test
+    fun needsResolution_upgradesLowBitrateAndExpiredSaavnUrlsInMaxQualityMode() {
+        val sm = com.spotify.clone.core.settings.SettingsManager
+        val previous = sm.audioStreamQuality.value
+        try {
+            sm.setAudioStreamQuality(com.spotify.clone.core.settings.SettingsManager.AudioStreamQuality.MAX_STUDIO)
+            assertEquals("320", sm.preferredSaavnBitrate)
+            assertTrue(FullTrackStreamResolver.needsResolution("https://aac.saavncdn.com/396/track_96.mp4"))
+            assertTrue(FullTrackStreamResolver.needsResolution("https://aac.saavncdn.com/396/track_160.mp4?Expires=1999999999"))
+            assertTrue(FullTrackStreamResolver.needsResolution("https://web.saavncdn.com/396/track_320.mp4?Expires=1000"))
+            assertFalse(FullTrackStreamResolver.needsResolution("https://web.saavncdn.com/396/track_320.mp4?Expires=1999999999"))
+
+            sm.setAudioStreamQuality(com.spotify.clone.core.settings.SettingsManager.AudioStreamQuality.BALANCED)
+            assertFalse(FullTrackStreamResolver.needsResolution("https://aac.saavncdn.com/396/track_160.mp4"))
+        } finally {
+            sm.setAudioStreamQuality(previous)
+        }
+    }
 }

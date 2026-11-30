@@ -54,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -81,7 +80,6 @@ import com.spotify.clone.core.designsystem.EchoRow
 import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoSheet
 import com.spotify.clone.core.designsystem.EchoSheetDetent
-import com.spotify.clone.core.designsystem.EchoTints
 import com.spotify.clone.core.designsystem.EchoTrackRow
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.download.DownloadQuality
@@ -320,30 +318,9 @@ fun PlaylistDetailScreen(
         }
     }
 
-    val heroTint = remember(currentPlaylist.id, currentPlaylist.name) {
-        if (currentPlaylist.id == "pl_liked_songs") null else EchoTints.forKey(currentPlaylist.name)
-    }
-    val effectiveHeroTint = heroTint ?: Echo.colors.accent
     val reducedMotion = LocalReducedMotion.current
 
     Box(modifier.fillMaxSize().background(Echo.colors.bg)) {
-        // Subtle ambient color wash anchored at the top of the playlist/album page
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(s.space80 * 4)
-                .graphicsLayer {
-                    alpha = (1f - progress() * 1.15f).coerceIn(0f, 1f)
-                }
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            effectiveHeroTint.copy(alpha = if (Echo.colors.isDark) 0.22f else 0.11f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + s.s6),

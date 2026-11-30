@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- ECHO Calm palette (mirrors core/designsystem/EchoColors.kt; Kotlin tokens are the source of truth) -->
+    <!-- ECHO Monochrome Apple palette (mirrors core/designsystem/EchoColors.kt; Kotlin tokens are the source of truth) -->
     <color name="echo_bg_light">#FFFFFF</color>
     <color name="echo_bg_dark">#000000</color>
-    <color name="echo_accent_light">#5B45E6</color>
-    <color name="echo_accent_dark">#9C8BFF</color>
-    <color name="echo_text_primary_light">#1D1D1F</color>
-    <color name="echo_text_primary_dark">#F5F5F7</color>
+    <color name="echo_accent_light">#000000</color>
+    <color name="echo_accent_dark">#FFFFFF</color>
+    <color name="echo_text_primary_light">#000000</color>
+    <color name="echo_text_primary_dark">#FFFFFF</color>
     <color name="echo_text_secondary_light">#6E6E73</color>
     <color name="echo_text_secondary_dark">#A1A1A6</color>
 </resources>

@@ -14,6 +14,7 @@ import com.spotify.clone.core.mvi.UiState
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.AiDjState
+import com.spotify.clone.core.notifications.EchoNotificationManager
 import com.spotify.clone.core.recommendation.DailyFeedCoordinator
 import com.spotify.clone.core.recommendation.DjPersona
 import com.spotify.clone.core.recommendation.EchoAiDjEngine
@@ -330,6 +331,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 delay(waitMs)
                 if (DailyFeedCoordinator.checkDayRollover()) {
                     loadHomeData(backgroundRefresh = true, forceRefresh = true)
+                    EchoNotificationManager.showDiscoverRecommendation(
+                        getApplication(),
+                        title = "Your Daily Mixes Are Ready",
+                        body = "Fresh mixes, Daylist, and Release Radar curated for ${DailyFeedCoordinator.friendlyDateLabel()}.",
+                        deepLink = "discover"
+                    )
                 }
             }
         }
@@ -581,6 +588,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             is HomeEvent.CheckDailyRollover -> {
                 if (DailyFeedCoordinator.checkDayRollover()) {
                     loadHomeData(backgroundRefresh = true, forceRefresh = true)
+                    EchoNotificationManager.showDiscoverRecommendation(
+                        getApplication(),
+                        title = "Your Daily Mixes Are Ready",
+                        body = "Fresh mixes, Daylist, and Release Radar curated for ${DailyFeedCoordinator.friendlyDateLabel()}.",
+                        deepLink = "discover"
+                    )
                 }
             }
             is HomeEvent.RunSongUpgrade -> {
@@ -673,7 +686,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            if (playImmediately) playActiveDjBlock(playAudio = true)
+            if (playImmediately) {
+                playActiveDjBlock(playAudio = true)
+                val firstSeg = segments.firstOrNull()
+                if (firstSeg != null) {
+                    EchoNotificationManager.showDiscoverRecommendation(
+                        getApplication(),
+                        title = "ECHO DJ · ${firstSeg.persona.displayName}",
+                        body = "${firstSeg.blockTitle} (${firstSeg.tracks.size} tracks)",
+                        deepLink = "now_playing"
+                    )
+                }
+            }
         }
     }
 

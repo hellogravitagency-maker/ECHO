@@ -47,11 +47,41 @@ object SettingsManager {
     private const val KEY_NAV_BAR_STYLE = "nav_bar_style"
     private const val KEY_COLLAPSING_NAV_BAR = "collapsing_nav_bar"
     private const val KEY_LYRICS_ONLINE_TRANSLATION = "lyrics_online_translation"
+    private const val KEY_AUDIO_STREAM_QUALITY = "audio_stream_quality"
+    private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+    private const val KEY_NOTIF_PLAYBACK = "notif_playback_enabled"
+    private const val KEY_NOTIF_JAM = "notif_jam_enabled"
+    private const val KEY_NOTIF_RECOGNITION = "notif_recognition_enabled"
+    private const val KEY_NOTIF_DOWNLOADS = "notif_downloads_enabled"
+    private const val KEY_NOTIF_DISCOVER = "notif_discover_enabled"
+    private const val KEY_NOTIF_SOCIAL = "notif_social_enabled"
+
+    enum class AudioStreamQuality(
+        val id: String,
+        val label: String,
+        val subtitle: String,
+        val saavnBitrate: String
+    ) {
+        MAX_STUDIO("max_studio", "Max (320 kbps)", "Highest fidelity studio master stream", "320"),
+        BALANCED("balanced", "Balanced (160 kbps)", "Good clarity, moderate data usage", "160"),
+        DATA_SAVER("data_saver", "Data Saver (96 kbps)", "Lower bandwidth streaming", "96");
+
+        companion object {
+            fun fromId(id: String?): AudioStreamQuality =
+                entries.firstOrNull { it.id == id } ?: MAX_STUDIO
+        }
+    }
 
     private var prefs: SharedPreferences? = null
 
     private val _audioNormalization = MutableStateFlow(true)
     val audioNormalization: StateFlow<Boolean> = _audioNormalization.asStateFlow()
+
+    private val _audioStreamQuality = MutableStateFlow(AudioStreamQuality.MAX_STUDIO)
+    val audioStreamQuality: StateFlow<AudioStreamQuality> = _audioStreamQuality.asStateFlow()
+
+    val preferredSaavnBitrate: String
+        get() = _audioStreamQuality.value.saavnBitrate
 
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
@@ -96,6 +126,27 @@ object SettingsManager {
     /** Consent to send lyric text to an online translator. Off until the user opts in. */
     val lyricsOnlineTranslation: StateFlow<Boolean> = _lyricsOnlineTranslation.asStateFlow()
 
+    private val _notificationsEnabled = MutableStateFlow(true)
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
+    private val _notifPlaybackEnabled = MutableStateFlow(true)
+    val notifPlaybackEnabled: StateFlow<Boolean> = _notifPlaybackEnabled.asStateFlow()
+
+    private val _notifJamEnabled = MutableStateFlow(true)
+    val notifJamEnabled: StateFlow<Boolean> = _notifJamEnabled.asStateFlow()
+
+    private val _notifRecognitionEnabled = MutableStateFlow(true)
+    val notifRecognitionEnabled: StateFlow<Boolean> = _notifRecognitionEnabled.asStateFlow()
+
+    private val _notifDownloadsEnabled = MutableStateFlow(true)
+    val notifDownloadsEnabled: StateFlow<Boolean> = _notifDownloadsEnabled.asStateFlow()
+
+    private val _notifDiscoverEnabled = MutableStateFlow(true)
+    val notifDiscoverEnabled: StateFlow<Boolean> = _notifDiscoverEnabled.asStateFlow()
+
+    private val _notifSocialEnabled = MutableStateFlow(true)
+    val notifSocialEnabled: StateFlow<Boolean> = _notifSocialEnabled.asStateFlow()
+
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun init(context: Context) {
@@ -121,6 +172,16 @@ object SettingsManager {
             _navBarStyle.value = NavBarStyle.fromId(p.getString(KEY_NAV_BAR_STYLE, NavBarStyle.LIQUID_PILL.id))
             _collapsingNavBar.value = p.getBoolean(KEY_COLLAPSING_NAV_BAR, false)
             _lyricsOnlineTranslation.value = p.getBoolean(KEY_LYRICS_ONLINE_TRANSLATION, false)
+            _audioStreamQuality.value = AudioStreamQuality.fromId(
+                p.getString(KEY_AUDIO_STREAM_QUALITY, AudioStreamQuality.MAX_STUDIO.id)
+            )
+            _notificationsEnabled.value = p.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
+            _notifPlaybackEnabled.value = p.getBoolean(KEY_NOTIF_PLAYBACK, true)
+            _notifJamEnabled.value = p.getBoolean(KEY_NOTIF_JAM, true)
+            _notifRecognitionEnabled.value = p.getBoolean(KEY_NOTIF_RECOGNITION, true)
+            _notifDownloadsEnabled.value = p.getBoolean(KEY_NOTIF_DOWNLOADS, true)
+            _notifDiscoverEnabled.value = p.getBoolean(KEY_NOTIF_DISCOVER, true)
+            _notifSocialEnabled.value = p.getBoolean(KEY_NOTIF_SOCIAL, true)
             LyricsTranslationService.onlineTranslationEnabled = _lyricsOnlineTranslation.value
         }
     }
@@ -128,6 +189,11 @@ object SettingsManager {
     fun setAudioNormalization(value: Boolean) {
         _audioNormalization.value = value
         prefs?.edit()?.putBoolean(KEY_AUDIO_NORMALIZATION, value)?.apply()
+    }
+
+    fun setAudioStreamQuality(quality: AudioStreamQuality) {
+        _audioStreamQuality.value = quality
+        prefs?.edit()?.putString(KEY_AUDIO_STREAM_QUALITY, quality.id)?.apply()
     }
 
     fun setPlaybackSpeed(value: Float) {
@@ -195,6 +261,41 @@ object SettingsManager {
         prefs?.edit()?.putBoolean(KEY_LYRICS_ONLINE_TRANSLATION, enabled)?.apply()
     }
 
+    fun setNotificationsEnabled(enabled: Boolean) {
+        _notificationsEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled)?.apply()
+    }
+
+    fun setNotifPlaybackEnabled(enabled: Boolean) {
+        _notifPlaybackEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_PLAYBACK, enabled)?.apply()
+    }
+
+    fun setNotifJamEnabled(enabled: Boolean) {
+        _notifJamEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_JAM, enabled)?.apply()
+    }
+
+    fun setNotifRecognitionEnabled(enabled: Boolean) {
+        _notifRecognitionEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_RECOGNITION, enabled)?.apply()
+    }
+
+    fun setNotifDownloadsEnabled(enabled: Boolean) {
+        _notifDownloadsEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_DOWNLOADS, enabled)?.apply()
+    }
+
+    fun setNotifDiscoverEnabled(enabled: Boolean) {
+        _notifDiscoverEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_DISCOVER, enabled)?.apply()
+    }
+
+    fun setNotifSocialEnabled(enabled: Boolean) {
+        _notifSocialEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NOTIF_SOCIAL, enabled)?.apply()
+    }
+
     fun notifyEqualizerChanged() {
         _eqUpdateSignal.value = System.currentTimeMillis()
     }
@@ -216,6 +317,7 @@ object SettingsManager {
 
     fun resetDefaults() {
         setAudioNormalization(true)
+        setAudioStreamQuality(AudioStreamQuality.MAX_STUDIO)
         setPlaybackSpeed(1.0f)
         setSmartRadioEnabled(true)
         setGenreLock(MusicGenre.ALL)
@@ -226,5 +328,12 @@ object SettingsManager {
         setLyricsOffsetMs(0L)
         setLyricsUseRomanized(true)
         setLyricsOnlineTranslation(false)
+        setNotificationsEnabled(true)
+        setNotifPlaybackEnabled(true)
+        setNotifJamEnabled(true)
+        setNotifRecognitionEnabled(true)
+        setNotifDownloadsEnabled(true)
+        setNotifDiscoverEnabled(true)
+        setNotifSocialEnabled(true)
     }
 }

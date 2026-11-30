@@ -62,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.spotify.clone.core.data.AudioRepository
@@ -87,7 +86,6 @@ import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoShelfHeader
 import com.spotify.clone.core.designsystem.EchoLargeTitleScaffold
 import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.EchoPrismLavender
 import com.spotify.clone.core.designsystem.EchoRow
 import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoShelfCard
@@ -463,7 +461,7 @@ fun LibraryScreen(
                                     Modifier
                                         .size(s.artRowLarge)
                                         .clip(Echo.shapes.squircle(Echo.radius.r8))
-                                        .background(Brush.linearGradient(listOf(Echo.colors.accent, EchoPrismLavender))),
+                                        .background(Echo.colors.accent),
                                     contentAlignment = Alignment.Center,
                                 ) { Icon(Icons.Filled.Favorite, null, tint = Echo.colors.onAccent, modifier = Modifier.size(s.iconDefault)) }
                             },

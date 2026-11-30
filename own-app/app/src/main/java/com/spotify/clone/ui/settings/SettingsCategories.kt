@@ -21,7 +21,7 @@ internal enum class SettingsCategory(
     PLAYBACK_SOUND("Playback & Sound", "Sound presets, crossfade, autoplay, speed & music haptics"),
     LYRICS_DISPLAY("Lyrics & Display", "Pronunciation, word sync, translation, text size & artwork video"),
     DOWNLOADS_STORAGE("Downloads & Storage", "Offline quality, folders, lyrics files & cache"),
-    CONNECT_SOCIAL("Connect & Social", "Listen Together, song recognition, feed & scrobbling"),
+    CONNECT_SOCIAL("Connect & Social", "Listen Together, song recognition, notifications, feed & scrobbling"),
     ABOUT_BACKUP("About, Backup & Updates", "Backups, reset taste, app updates & legal"),
 }
 
@@ -63,6 +63,7 @@ internal val SettingsSearchIndex = listOf(
     SettingsSearchItem("Clear Audio Cache", "clean disk space temp", SettingsCategory.DOWNLOADS_STORAGE),
     SettingsSearchItem("Listen Together (Jam)", "social party room sync", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Identify Music", "shazam mic listen recognition", SettingsCategory.CONNECT_SOCIAL),
+    SettingsSearchItem("Notifications & Alerts", "push alerts jam recognition downloads discover scrobble", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Customize Home Feed", "home sections cards reorder", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Scrobbling & Discord Presence", "lastfm librefm listenbrainz discord activity", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Backup, Restore & Reset", "import export reset profile taste", SettingsCategory.ABOUT_BACKUP),

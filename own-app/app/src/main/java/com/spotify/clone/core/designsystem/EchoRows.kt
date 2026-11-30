@@ -285,10 +285,10 @@ internal fun EchoGroupCell(
                         onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedTrackColor = c.accent,
-                            checkedThumbColor = c.onArt,
+                            checkedThumbColor = c.onAccent,
                             checkedBorderColor = Color.Transparent,
                             uncheckedTrackColor = c.separatorOpaque,
-                            uncheckedThumbColor = c.onArt,
+                            uncheckedThumbColor = Color.White,
                             uncheckedBorderColor = Color.Transparent,
                         ),
                     )

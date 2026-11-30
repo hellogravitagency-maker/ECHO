@@ -47,7 +47,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/tagline"
-            android:textColor="#A7B5FF"
+            android:textColor="#B3FFFFFF"
             android:textSize="11sp" />
     </LinearLayout>
 

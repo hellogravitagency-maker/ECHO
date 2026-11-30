@@ -217,8 +217,9 @@ object SongUpgradeEngine {
         return try {
             if (track.mediaUri.startsWith("saavn_enc:")) {
                 val enc = track.mediaUri.removePrefix("saavn_enc:")
-                val streamUrl = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320")
-                    ?: FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160")
+                val preferred = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
+                val streamUrl = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = preferred)
+                    ?: (if (preferred != "160") FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160") else null)
                 if (!streamUrl.isNullOrBlank()) {
                     track.copy(mediaUri = streamUrl)
                 } else {

@@ -53,6 +53,9 @@ class LoudnessNormalizer : BaseAudioProcessor() {
     @Volatile
     private var albumOffsetDb: Float = 0f
 
+    @Volatile
+    private var normalizationEnabled: Boolean = true
+
     private var sampleRate: Int = 48_000
     private var channelCount: Int = 2
 
@@ -69,6 +72,15 @@ class LoudnessNormalizer : BaseAudioProcessor() {
     private var smoothedGainLinear: Double = 1.0
     private var gainAlpha: Double = 0.0005
     private var meterSampleCounter: Int = 0
+
+    fun setNormalizationEnabled(enabled: Boolean) {
+        normalizationEnabled = enabled
+        val effectiveMode = if (enabled) _mode.value else LoudnessMode.OFF
+        SignalPathInspector.refreshStages(
+            loudnessMode = effectiveMode.name,
+            loudnessDetail = if (effectiveMode == LoudnessMode.OFF) "Bypassed" else "${_targetLufs.value} LUFS (${effectiveMode.name})"
+        )
+    }
 
     fun setMode(mode: LoudnessMode) {
         _mode.value = mode
@@ -146,7 +158,7 @@ class LoudnessNormalizer : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        val currentMode = _mode.value
+        val currentMode = if (normalizationEnabled) _mode.value else LoudnessMode.OFF
         val preampLinear = 10.0.pow(_preampDb.value / 20.0)
 
         if (currentMode == LoudnessMode.OFF && abs(_preampDb.value) < 0.05f) {

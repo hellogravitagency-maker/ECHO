@@ -2,6 +2,7 @@ package com.spotify.clone.ui.player
 
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import com.spotify.clone.core.designsystem.ArtworkColors
 import com.spotify.clone.core.designsystem.Echo
@@ -57,14 +57,14 @@ fun ShareLyricsDialog(
         }
     }
     val quote = selected.sorted().mapNotNull { lines.getOrNull(it) }
-    val stops = remember(artworkColors) { artworkColors.immersiveStops() }
 
     EchoSheet(onDismiss = onDismiss, title = "Share lyric quote", detents = setOf(EchoSheetDetent.Medium, EchoSheetDetent.Large)) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(Echo.shapes.feature)
-                .background(Brush.verticalGradient(stops))
+                .background(c.surfaceContainer)
+                .border(Echo.spacing.hairline, c.separator, Echo.shapes.feature)
                 .padding(Echo.spacing.s5)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -75,15 +75,15 @@ fun ShareLyricsDialog(
                     modifier = Modifier.size(Echo.spacing.artRow).clip(Echo.shapes.thumb),
                 )
                 Column(Modifier.padding(start = Echo.spacing.s3)) {
-                    Text(track.title, style = Echo.type.headline, color = c.onArt, maxLines = 1)
-                    Text(track.artistName, style = Echo.type.subhead, color = c.onArtSecondary, maxLines = 1)
+                    Text(track.title, style = Echo.type.headline, color = c.textPrimary, maxLines = 1)
+                    Text(track.artistName, style = Echo.type.subhead, color = c.textSecondary, maxLines = 1)
                 }
             }
             Spacer(Modifier.height(Echo.spacing.s4))
             Text(
                 if (quote.isEmpty()) "Select up to $MAX_LINES lines below" else quote.joinToString("\n"),
                 style = Echo.type.title3,
-                color = c.onArt,
+                color = c.textPrimary,
             )
         }
         Text(
