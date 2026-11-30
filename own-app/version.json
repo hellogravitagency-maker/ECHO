@@ -1,11 +1,11 @@
 {
-  "versionCode": 13,
-  "versionName": "2.6.1",
-  "releaseTitle": "echo v2.6.1 - Mini Player Redesign & Voice Search",
-  "releaseNotes": "• Redesigned the floating mini-player with Liquid Glass alignment, artwork-reactive ambient tint, live equalizer indicator, and inset rounded progress track\n• Added Voice Search directly inside the Search bar and removed the Tools / Identify / QR section from Search\n• Improved keyboard inset handling for bottom navigation & mini-player and upgraded internal audio recognition capture",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.1/echo.apk",
-  "apkSize": 6379170,
-  "sha256": "4d2ef4fe5bc9a56ed3e830fdede739285968837c553aab328c076fa8e9e495a1",
+  "versionCode": 14,
+  "versionName": "2.6.2",
+  "releaseTitle": "echo v2.6.2 - Monochrome Apple Design, App-Wide Notifications & Home Widgets",
+  "releaseNotes": "• Monochrome Apple-inspired UI & brand redesign across light/dark themes, splash videos, icons, and mini-player\n• Added comprehensive notifications for playback, Cast, Sleep Timer, Smart Radio, Jam sessions, song identification, downloads, Discover/AI DJ, and scrobbling with Settings controls\n• Updated all 6 home screen widgets (Compact, Expanded, Strip, Glass, Circular, Library Hub) with live album artwork and monochrome styling",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.2/echo.apk",
+  "apkSize": 6350015,
+  "sha256": "f9e4251e5cc017c3c48acaf7ee593dcf66896724c9b785b312cd9265f69734d6",
   "mandatory": false,
-  "publishedAt": "2026-11-30T12:40:34Z"
+  "publishedAt": "2026-11-30T20:33:00Z"
 }
