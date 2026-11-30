@@ -60,7 +60,7 @@ object EchoNotificationChannels {
             NotificationChannel(
                 CHANNEL_RECOGNITION,
                 "Song Identification",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Results when Echo identifies a song playing nearby or offline"
             },

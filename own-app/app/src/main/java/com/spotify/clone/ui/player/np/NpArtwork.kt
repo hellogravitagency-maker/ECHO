@@ -78,6 +78,7 @@ internal fun NpArtwork(
     onShowVideo: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     ambientGlow: Color = Color.Transparent,
+    controlsEnabled: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
     val haptics = rememberEchoHaptics()
@@ -98,7 +99,7 @@ internal fun NpArtwork(
             Modifier
                 .fillMaxSize()
                 .then(
-                    if (showVideo) Modifier else Modifier.pointerInput(track.id) {
+                    if (showVideo || !controlsEnabled) Modifier else Modifier.pointerInput(track.id) {
                         val tracker = VelocityTracker()
                         detectHorizontalDragGestures(
                             onDragStart = { tracker.resetTracking() },

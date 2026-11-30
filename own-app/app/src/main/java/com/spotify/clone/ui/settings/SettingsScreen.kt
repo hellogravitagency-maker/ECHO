@@ -1,6 +1,5 @@
 package com.spotify.clone.ui.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.tween
@@ -21,23 +20,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,8 +53,6 @@ import com.spotify.clone.core.designsystem.EchoAlert
 import com.spotify.clone.core.designsystem.EchoAvatar
 import com.spotify.clone.core.designsystem.EchoGroupSection
 import com.spotify.clone.core.designsystem.EchoHapticType
-import com.spotify.clone.core.designsystem.EchoIconButton
-import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoLargeTitleScaffold
 import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoSearchField
@@ -67,6 +64,7 @@ import com.spotify.clone.core.designsystem.tabularFigures
 import com.spotify.clone.core.legal.GravitLegalCatalog
 import com.spotify.clone.core.profile.PrismAvatarOption
 import com.spotify.clone.core.profile.UserProfileManager
+import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.common.adaptiveContentWidth
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
@@ -84,27 +82,59 @@ fun SettingsScreen(
     onNavigateToJam: () -> Unit = {},
     onNavigateToRecognition: () -> Unit = {},
     onNavigateToHomeSections: () -> Unit = {},
+    onAtRootChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = Echo.colors
-    var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
-    var query by remember { mutableStateOf("") }
+    var activeCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeCategory = remember(activeCategoryName) {
+        activeCategoryName?.let { name -> SettingsCategory.entries.firstOrNull { it.name == name } }
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var returnQuery by rememberSaveable { mutableStateOf("") }
     var showEditProfile by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = activeCategory != null || query.isNotEmpty()) {
-        if (query.isNotEmpty()) query = "" else activeCategory = null
+    val canStepBack = activeCategory != null || query.isNotEmpty()
+    LaunchedEffect(canStepBack) {
+        onAtRootChange(!canStepBack)
+    }
+
+    fun stepBack() {
+        when {
+            activeCategory != null -> {
+                activeCategoryName = null
+                if (returnQuery.isNotEmpty()) {
+                    query = returnQuery
+                    returnQuery = ""
+                }
+            }
+            query.isNotEmpty() -> {
+                query = ""
+                returnQuery = ""
+            }
+            else -> onBack()
+        }
     }
 
     val bottomPadding = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + EchoSpacing.s6
 
-    Box(modifier.fillMaxSize().background(c.bgGrouped)) {
+    PredictiveBackScreen(
+        enabled = canStepBack,
+        onBack = ::stepBack,
+        backgroundColor = c.bgGrouped,
+        modifier = modifier.fillMaxSize(),
+    ) {
         AnimatedContent(
             targetState = activeCategory,
             transitionSpec = { fadeIn(tween(EchoMotion.Fade)) togetherWith fadeOut(tween(EchoMotion.DurationPress)) },
             label = "settings_page",
         ) { category ->
             val listState = rememberLazyListState()
-            EchoLargeTitleScaffold(title = category?.title ?: "Settings", listState = listState) { padding ->
+            EchoLargeTitleScaffold(
+                title = category?.title ?: "Settings",
+                onBack = ::stepBack,
+                listState = listState,
+            ) { padding ->
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().adaptiveContentWidth(),
@@ -115,7 +145,11 @@ fun SettingsScreen(
                         rootItems(
                             query = query,
                             onQueryChange = { query = it },
-                            onOpen = { query = ""; activeCategory = it },
+                            onOpen = { selected ->
+                                returnQuery = if (query.isNotBlank()) query else ""
+                                query = ""
+                                activeCategoryName = selected.name
+                            },
                             onEditProfile = { showEditProfile = true },
                         )
                     } else {
@@ -133,14 +167,6 @@ fun SettingsScreen(
                 }
             }
         }
-        // The scaffold's nav bar has no back slot; draw ours exactly where EchoNavBar would.
-        EchoIconButton(
-            Icons.AutoMirrored.Filled.ArrowBack,
-            "Back",
-            { if (query.isNotEmpty()) query = "" else if (activeCategory != null) activeCategory = null else onBack() },
-            EchoIconButtonStyle.Tinted,
-            modifier = Modifier.statusBarsPadding().padding(start = EchoSpacing.s4),
-        )
     }
 
     if (showEditProfile) EditProfileAlert { showEditProfile = false }

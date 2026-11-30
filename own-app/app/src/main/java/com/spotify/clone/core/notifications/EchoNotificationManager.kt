@@ -282,7 +282,7 @@ object EchoNotificationManager {
             .setSmallIcon(R.drawable.ic_notif_identify)
             .setContentTitle("Song Identified")
             .setContentText("${track.title} · ${track.artistName}")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openAppIntent(appContext, "recognition", 801))
             .addAction(R.drawable.ic_notif_play, "Play in echo", playPendingIntent)

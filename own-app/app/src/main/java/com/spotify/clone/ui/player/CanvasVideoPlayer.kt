@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -14,7 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
@@ -34,7 +32,6 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.spotify.clone.core.data.canvas.CanvasProvider
 import com.spotify.clone.core.designsystem.Echo
-import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.model.Track
 
 /**
@@ -174,14 +171,6 @@ fun CanvasVideoPlayer(
         }
 
         content()
-
-        if (onCellularToggle != null && isCellular && !canvasUrl.isNullOrBlank()) {
-            CanvasCellularToggleChip(
-                allowOnCellular = allowOnCellular,
-                onToggle = { onCellularToggle(!allowOnCellular) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(Echo.spacing.s3)
-            )
-        }
     }
 }
 
@@ -190,18 +179,3 @@ private const val SCRIM_TOP_ALPHA = 0.45f
 private const val SCRIM_MID_ALPHA = 0.55f
 private const val SCRIM_BOTTOM_ALPHA = 0.9f
 private val CanvasBlur = Echo.spacing.s3
-
-/** Cellular opt-in for the Canvas video: on means it also plays over mobile data. */
-@Composable
-fun CanvasCellularToggleChip(
-    allowOnCellular: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    EchoChip(
-        text = if (allowOnCellular) "Canvas on over cellular" else "Canvas paused on cellular",
-        selected = allowOnCellular,
-        onClick = onToggle,
-        modifier = modifier,
-    )
-}

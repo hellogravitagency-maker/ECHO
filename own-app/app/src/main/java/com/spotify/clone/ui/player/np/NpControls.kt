@@ -128,9 +128,11 @@ internal fun NpTransport(
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onRepeat: () -> Unit,
+    controlsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = Echo.colors
+    val controlAlpha = if (controlsEnabled) 1f else 0.38f
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         ToggleGlyph(
             icon = when (shuffleMode) {
@@ -144,19 +146,20 @@ internal fun NpTransport(
                 ShuffleMode.SMART_SHUFFLE -> "Smart shuffle on"
             },
             active = shuffleMode != ShuffleMode.OFF,
+            enabled = controlsEnabled,
             onClick = onCycleShuffle,
         )
-        TransportGlyph(Icons.Rounded.SkipPrevious, "Previous", Echo.spacing.iconTransportSkip, onPrevious)
+        TransportGlyph(Icons.Rounded.SkipPrevious, "Previous", Echo.spacing.iconTransportSkip, enabled = controlsEnabled, onClick = onPrevious)
         Box(
             Modifier
                 .size(Echo.spacing.s10 + Echo.spacing.s2)
-                .echoPress(pressedScale = PRESSED_SCALE, haptic = EchoHapticType.Light, onClick = onTogglePlay),
+                .echoPress(enabled = controlsEnabled, pressedScale = PRESSED_SCALE, haptic = EchoHapticType.Light, onClick = onTogglePlay),
             contentAlignment = Alignment.Center,
         ) {
             if (isLoading && !isPlaying) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(Echo.spacing.iconPlayPause),
-                    color = c.textPrimary,
+                    color = c.textPrimary.copy(alpha = controlAlpha),
                     strokeWidth = Echo.spacing.space2,
                 )
             } else {
@@ -173,13 +176,13 @@ internal fun NpTransport(
                     Icon(
                         if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playing) "Pause" else "Play",
-                        tint = c.textPrimary,
+                        tint = c.textPrimary.copy(alpha = controlAlpha),
                         modifier = Modifier.size(Echo.spacing.iconPlayPause),
                     )
                 }
             }
         }
-        TransportGlyph(Icons.Rounded.SkipNext, "Next", Echo.spacing.iconTransportSkip, onNext)
+        TransportGlyph(Icons.Rounded.SkipNext, "Next", Echo.spacing.iconTransportSkip, enabled = controlsEnabled, onClick = onNext)
         ToggleGlyph(
             icon = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
             description = when (repeatMode) {
@@ -188,6 +191,7 @@ internal fun NpTransport(
                 RepeatMode.ONE -> "Repeat one"
             },
             active = repeatMode != RepeatMode.OFF,
+            enabled = controlsEnabled,
             onClick = onRepeat,
         )
     }
@@ -198,28 +202,38 @@ private const val PLAY_MORPH_EXIT_MS = 110
 private const val PLAY_MORPH_SCALE = 0.8f
 
 @Composable
-private fun TransportGlyph(icon: ImageVector, description: String, size: Dp, onClick: () -> Unit) {
+private fun TransportGlyph(icon: ImageVector, description: String, size: Dp, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        Modifier.size(Echo.spacing.s10).echoPress(pressedScale = PRESSED_SCALE, onClick = onClick),
+        Modifier.size(Echo.spacing.s10).echoPress(enabled = enabled, pressedScale = PRESSED_SCALE, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = description, tint = Echo.colors.textPrimary, modifier = Modifier.size(size))
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = Echo.colors.textPrimary.copy(alpha = if (enabled) 1f else 0.38f),
+            modifier = Modifier.size(size),
+        )
     }
 }
 
 /** Shuffle / repeat: white at 55% when off, full white with a 4 dp accent dot when on. */
 @Composable
-private fun ToggleGlyph(icon: ImageVector, description: String, active: Boolean, onClick: () -> Unit) {
+private fun ToggleGlyph(icon: ImageVector, description: String, active: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val c = Echo.colors
     val reduced = LocalReducedMotion.current
-    val tint = androidx.compose.runtime.remember(active, c) {
-        if (active) c.textPrimary else c.textPrimary.copy(alpha = INACTIVE_ALPHA)
+    val tint = androidx.compose.runtime.remember(active, enabled, c) {
+        val alpha = when {
+            !enabled -> 0.32f
+            active -> 1f
+            else -> INACTIVE_ALPHA
+        }
+        c.textPrimary.copy(alpha = alpha)
     }
     val animatedTint = animateColorAsState(tint, EchoMotion.effectsFast(), label = "toggle_tint").value
     Box(
         Modifier
             .size(Echo.spacing.minHitArea)
-            .echoPress(pressedScale = PRESSED_SCALE, haptic = EchoHapticType.Selection, onClick = onClick)
+            .echoPress(enabled = enabled, pressedScale = PRESSED_SCALE, haptic = EchoHapticType.Selection, onClick = onClick)
             .semantics { contentDescription = description; selected = active },
         contentAlignment = Alignment.Center,
     ) {

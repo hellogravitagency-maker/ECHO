@@ -780,7 +780,14 @@ class MusicRecognitionService(private val context: Context) {
             album = initialTrack.albumName.ifBlank { null },
             isPlayableStreamReady = false
         )
-        // Notify user of identified song
+        // Instant popup in Echo or over any other active app + high-priority notification fallback
+        IdentifiedSongPopupManager.show(
+            context = appContext,
+            track = initialTrack,
+            confidence = song.confidence,
+            sourceLabel = label,
+            isPlayableStreamReady = false
+        )
         EchoNotificationManager.showRecognitionMatched(appContext, initialTrack)
 
         streamResolveJob?.cancel()
@@ -806,10 +813,16 @@ class MusicRecognitionService(private val context: Context) {
                 } else {
                     current.track
                 }
+                val streamReady = readyTrack.mediaUri.isNotBlank()
                 _state.value = current.copy(
                     track = readyTrack,
                     album = readyTrack.albumName.ifBlank { current.album },
-                    isPlayableStreamReady = readyTrack.mediaUri.isNotBlank()
+                    isPlayableStreamReady = streamReady
+                )
+                IdentifiedSongPopupManager.updateMatchedStream(
+                    context = appContext,
+                    track = readyTrack,
+                    isPlayableStreamReady = streamReady
                 )
             }
         }
@@ -823,5 +836,14 @@ class MusicRecognitionService(private val context: Context) {
         private const val MIN_WINDOW_MS = 2_200L
         private const val PROBE_STEP_MS = 1_800L
         private const val MAX_LISTEN_MS = 18_000L
+
+        @Volatile
+        private var instance: MusicRecognitionService? = null
+
+        fun getInstance(context: Context): MusicRecognitionService {
+            return instance ?: synchronized(this) {
+                instance ?: MusicRecognitionService(context.applicationContext).also { instance = it }
+            }
+        }
     }
 }

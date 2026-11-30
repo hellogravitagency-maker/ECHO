@@ -1,11 +1,11 @@
 {
-  "versionCode": 14,
-  "versionName": "2.6.2",
-  "releaseTitle": "echo v2.6.2 - Monochrome Apple Design, App-Wide Notifications & Home Widgets",
-  "releaseNotes": "• Monochrome Apple-inspired UI & brand redesign across light/dark themes, splash videos, icons, and mini-player\n• Added comprehensive notifications for playback, Cast, Sleep Timer, Smart Radio, Jam sessions, song identification, downloads, Discover/AI DJ, and scrobbling with Settings controls\n• Updated all 6 home screen widgets (Compact, Expanded, Strip, Glass, Circular, Library Hub) with live album artwork and monochrome styling",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.2/echo.apk",
-  "apkSize": 6350015,
-  "sha256": "f9e4251e5cc017c3c48acaf7ee593dcf66896724c9b785b312cd9265f69734d6",
+  "versionCode": 15,
+  "versionName": "2.6.3",
+  "releaseTitle": "echo v2.6.3 - Jam Sync, Instant Song Popup & Player/Settings Fixes",
+  "releaseNotes": "• Fixed Jam multi-device sync stability, RTT clock calibration, and host-only playback control enforcement\n• Added Back-to-Album-Art button & menu action when music video is playing, and removed cellular canvas banner from player\n• Fixed Settings step-by-step back navigation and added animated diagonal shimmer motion to skeleton loading cards\n• Improved Identify Music page with Mic/Device Audio mode switch and instant song popup inside Echo and over other apps",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.3/echo.apk",
+  "apkSize": 6366438,
+  "sha256": "96e6fc952ac0e4412074815d176b01c9dbdede78707c72aab52147c7c00082e6",
   "mandatory": false,
-  "publishedAt": "2026-11-30T20:33:00Z"
+  "publishedAt": "2026-11-30T22:02:38Z"
 }

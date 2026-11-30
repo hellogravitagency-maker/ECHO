@@ -109,6 +109,7 @@ fun EchoNavBar(
 fun EchoLargeTitleScaffold(
     title: String,
     eyebrow: String? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     listState: LazyListState,
     modifier: Modifier = Modifier,
@@ -137,7 +138,7 @@ fun EchoLargeTitleScaffold(
         modifier = modifier,
         header = { mod ->
             Column(mod.fillMaxWidth()) {
-                EchoNavBar(title = title, actions = actions, progress = progress)
+                EchoNavBar(title = title, onBack = onBack, actions = actions, progress = progress)
                 Column(
                     Modifier
                         .fillMaxWidth()

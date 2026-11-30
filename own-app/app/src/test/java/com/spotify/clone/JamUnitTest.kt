@@ -5,6 +5,7 @@ import com.spotify.clone.core.social.jam.JamHostServer
 import com.spotify.clone.core.social.jam.JamProtocol
 import com.spotify.clone.core.social.jam.JamQueueItem
 import com.spotify.clone.core.social.jam.JamRoomCrypto
+import com.spotify.clone.core.social.jam.JamRoomState
 import com.spotify.clone.core.social.jam.JamWebSocketCodec
 import com.spotify.clone.core.social.jam.MqttCodec
 import org.json.JSONObject
@@ -333,5 +334,19 @@ class JamUnitTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun roomState_defaultsToHostOnlyPlaybackControls() {
+        val guestState = JamRoomState(roomCode = "ABC123", isHost = false)
+        assertFalse(guestState.guestControlsEnabled)
+        assertFalse(guestState.canControlPlayback)
+
+        val hostState = JamRoomState(roomCode = "ABC123", isHost = true)
+        assertFalse(hostState.guestControlsEnabled)
+        assertTrue(hostState.canControlPlayback)
+
+        val sharedControlsGuest = guestState.copy(guestControlsEnabled = true)
+        assertTrue(sharedControlsGuest.canControlPlayback)
     }
 }

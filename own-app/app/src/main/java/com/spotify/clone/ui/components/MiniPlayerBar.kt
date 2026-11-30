@@ -128,6 +128,7 @@ fun MiniPlayerBar(
     bottomPadding: Dp = EchoSpacing.s0,
     onCardBounds: ((Rect) -> Unit)? = null,
     compactProgress: () -> Float = { 0f },
+    controlsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val track = playbackState.currentTrack ?: return
@@ -232,7 +233,7 @@ fun MiniPlayerBar(
                                             launch { offsetY.animateTo(0f, EchoMotion.Smooth) }
                                         }
                                     }
-                                    projectedX < -skipPx || offsetX.value < -skipPx -> {
+                                    controlsEnabled && (projectedX < -skipPx || offsetX.value < -skipPx) -> {
                                         haptics.perform(EchoHapticType.Light)
                                         onSkipNext()
                                         scope.launch {
@@ -240,7 +241,7 @@ fun MiniPlayerBar(
                                             launch { offsetY.animateTo(0f, EchoMotion.Smooth) }
                                         }
                                     }
-                                    projectedX > skipPx || offsetX.value > skipPx -> {
+                                    controlsEnabled && (projectedX > skipPx || offsetX.value > skipPx) -> {
                                         haptics.perform(EchoHapticType.Light)
                                         onSkipPrevious()
                                         scope.launch {
@@ -367,6 +368,7 @@ fun MiniPlayerBar(
                         onClick = onTogglePlayPause,
                         description = if (playbackState.isPlaying) "Pause" else "Play",
                         haptic = EchoHapticType.Light,
+                        enabled = controlsEnabled,
                     ) {
                         Box(
                             Modifier
@@ -399,7 +401,7 @@ fun MiniPlayerBar(
                                     Icon(
                                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        tint = if (playing && !c.isDark) c.accent else c.textPrimary,
+                                        tint = (if (playing && !c.isDark) c.accent else c.textPrimary).copy(alpha = if (controlsEnabled) 1f else 0.38f),
                                         modifier = Modifier.size(MiniPlayGlyphSize),
                                     )
                                 }
@@ -407,8 +409,8 @@ fun MiniPlayerBar(
                         }
                     }
                     if (showNext) {
-                        MiniTransport(onClick = onSkipNext, description = "Next", haptic = null) {
-                            TransportGlyph(Icons.Rounded.SkipNext)
+                        MiniTransport(onClick = onSkipNext, description = "Next", haptic = null, enabled = controlsEnabled) {
+                            TransportGlyph(Icons.Rounded.SkipNext, enabled = controlsEnabled)
                         }
                     }
                 }
@@ -446,18 +448,24 @@ private fun MiniTransport(
     onClick: () -> Unit,
     description: String,
     haptic: EchoHapticType?,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     Box(
         Modifier
             .size(EchoSpacing.minHitArea)
-            .echoPress(pressedScale = 0.92f, haptic = haptic, onClickLabel = description, onClick = onClick)
+            .echoPress(enabled = enabled, pressedScale = 0.92f, haptic = haptic, onClickLabel = description, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) { content() }
 }
 
 @Composable
-private fun TransportGlyph(icon: ImageVector) {
-    Icon(icon, contentDescription = null, tint = Echo.colors.textPrimary, modifier = Modifier.size(EchoSpacing.iconDefault))
+private fun TransportGlyph(icon: ImageVector, enabled: Boolean = true) {
+    Icon(
+        icon,
+        contentDescription = null,
+        tint = Echo.colors.textPrimary.copy(alpha = if (enabled) 1f else 0.38f),
+        modifier = Modifier.size(EchoSpacing.iconDefault),
+    )
 }

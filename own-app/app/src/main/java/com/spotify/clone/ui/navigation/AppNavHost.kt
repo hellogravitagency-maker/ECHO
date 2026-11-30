@@ -74,6 +74,7 @@ import com.spotify.clone.ui.player.PlayerHost
 import com.spotify.clone.ui.playlist.PlaylistDetailScreen
 import com.spotify.clone.ui.podcast.PodcastShowScreen
 import com.spotify.clone.ui.podcast.PodcastsScreen
+import com.spotify.clone.ui.recognition.IdentifiedSongInAppBanner
 import com.spotify.clone.ui.recognition.RecognitionScreen
 import com.spotify.clone.ui.search.SearchScreen
 import com.spotify.clone.ui.search.SearchViewModel
@@ -299,6 +300,7 @@ fun AppNavHost(
 
     val backdrop = rememberEchoBackdrop()
     CompositionLocalProvider(LocalEchoBackdrop provides backdrop) {
+    Box(Modifier.fillMaxSize()) {
     PlayerHost(
         musicController = musicController,
         expanded = isPlayerExpanded,
@@ -358,6 +360,17 @@ fun AppNavHost(
                 )
             }
         }
+    }
+    IdentifiedSongInAppBanner(
+        onPlayTrack = { track ->
+            musicController.playTrack(track)
+            isPlayerExpanded = true
+        },
+        onOpenRecognition = {
+            isPlayerExpanded = false
+            navController.navigate(Screen.Recognition.route) { launchSingleTop = true }
+        },
+    )
     }
     }
 }
@@ -484,7 +497,11 @@ private fun RootNavHost(
         }
 
         composable(Screen.Settings.route) { backStackEntry ->
-            PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
+            var settingsAtRoot by remember { mutableStateOf(true) }
+            PredictiveBackScreen(
+                enabled = settingsAtRoot,
+                onBack = { navController.safePopBackStack(backStackEntry) },
+            ) {
                 SettingsScreen(
                     onBack = { navController.safePopBackStack(backStackEntry) },
                     onRestartOnboarding = {
@@ -499,6 +516,7 @@ private fun RootNavHost(
                     onNavigateToHomeSections = {
                         navController.navigate(Screen.HomeSections.route) { launchSingleTop = true }
                     },
+                    onAtRootChange = { settingsAtRoot = it },
                 )
             }
         }

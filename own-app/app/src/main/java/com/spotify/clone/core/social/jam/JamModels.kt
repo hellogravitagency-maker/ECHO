@@ -87,7 +87,7 @@ data class JamRoomState(
     val isHost: Boolean = false,
     val status: JamConnectionStatus = JamConnectionStatus.DISCONNECTED,
     val participationMode: JamParticipationMode = JamParticipationMode.LISTEN_ALONG,
-    val guestControlsEnabled: Boolean = true,
+    val guestControlsEnabled: Boolean = false,
     val requireHostApproval: Boolean = false,
     val isVideoEnabled: Boolean = false,
     val participants: List<JamParticipant> = emptyList(),

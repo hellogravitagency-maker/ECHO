@@ -125,6 +125,8 @@ class MusicController private constructor(rawContext: Context) {
     private var lastJamHeartbeatMs = 0L
     private var lastRemoteJamRevision = 0L
     private var lastParticipationMode: JamParticipationMode? = null
+    private var jamInFlightTrackKey: String? = null
+    private var pendingJamSyncAfterLoad: RemoteJamSyncEvent? = null
 
     private var queueRevision = 0L
     private var quietQueue = false
@@ -309,7 +311,10 @@ class MusicController private constructor(rawContext: Context) {
                     )
                 }
                 if (isJamHostSession()) {
-                    publishJamHostState(activeTrack, posMs, isPlaying)
+                    val bufferingWithPlayIntent = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
+                    if (!bufferingWithPlayIntent) {
+                        publishJamHostState(activeTrack, posMs, isPlaying)
+                    }
                 }
                 if (castPlayback.sessionState.value.isConnected &&
                     castPlayback.sessionState.value.isPlaying != isPlaying
@@ -324,6 +329,21 @@ class MusicController private constructor(rawContext: Context) {
                 syncClock()
                 _playbackState.update { it.copy(isLoading = playbackState == Player.STATE_BUFFERING) }
                 updateState()
+                if (playbackState == Player.STATE_READY) {
+                    if (isJamHostSession() && player.playWhenReady) {
+                        lastJamHeartbeatMs = android.os.SystemClock.elapsedRealtime()
+                        publishJamHostState(
+                            _playbackState.value.currentTrack,
+                            player.currentPosition.coerceAtLeast(0L),
+                            player.isPlaying || player.playWhenReady
+                        )
+                    } else if (isJamGuestSession()) {
+                        pendingJamSyncAfterLoad?.let { pending ->
+                            pendingJamSyncAfterLoad = null
+                            applyRemoteJamSync(pending, forceReapply = true)
+                        }
+                    }
+                }
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -748,7 +768,7 @@ class MusicController private constructor(rawContext: Context) {
 
                 _playbackState.value.currentTrack?.let { scrobbleManager.onPlaybackProgress(it, pos) }
 
-                if (isJamHostSession() && now - lastJamHeartbeatMs >= 4_000L) {
+                if (isJamHostSession() && now - lastJamHeartbeatMs >= 2_000L) {
                     lastJamHeartbeatMs = now
                     publishJamHostState(_playbackState.value.currentTrack, pos, true)
                 }
@@ -828,6 +848,10 @@ class MusicController private constructor(rawContext: Context) {
                 if (resolved.mediaUri.isBlank() || resolved.mediaUri.startsWith("saavn_enc:")) {
                     withContext(Dispatchers.Main) {
                         if (generation != queueGenerationId) return@withContext
+                        if (remoteSync != null) {
+                            jamInFlightTrackKey = null
+                            pendingJamSyncAfterLoad = null
+                        }
                         controller?.stop()
                         controller?.clearMediaItems()
                         currentQueue = updatedQueue
@@ -852,30 +876,39 @@ class MusicController private constructor(rawContext: Context) {
                     if (generation != queueGenerationId) return@withContext
                     currentQueue = updatedQueue
                     val player = controller
-                    val computedStartMs = if (remoteSync != null) {
+                    val effectiveSync = if (remoteSync != null) {
+                        val pending = pendingJamSyncAfterLoad
+                        if (pending != null && pending.revision >= remoteSync.revision) pending else remoteSync
+                    } else null
+                    val effectivePlayWhenReady = effectiveSync?.isPlaying ?: playWhenReady
+                    val computedStartMs = if (effectiveSync != null) {
                         JamProtocol.extrapolatePositionMs(
-                            positionMs = remoteSync.positionMs,
-                            stateTimestampMs = remoteSync.stateTimestampMs,
-                            isPlaying = remoteSync.isPlaying,
-                            clockOffsetMs = remoteSync.clockOffsetMs,
+                            positionMs = effectiveSync.positionMs,
+                            stateTimestampMs = effectiveSync.stateTimestampMs,
+                            isPlaying = effectiveSync.isPlaying,
+                            clockOffsetMs = effectiveSync.clockOffsetMs,
                             durationMs = resolved.durationMs
                         )
                     } else {
                         startPositionMs
                     }
                     val clampedStartMs = computedStartMs.coerceAtLeast(0L)
+                    if (remoteSync != null) {
+                        jamInFlightTrackKey = null
+                        pendingJamSyncAfterLoad = null
+                    }
                     if (player != null) {
                         player.shuffleModeEnabled = false
                         player.setMediaItems(mediaItems, startIndex, clampedStartMs)
                         player.prepare()
-                        if (playWhenReady) player.play() else player.pause()
+                        if (effectivePlayWhenReady) player.play() else player.pause()
                     } else {
                         pendingAction = {
                             controller?.let {
                                 it.shuffleModeEnabled = false
                                 it.setMediaItems(mediaItems, startIndex, clampedStartMs)
                                 it.prepare()
-                                if (playWhenReady) it.play() else it.pause()
+                                if (effectivePlayWhenReady) it.play() else it.pause()
                             }
                         }
                     }
@@ -888,7 +921,7 @@ class MusicController private constructor(rawContext: Context) {
                     _playbackState.update {
                         it.copy(
                             currentTrack = resolved,
-                            isPlaying = playWhenReady,
+                            isPlaying = effectivePlayWhenReady,
                             isLoading = player == null || player.playbackState == Player.STATE_BUFFERING,
                             queue = updatedQueue,
                             queueIndex = startIndex,
@@ -899,7 +932,7 @@ class MusicController private constructor(rawContext: Context) {
                     }
                     notifyWidgetIfNeeded(force = true)
                     if (isJamHostSession()) {
-                        publishJamHostState(resolved, clampedStartMs, playWhenReady)
+                        publishJamHostState(resolved, clampedStartMs, effectivePlayWhenReady)
                     }
                     if (player?.isPlaying == true) {
                         startProgressPolling()
@@ -911,6 +944,10 @@ class MusicController private constructor(rawContext: Context) {
                 Log.e(TAG, "playTrack failed unexpectedly", e)
                 withContext(Dispatchers.Main) {
                     if (generation == queueGenerationId) {
+                        if (remoteSync != null) {
+                            jamInFlightTrackKey = null
+                            pendingJamSyncAfterLoad = null
+                        }
                         _playbackState.update {
                             it.copy(
                                 isPlaying = false,
@@ -1212,6 +1249,7 @@ class MusicController private constructor(rawContext: Context) {
      * track and everything already played stay where they are, so Previous keeps working.
      */
     fun toggleShuffle() {
+        if (isJamGuestSession()) return
         val next = if (currentShuffleMode == ShuffleMode.OFF) ShuffleMode.SHUFFLE else ShuffleMode.OFF
         applyShuffleMode(next)
     }
@@ -1221,6 +1259,7 @@ class MusicController private constructor(rawContext: Context) {
      * UI call site for the smart shuffle toggle.
      */
     fun cycleShuffleMode() {
+        if (isJamGuestSession()) return
         val next = when (currentShuffleMode) {
             ShuffleMode.OFF -> ShuffleMode.SHUFFLE
             ShuffleMode.SHUFFLE -> ShuffleMode.SMART_SHUFFLE
@@ -1285,6 +1324,7 @@ class MusicController private constructor(rawContext: Context) {
      * Returns average harmonic compatibility (0f..1f).
      */
     fun harmonizeUpcomingQueue(): Float {
+        if (isJamGuestSession() && !jamRepository.roomState.value.canControlPlayback) return 1f
         if (currentQueue.size < 3) return 1f
         val currentIdx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
             .coerceIn(0, currentQueue.lastIndex)
@@ -1297,6 +1337,7 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun toggleRepeat() {
+        if (isJamGuestSession()) return
         controller?.let {
             it.repeatMode = when (it.repeatMode) {
                 Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -1335,7 +1376,8 @@ class MusicController private constructor(rawContext: Context) {
      */
     fun playNext(track: Track) {
         if (isJamGuestSession()) {
-            jamRepository.requestAddToQueue(track, playNext = true)
+            val allowPriority = jamRepository.roomState.value.canControlPlayback
+            jamRepository.requestAddToQueue(track, playNext = allowPriority)
             return
         }
         playNextInternal(track)
@@ -1505,6 +1547,7 @@ class MusicController private constructor(rawContext: Context) {
      * while keeping the active track playing seamlessly.
      */
     fun shuffleUpcomingQueue() {
+        if (isJamGuestSession()) return
         val idx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
             .coerceIn(0, (currentQueue.size - 1).coerceAtLeast(0))
         if (currentQueue.size <= idx + 2) return
@@ -1746,6 +1789,8 @@ class MusicController private constructor(rawContext: Context) {
                 if (state.status != JamConnectionStatus.CONNECTED) {
                     lastRemoteJamRevision = 0L
                     lastParticipationMode = null
+                    jamInFlightTrackKey = null
+                    pendingJamSyncAfterLoad = null
                     return@collectLatest
                 }
                 if (!state.isHost && lastParticipationMode != state.participationMode) {
@@ -1822,6 +1867,15 @@ class MusicController private constructor(rawContext: Context) {
         }
 
         val remoteTrack = event.track ?: return
+        val remoteKey = SmartRadioQueue.normalizedSongKey(remoteTrack.title, remoteTrack.artistName)
+
+        // If this exact track is currently resolving its stream on IO, do NOT cancel playJob on
+        // incoming heartbeats; store the latest event so playTrackInternal applies the freshest timestamp.
+        if (playJob?.isActive == true && jamInFlightTrackKey == remoteKey) {
+            pendingJamSyncAfterLoad = event
+            return
+        }
+
         val targetPosMs = JamProtocol.extrapolatePositionMs(
             positionMs = event.positionMs,
             stateTimestampMs = event.stateTimestampMs,
@@ -1833,13 +1887,14 @@ class MusicController private constructor(rawContext: Context) {
         val currentTrack = _playbackState.value.currentTrack
         val sameTrack = currentTrack != null && (
             currentTrack.id == remoteTrack.id ||
-                SmartRadioQueue.normalizedSongKey(currentTrack.title, currentTrack.artistName) ==
-                SmartRadioQueue.normalizedSongKey(remoteTrack.title, remoteTrack.artistName)
+                SmartRadioQueue.normalizedSongKey(currentTrack.title, currentTrack.artistName) == remoteKey
             )
         val player = controller
         val remoteQueueTracks = event.queue.map { it.track }.ifEmpty { listOf(remoteTrack) }
 
         if (!sameTrack || player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
+            jamInFlightTrackKey = remoteKey
+            pendingJamSyncAfterLoad = event
             playTrackInternal(
                 track = remoteTrack,
                 queue = remoteQueueTracks,
@@ -1865,19 +1920,42 @@ class MusicController private constructor(rawContext: Context) {
             _playbackState.update { it.copy(queue = remoteQueueTracks, queueRevision = queueRevision + 1) }
         }
 
-        if (event.isPlaying != player.isPlaying) {
+        if (event.isPlaying != player.playWhenReady) {
             if (event.isPlaying) player.play() else player.pause()
         }
+
+        // Do not seek while ExoPlayer is buffering; defer precision alignment until STATE_READY.
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            pendingJamSyncAfterLoad = event
+            return
+        }
+
         val localPos = player.currentPosition.coerceAtLeast(0L)
-        if (JamProtocol.shouldCorrectDriftMs(localPos, targetPosMs)) {
-            player.seekTo(targetPosMs)
-            syncClock()
+        val signedDriftMs = localPos - targetPosMs
+        val absDriftMs = abs(signedDriftMs)
+        when {
+            absDriftMs > JAM_HARD_SEEK_THRESHOLD_MS -> {
+                player.setPlaybackSpeed(1.0f)
+                player.seekTo(targetPosMs)
+                syncClock()
+            }
+            event.isPlaying && absDriftMs in JAM_SPEED_CATCHUP_MIN_MS..JAM_HARD_SEEK_THRESHOLD_MS -> {
+                val catchupSpeed = if (signedDriftMs < 0L) 1.04f else 0.96f
+                if (abs(player.playbackParameters.speed - catchupSpeed) > 0.01f) {
+                    player.setPlaybackSpeed(catchupSpeed)
+                }
+            }
+            abs(player.playbackParameters.speed - 1.0f) > 0.01f -> {
+                player.setPlaybackSpeed(1.0f)
+            }
         }
     }
 
     companion object {
         private const val TAG = "EchoMusicController"
         private const val MAX_ERROR_SKIPS = 3
+        private const val JAM_SPEED_CATCHUP_MIN_MS = 180L
+        private const val JAM_HARD_SEEK_THRESHOLD_MS = 650L
 
         @SuppressLint("StaticFieldLeak")
         @Volatile

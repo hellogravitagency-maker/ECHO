@@ -353,25 +353,61 @@ fun Modifier.echoStaggeredEntrance(
 }
 
 /**
- * Apple-style gentle opacity pulse for skeleton placeholders (no gradient sweep).
+ * Diagonal shimmer sweep + subtle opacity breath for skeleton loading placeholders.
  * Honours [LocalReducedMotion] and [LocalAmbientAnimationsEnabled].
  */
 fun Modifier.echoShimmer(
     enabled: Boolean = true,
-    durationMillis: Int = 1100,
+    durationMillis: Int = 1350,
+    sharedPhase: androidx.compose.runtime.State<Float>? = null,
+    phaseOffset: Float = 0f,
 ): Modifier = composed {
     if (!enabled || !rememberAmbientAnimationsAllowed()) return@composed this
-    val transition = rememberInfiniteTransition(label = "echo_shimmer")
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "echo_shimmer_phase",
-    )
-    this.graphicsLayer { alpha = pulseAlpha }
+    val isDark = Echo.colors.isDark
+    val sweepState = sharedPhase ?: run {
+        val transition = rememberInfiniteTransition(label = "echo_shimmer")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = durationMillis, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "echo_shimmer_phase",
+        )
+    }
+    val highlightColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.65f)
+    val midHighlightColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.30f)
+
+    this
+        .graphicsLayer {
+            val t = ((sweepState.value + phaseOffset) % 1f + 1f) % 1f
+            val breath = 0.72f + 0.28f * kotlin.math.sin(t * kotlin.math.PI).toFloat()
+            alpha = breath
+        }
+        .drawWithContent {
+            drawContent()
+            val t = ((sweepState.value + phaseOffset) % 1f + 1f) % 1f
+            val w = size.width
+            val h = size.height
+            if (w > 0f && h > 0f) {
+                val band = (w * 0.65f).coerceAtLeast(120f)
+                val travel = w + h * 0.45f + band * 2f
+                val startX = -band - h * 0.2f + travel * t
+                val brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        midHighlightColor,
+                        highlightColor,
+                        midHighlightColor,
+                        Color.Transparent,
+                    ),
+                    start = Offset(startX, 0f),
+                    end = Offset(startX + band, h * 0.45f),
+                )
+                drawRect(brush = brush)
+            }
+        }
 }
 
 // ---- Haptics (spec 3.7) ----

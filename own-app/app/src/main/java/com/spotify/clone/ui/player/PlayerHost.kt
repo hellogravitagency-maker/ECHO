@@ -48,6 +48,8 @@ import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.settings.NavBarStyle
 import com.spotify.clone.core.settings.SettingsManager
+import com.spotify.clone.core.social.jam.JamConnectionStatus
+import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.ui.common.AmbientAnimationsGate
 import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.MiniPlayerBar
@@ -205,6 +207,11 @@ fun PlayerHost(
 
             // 2. MiniPlayer Bar (docks beside collapsed nav pill on scroll; hidden while IME keyboard is open)
             if (hasTrack && !hideMiniPlayer && showMiniPlayer && !imeVisible) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val jamRoom by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+                val jamLocked = jamRoom.status == JamConnectionStatus.CONNECTED &&
+                    jamRoom.roomCode.isNotBlank() &&
+                    !jamRoom.canControlPlayback
                 val miniBottomPadding = FloatingNavDefaults.miniPlayerBottomPadding(
                     if (effectiveHasNav) navBarStyle else NavBarStyle.HIDDEN
                 )
@@ -223,6 +230,7 @@ fun PlayerHost(
                         }
                     },
                     compactProgress = chromeCollapse.progress,
+                    controlsEnabled = !jamLocked,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .zIndex(if (miniOnTop || chromeDocking) 1f else 0f)

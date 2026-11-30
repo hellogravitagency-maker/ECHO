@@ -88,6 +88,7 @@ internal fun NpScrubber(
     seedKey: String,
     qualityLabel: String,
     onQualityClick: () -> Unit,
+    controlsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = Echo.colors
@@ -136,44 +137,49 @@ internal fun NpScrubber(
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         if (duration > 0L) (shownMs.toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f,
                     )
-                    setProgress { target -> seekTo(target.coerceIn(0f, 1f)); true }
-                    customActions = listOf(
-                        CustomAccessibilityAction("Back 10 seconds") {
-                            controller.seekTo((clock.positionMs() - SEEK_STEP_MS).coerceAtLeast(0L)); true
-                        },
-                        CustomAccessibilityAction("Forward 10 seconds") {
-                            controller.seekTo((clock.positionMs() + SEEK_STEP_MS).coerceAtMost(latestDuration)); true
-                        },
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val p = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        seekTo(p)
+                    if (controlsEnabled) {
+                        setProgress { target -> seekTo(target.coerceIn(0f, 1f)); true }
+                        customActions = listOf(
+                            CustomAccessibilityAction("Back 10 seconds") {
+                                controller.seekTo((clock.positionMs() - SEEK_STEP_MS).coerceAtLeast(0L)); true
+                            },
+                            CustomAccessibilityAction("Forward 10 seconds") {
+                                controller.seekTo((clock.positionMs() + SEEK_STEP_MS).coerceAtMost(latestDuration)); true
+                            },
+                        )
                     }
                 }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            val p = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            scrubProgress = p
-                            lastDetent = -1
-                            scrubbing = true
-                            detent(p)
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            val p = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            scrubProgress = p
-                            detent(p)
-                        },
-                        onDragEnd = {
-                            seekTo(scrubProgress)
-                            scrubbing = false
-                        },
-                        onDragCancel = { scrubbing = false },
-                    )
-                },
+                .then(
+                    if (!controlsEnabled) Modifier else Modifier
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val p = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                seekTo(p)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    val p = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    scrubProgress = p
+                                    lastDetent = -1
+                                    scrubbing = true
+                                    detent(p)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    val p = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    scrubProgress = p
+                                    detent(p)
+                                },
+                                onDragEnd = {
+                                    seekTo(scrubProgress)
+                                    scrubbing = false
+                                },
+                                onDragCancel = { scrubbing = false },
+                            )
+                        }
+                ),
             contentAlignment = Alignment.Center,
         ) {
             when (style) {

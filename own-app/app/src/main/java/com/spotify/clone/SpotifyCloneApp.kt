@@ -1,10 +1,13 @@
 package com.spotify.clone
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.spotify.clone.core.data.recognition.IdentifiedSongPopupManager
 import com.spotify.clone.core.lyrics.LyricsRepository
 import com.spotify.clone.core.notifications.EchoNotificationChannels
 import com.spotify.clone.core.signals.SignalStoreProvider
@@ -20,6 +23,19 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
         // Register all notification channels (idempotent, O+)
         EchoNotificationChannels.registerAll(this)
         LyricsRepository.init(applicationContext)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {
+                IdentifiedSongPopupManager.onActivityStarted()
+            }
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {
+                IdentifiedSongPopupManager.onActivityStopped()
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         // Open the signal DB off Main so the first play event does not pay for it.
         CoroutineScope(Dispatchers.IO).launch { SignalStoreProvider.get(this@SpotifyCloneApp) }
     }

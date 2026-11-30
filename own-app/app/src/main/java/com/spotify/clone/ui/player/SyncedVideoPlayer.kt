@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FitScreen
@@ -497,8 +499,22 @@ fun SyncedVideoPlayer(
                     onSkipNext = null,
                     onScrubbingChange = { isScrubbing = it },
                     onMinimize = null,
+                    onCloseVideo = onCloseVideo,
                 )
             }
+        }
+
+        // Always keep a one-tap Back to Album Art button reachable while video is loading or controls auto-hide.
+        if (!isFullscreen && onCloseVideo != null && (isLoading || (videoResult != null && !controlsVisible && isPlaying))) {
+            EchoIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back to album art",
+                onClick = onCloseVideo,
+                style = EchoIconButtonStyle.OnArt,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(Echo.spacing.s2),
+            )
         }
 
         if (isLoading || (videoResult != null && isBuffering && !isReady)) {
@@ -566,6 +582,7 @@ fun SyncedVideoPlayer(
             onAdjustOffset = { delta -> manualOffsetMs = (manualOffsetMs + delta).coerceIn(-MAX_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS) },
             onResetOffset = { manualOffsetMs = 0L },
             onOpenCandidatePicker = { showCandidateDialog = true },
+            onCloseVideo = onCloseVideo?.let { close -> { isFullscreen = false; close() } },
             onDismiss = { isFullscreen = false }
         )
     }
@@ -629,6 +646,7 @@ private fun FullscreenVideoPlayerDialog(
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
     onOpenCandidatePicker: () -> Unit,
+    onCloseVideo: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
@@ -692,6 +710,7 @@ private fun FullscreenVideoPlayerDialog(
                     onSkipNext = onSkipNext,
                     onScrubbingChange = { isScrubbing = it },
                     onMinimize = onDismiss,
+                    onCloseVideo = onCloseVideo,
                 )
             }
         }
@@ -730,6 +749,7 @@ private fun VideoOverlay(
     onSkipNext: (() -> Unit)?,
     onScrubbingChange: (Boolean) -> Unit,
     onMinimize: (() -> Unit)?,
+    onCloseVideo: (() -> Unit)? = null,
 ) {
     val c = Echo.colors
     var menuOpen by remember { mutableStateOf(false) }
@@ -751,6 +771,8 @@ private fun VideoOverlay(
             ) {
                 if (onMinimize != null) {
                     EchoIconButton(Icons.Rounded.KeyboardArrowDown, "Minimize fullscreen", onMinimize, style = EchoIconButtonStyle.OnArt)
+                } else if (onCloseVideo != null) {
+                    EchoIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to album art", onCloseVideo, style = EchoIconButtonStyle.OnArt)
                 }
                 Column(Modifier.weight(1f).padding(horizontal = Echo.spacing.s2)) {
                     if (title != null) {
@@ -772,6 +794,13 @@ private fun VideoOverlay(
                             color = c.textSecondary,
                             modifier = Modifier.padding(horizontal = Echo.spacing.s4, vertical = Echo.spacing.s2),
                         )
+                        if (onCloseVideo != null) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.Album, null) },
+                                text = { Text("Back to album art") },
+                                onClick = { menuOpen = false; onCloseVideo() },
+                            )
+                        }
                         DropdownMenuItem(
                             leadingIcon = { Icon(if (isZoomFill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio, null) },
                             text = { Text(if (isZoomFill) "Fit to frame" else "Fill frame") },

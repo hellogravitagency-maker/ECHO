@@ -176,6 +176,7 @@ private fun NowPlayingBody(
     val cast by controller.castPlayback.sessionState.collectAsState()
     val jamState by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
     val jamActive = jamState.status == JamConnectionStatus.CONNECTED && jamState.roomCode.isNotBlank()
+    val playbackControlsEnabled = !jamActive || jamState.canControlPlayback
     val globalOffset by SettingsManager.lyricsOffsetMs.collectAsState()
     val sizeTierName by SettingsManager.lyricsSizeTier.collectAsState()
     val downloaded by TrackDownloadManager.getInstance(context).downloadedTrackIds.collectAsState()
@@ -256,7 +257,6 @@ private fun NowPlayingBody(
                 isPlaying = state.isPlaying,
                 dominantColor = artColors.dominant,
                 allowOnCellular = canvasCellular,
-                onCellularToggle = PlayerChromePreferences::setCanvasAllowCellular,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -303,7 +303,11 @@ private fun NowPlayingBody(
                         modifier = Modifier.size(Echo.spacing.iconInline),
                     )
                     Text(
-                        "Live Jam · ${jamState.roomCode} · ${jamState.participants.size}",
+                        if (playbackControlsEnabled) {
+                            "Live Jam · ${jamState.roomCode} · ${jamState.participants.size}"
+                        } else {
+                            "Live Jam · ${jamState.roomCode} · Host controls"
+                        },
                         style = Echo.type.caption1,
                         color = c.textPrimary,
                         maxLines = 1,
@@ -361,6 +365,7 @@ private fun NowPlayingBody(
                             onVideoAspect = { videoAspect = it },
                             onShowVideo = { showVideo = it },
                             ambientGlow = artColors.ambientGlow,
+                            controlsEnabled = playbackControlsEnabled,
                             modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = Echo.spacing.s2),
                         )
                         NpTitleBlock(
@@ -402,6 +407,7 @@ private fun NowPlayingBody(
                 seedKey = "${track.id}_${track.title}",
                 qualityLabel = qualityLabel(signal.isLosslessPath, signal.sourceCodec, signal.sourceBitrateKbps),
                 onQualityClick = { sheet = NpSheet.SignalPath },
+                controlsEnabled = playbackControlsEnabled,
                 modifier = Modifier.padding(top = Echo.spacing.s2),
             )
             NpTransport(
@@ -414,6 +420,7 @@ private fun NowPlayingBody(
                 onTogglePlay = controller::togglePlayPause,
                 onNext = controller::skipNext,
                 onRepeat = controller::toggleRepeat,
+                controlsEnabled = playbackControlsEnabled,
             )
             NpDock(
                 lyricsOn = lyricsOn,

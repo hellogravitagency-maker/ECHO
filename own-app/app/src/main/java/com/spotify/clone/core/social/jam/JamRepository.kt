@@ -148,6 +148,8 @@ class JamRepository private constructor(context: Context) {
     private var cloudPruneJob: Job? = null
     private var joinTimeoutJob: Job? = null
     @Volatile private var isCloudRelayClient: Boolean = false
+    @Volatile private var awaitingJoinAck: Boolean = false
+    @Volatile private var bestPingRttMs: Long = Long.MAX_VALUE
     private val writeLock = Any()
 
     fun setLocalUserName(name: String) {
@@ -167,7 +169,7 @@ class JamRepository private constructor(context: Context) {
     fun createRoom(
         serverUrl: String = "",
         hostName: String = _roomState.value.localUserName,
-        guestControlsEnabled: Boolean = true,
+        guestControlsEnabled: Boolean = false,
         requireHostApproval: Boolean = false,
         initialTrack: Track? = null,
         initialQueue: List<Track> = emptyList(),
@@ -191,6 +193,8 @@ class JamRepository private constructor(context: Context) {
             joinTimeoutJob?.cancel()
             cloudPruneJob?.cancel()
             isCloudRelayClient = false
+            awaitingJoinAck = false
+            bestPingRttMs = Long.MAX_VALUE
             disconnectSocket()
             cloudRelay.stop(sendRoomEnded = false)
 
@@ -390,6 +394,8 @@ class JamRepository private constructor(context: Context) {
         joinTimeoutJob?.cancel()
         cloudPruneJob?.cancel()
         isCloudRelayClient = false
+        awaitingJoinAck = false
+        bestPingRttMs = Long.MAX_VALUE
 
         scope.launch {
             if (wasCloudGuest) {
@@ -456,7 +462,7 @@ class JamRepository private constructor(context: Context) {
         )
         if (sameTrack && samePlaying && sameQueue &&
             (now - state.stateTimestampMs) < 500L &&
-            kotlin.math.abs(positionMs - expectedPos) < 1_000L
+            kotlin.math.abs(positionMs - expectedPos) < 300L
         ) {
             return
         }
@@ -841,6 +847,8 @@ class JamRepository private constructor(context: Context) {
         pingJob?.cancel()
         joinTimeoutJob?.cancel()
         isCloudRelayClient = false
+        awaitingJoinAck = !isHost
+        bestPingRttMs = Long.MAX_VALUE
         disconnectSocket()
 
         _roomState.update {
@@ -939,6 +947,8 @@ class JamRepository private constructor(context: Context) {
         joinTimeoutJob?.cancel()
         disconnectSocket()
         isCloudRelayClient = true
+        awaitingJoinAck = true
+        bestPingRttMs = Long.MAX_VALUE
 
         val cleanCode = roomCode.trim().uppercase()
         _roomState.update {
@@ -1013,6 +1023,7 @@ class JamRepository private constructor(context: Context) {
             when (json.optString("type")) {
                 "WELCOME" -> {
                     joinTimeoutJob?.cancel()
+                    awaitingJoinAck = false
                     val serverNow = json.optLong("serverTimeMs", 0L)
                     val offset = if (serverNow > 0L) serverNow - System.currentTimeMillis() else _roomState.value.clockOffsetMs
                     _roomState.update {
@@ -1023,14 +1034,24 @@ class JamRepository private constructor(context: Context) {
                             errorMessage = null
                         )
                     }
-                    // Notify user that they successfully joined a Jam
+                    // Calibrate RTT clock offset right after join
                     if (!_roomState.value.isHost) {
+                        scope.launch {
+                            runCatching {
+                                sendJson(JSONObject().apply {
+                                    put("type", "PING")
+                                    put("userId", localUserId)
+                                    put("t1", System.currentTimeMillis())
+                                })
+                            }
+                        }
                         val hostName = _roomState.value.hostName.ifBlank { "Host" }
                         EchoNotificationManager.showJamEvent(appContext, "You joined $hostName's Jam session")
                     }
                 }
                 "JOIN_PENDING" -> {
                     joinTimeoutJob?.cancel()
+                    awaitingJoinAck = false
                     val pendingHost = json.optString("hostName", _roomState.value.hostName).ifBlank { "Host" }
                     _roomState.update {
                         it.copy(
@@ -1046,6 +1067,7 @@ class JamRepository private constructor(context: Context) {
                     val savedName = _roomState.value.localUserName
                     val wasGuest = !_roomState.value.isHost
                     isCloudRelayClient = false
+                    awaitingJoinAck = false
                     joinTimeoutJob?.cancel()
                     pingJob?.cancel()
                     disconnectSocket()
@@ -1063,9 +1085,21 @@ class JamRepository private constructor(context: Context) {
                 "PONG" -> {
                     val t1 = json.optLong("t1", 0L)
                     val serverTime = json.optLong("serverTimeMs", 0L)
+                    val t2 = System.currentTimeMillis()
                     if (t1 > 0L && serverTime > 0L) {
-                        val offset = JamProtocol.computeClockOffsetMs(t1, serverTime, System.currentTimeMillis())
-                        _roomState.update { it.copy(clockOffsetMs = offset) }
+                        val rtt = (t2 - t1).coerceAtLeast(0L)
+                        val sampleOffset = JamProtocol.computeClockOffsetMs(t1, serverTime, t2)
+                        val prevBest = bestPingRttMs
+                        if (prevBest == Long.MAX_VALUE || rtt <= prevBest * 2L) {
+                            if (rtt < prevBest) bestPingRttMs = rtt
+                            val prevOffset = _roomState.value.clockOffsetMs
+                            val smoothed = if (prevBest == Long.MAX_VALUE || prevOffset == 0L) {
+                                sampleOffset
+                            } else {
+                                (prevOffset + sampleOffset) / 2L
+                            }
+                            _roomState.update { it.copy(clockOffsetMs = smoothed) }
+                        }
                     }
                 }
                 "STATE_SYNC" -> handleStateSync(json)
@@ -1185,15 +1219,21 @@ class JamRepository private constructor(context: Context) {
 
         if (!cur.isHost && hostId != localUserId) {
             val isApprovedMember = participants.any { it.id == localUserId }
+            if (awaitingJoinAck && !isApprovedMember) {
+                // Ignore retained MQTT state snapshots until the host responds with WELCOME / JOIN_PENDING
+                return
+            }
             if (requireApproval && !isApprovedMember) {
                 if (pending.any { it.userId == localUserId }) {
                     joinTimeoutJob?.cancel()
+                    awaitingJoinAck = false
                     _roomState.update {
                         it.copy(status = JamConnectionStatus.AWAITING_APPROVAL, hostName = hostName, errorMessage = null)
                     }
                 }
                 return
             }
+            awaitingJoinAck = false
         }
         joinTimeoutJob?.cancel()
 

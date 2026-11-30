@@ -140,6 +140,7 @@ fun JamScreen(
     val playbackSpeed = musicController?.playbackSpeed?.collectAsState()?.value ?: 1.0f
 
     var displayNameInput by remember(state.localUserName) { mutableStateOf(state.localUserName) }
+    var allowGuestControls by remember { mutableStateOf(false) }
     var joinCodeInput by remember { mutableStateOf("") }
     var useCustomServer by remember { mutableStateOf(false) }
     var serverUrlInput by remember { mutableStateOf("") }
@@ -278,6 +279,19 @@ fun JamScreen(
                         placeholder = "Your display name",
                         capitalization = KeyboardCapitalization.Words,
                     )
+                    EchoGroupSection {
+                        switchRow(
+                            icon = Icons.Rounded.Tune,
+                            title = "Guests can control playback",
+                            checked = allowGuestControls,
+                            onCheckedChange = { allowGuestControls = it },
+                            subtitle = if (allowGuestControls) {
+                                "Joined friends can play, pause, skip & queue"
+                            } else {
+                                "Only you control playback; guests can add songs"
+                            },
+                        )
+                    }
                     EchoButton(
                         text = "Start a Jam",
                         onClick = {
@@ -285,6 +299,7 @@ fun JamScreen(
                             jamRepository.createRoom(
                                 serverUrl = if (useCustomServer) serverUrlInput else "",
                                 hostName = displayNameInput,
+                                guestControlsEnabled = allowGuestControls,
                                 initialTrack = activeTrack,
                                 initialQueue = playbackState?.queue.orEmpty(),
                                 initialQueueIndex = playbackState?.queueIndex ?: 0,
@@ -910,7 +925,7 @@ private fun JamNowPlayingCard(
                 onClick = onToggleVideo,
                 style = EchoIconButtonStyle.Tinted,
                 tint = if (state.isVideoEnabled) c.accent else c.textSecondary,
-                enabled = state.canControlPlayback || state.isVideoEnabled
+                enabled = state.canControlPlayback
             )
         }
 
