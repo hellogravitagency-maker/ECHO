@@ -41,11 +41,11 @@ jobs:
         working-directory: own-app
 
       - name: Run JVM Unit Tests
-        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" -Dkotlin.daemon.jvmargs="-Xmx2048m" testDebugUnitTest
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=512m" -Pkotlin.daemon.jvmargs="-Xmx2560m" testDebugUnitTest
         working-directory: own-app
 
       - name: Run Android Lint Analysis
-        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" lintRelease || true
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=512m" lintRelease || true
         working-directory: own-app
 
       - name: Restore Release Keystore
@@ -71,7 +71,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" -Dkotlin.daemon.jvmargs="-Xmx2048m" assembleRelease
+        run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=512m" -Pkotlin.daemon.jvmargs="-Xmx2560m" assembleRelease
         working-directory: own-app
 
       - name: Generate Checksums
