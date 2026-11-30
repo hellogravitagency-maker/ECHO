@@ -1,8 +1,7 @@
 package com.spotify.clone.ui.player
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
@@ -22,18 +21,19 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.util.lerp
+import com.spotify.clone.core.designsystem.EchoInsets
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoSpacing
+import com.spotify.clone.core.designsystem.LocalReducedMotion
+
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -89,33 +89,29 @@ internal class ChromeCollapseState(thresholdPx: Float) {
 
 internal val LocalChromeCollapse = staticCompositionLocalOf<ChromeCollapseState?> { null }
 
-private val ChromeCollapseSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-    visibilityThreshold = 0.001f,
-)
-
 @Composable
 internal fun rememberChromeCollapseState(enabled: Boolean): ChromeCollapseState {
-    val thresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
+    val thresholdPx = with(LocalDensity.current) { EchoSpacing.s6.toPx() }
     val state = remember { ChromeCollapseState(thresholdPx) }
-    LaunchedEffect(state, enabled) {
+    val reduced = LocalReducedMotion.current
+    LaunchedEffect(state, enabled, reduced) {
         state.expand()
         if (!enabled) {
             state.animatable.snapTo(0f)
             return@LaunchedEffect
         }
         snapshotFlow { state.collapsed }.collect { collapsed ->
-            launch { state.animatable.animateTo(if (collapsed) 1f else 0f, ChromeCollapseSpec) }
+            launch { state.animatable.animateTo(if (collapsed) 1f else 0f, if (reduced) tween(EchoMotion.ReducedMotionFade) else EchoMotion.Gentle) }
         }
     }
     return state
 }
 
-internal val CompactPillSize = 56.dp
-internal val CompactRowStartMargin = 14.dp
-internal val CompactRowBottomMargin = 12.dp
-internal val CompactRowGap = 8.dp
+// Compact state: the tab bar folds into one round pill at the start edge; the mini-player docks beside it.
+internal val CompactPillSize = EchoSpacing.artRowLarge
+internal val CompactRowStartMargin = EchoInsets.miniPlayerSideMargin
+internal val CompactRowBottomMargin = EchoSpacing.s2
+internal val CompactRowGap = EchoSpacing.s2
 
 private fun navBarFade(progress: Float) = (progress / 0.5f).coerceIn(0f, 1f)
 
@@ -163,34 +159,5 @@ internal fun Modifier.dockBesidePill(lift: Dp, progress: () -> Float): Modifier 
         val placeable = measurable.measure(constraints.offset(horizontal = -shiftX))
         layout(placeable.width + shiftX, (placeable.height - shiftY).coerceAtLeast(0)) {
             placeable.placeRelative(shiftX, 0)
-        }
-    }
-
-internal fun Modifier.collapseScale(compact: Float, progress: () -> Float): Modifier =
-    graphicsLayer {
-        scaleX = lerp(1f, compact, progress())
-        scaleY = scaleX
-    }
-
-internal fun Modifier.collapseSquare(expanded: Dp, compact: Dp, progress: () -> Float): Modifier =
-    layout { measurable, _ ->
-        val side = lerp(expanded.toPx(), compact.toPx(), progress()).roundToInt()
-        val placeable = measurable.measure(Constraints.fixed(side, side))
-        layout(side, side) { placeable.place(0, 0) }
-    }
-
-internal fun Modifier.collapseHeight(expanded: Dp, compact: Dp, progress: () -> Float): Modifier =
-    layout { measurable, constraints ->
-        val height = lerp(expanded.toPx(), compact.toPx(), progress()).roundToInt()
-        val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-        layout(placeable.width, height) { placeable.place(0, 0) }
-    }
-
-internal fun Modifier.collapseVerticalPadding(expanded: Dp, compact: Dp, progress: () -> Float): Modifier =
-    layout { measurable, constraints ->
-        val pad = lerp(expanded.toPx(), compact.toPx(), progress()).roundToInt()
-        val placeable = measurable.measure(constraints.offset(vertical = -2 * pad))
-        layout(placeable.width, constraints.constrainHeight(placeable.height + 2 * pad)) {
-            placeable.place(0, pad)
         }
     }

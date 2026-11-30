@@ -1,31 +1,21 @@
 package com.spotify.clone.ui.podcast
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Podcasts
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,27 +24,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.compose.ui.platform.LocalDensity
 import com.spotify.clone.core.data.SampleCatalog
-import com.spotify.clone.core.designsystem.AppleEmptyState
-import com.spotify.clone.core.designsystem.AppleSectionHeader
-import com.spotify.clone.core.designsystem.EchoFilterChip
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoSpacing
-import com.spotify.clone.core.designsystem.LocalAppTheme
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.resolvedBackground
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoArtworkImage
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoDivider
+import com.spotify.clone.core.designsystem.EchoEmptyState
+import com.spotify.clone.core.designsystem.EchoNavBar
+import com.spotify.clone.core.designsystem.EchoRow
+import com.spotify.clone.core.designsystem.EchoShelfHeader
 import com.spotify.clone.core.model.Track
-import com.spotify.clone.ui.common.AppleGlassHeader
 import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
@@ -175,13 +159,14 @@ fun PodcastsScreen(
         PodcastProgressStore.init(context)
     }
 
+    val s = Echo.spacing
     val progressMap by PodcastProgressStore.progressMap.collectAsState()
     val subscribedIds by PodcastProgressStore.subscribedShowIds.collectAsState()
-    val activeTheme = LocalAppTheme.current
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val bgColor = activeTheme.resolvedBackground(isDarkMode)
-    val navBottomPadding = safeDrawingBottomPadding()
-    val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
+    val listState = rememberLazyListState()
+    val collapsePx = with(LocalDensity.current) { s.s9.toPx() }
+    val progress = remember(listState, collapsePx) {
+        { if (listState.firstVisibleItemIndex == 0) (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f) else 1f }
+    }
 
     val categories = remember { listOf("All") + PodcastCatalog.shows.map { it.category }.distinct() }
     var selectedCategory by remember { mutableStateOf("All") }
@@ -203,179 +188,104 @@ fun PodcastsScreen(
     }
 
     GlassHeaderLayout(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgColor),
-        header = { headerModifier ->
-            AppleGlassHeader(
-                title = "Podcasts",
-                subtitle = "Shows & in-progress episodes",
-                onBack = onBack,
-                modifier = headerModifier,
-            )
-        },
+        modifier = modifier.fillMaxSize().background(Echo.colors.bg),
+        header = { EchoNavBar(title = "Podcasts", onBack = onBack, progress = progress, modifier = it) },
     ) { topInset ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = topInset + 10.dp,
-                bottom = miniPlayerClearance + navBottomPadding + 24.dp,
+                top = topInset,
+                bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + s.s6,
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            item(key = "pod_title") {
+                Text(
+                    "Podcasts",
+                    style = Echo.type.largeTitle,
+                    color = Echo.colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = s.screenMargin),
+                )
+            }
+
             item(key = "pod_cats") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = EchoSpacing.screenHorizontalMargin),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = s.screenMargin),
+                    horizontalArrangement = Arrangement.spacedBy(s.s2),
                 ) {
-                    categories.forEach { cat ->
-                        EchoFilterChip(
-                            text = cat,
-                            isSelected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat }
-                        )
+                    items(categories, key = { it }) { cat ->
+                        EchoChip(cat, selectedCategory == cat, { selectedCategory = cat })
                     }
                 }
             }
 
             if (inProgressEpisodes.isNotEmpty()) {
                 item(key = "pod_continue") {
+                    EchoShelfHeader("Continue Listening", modifier = Modifier.padding(top = s.s5))
+                }
+                items(inProgressEpisodes, key = { "cont_${it.second.id}" }) { (show, ep, prog) ->
+                    val minsLeft = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L)
                     Column {
-                        AppleSectionHeader(title = "Continue Listening")
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = EchoSpacing.screenHorizontalMargin),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(inProgressEpisodes, key = { it.second.id }) { (show, ep, prog) ->
-                                val minsLeft = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L)
-                                Surface(
-                                    modifier = Modifier
-                                        .width(248.dp)
-                                        .clip(RoundedCornerShape(EchoRadius.lg))
-                                        .clickable { onShowClick(show.id) },
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = RoundedCornerShape(EchoRadius.lg)
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(
-                                            text = show.title,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = ep.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "${minsLeft}m left",
-                                            style = MaterialTheme.typography.labelSmall.tabularFigures(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        LinearProgressIndicator(
-                                            progress = { prog.fraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(4.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        EchoRow(
+                            leading = {
+                                EchoArtworkImage(
+                                    imageUrl = show.coverUrl,
+                                    contentDescription = null,
+                                    seedKey = show.title,
+                                    modifier = Modifier.size(s.artRow),
+                                    cornerRadius = Echo.radius.r8,
+                                )
+                            },
+                            title = ep.title,
+                            subtitle = "${show.title} · ${minsLeft}m left",
+                            showSeparator = false,
+                            onClick = { onShowClick(show.id) },
+                        )
+                        LinearProgressIndicator(
+                            progress = { prog.fraction },
+                            color = Echo.colors.accent,
+                            trackColor = Echo.colors.fill,
+                            modifier = Modifier
+                                .padding(start = s.trackHairlineInset, end = s.screenMargin, bottom = s.s2)
+                                .fillMaxWidth()
+                                .height(s.s1 - s.hairline * 2)
+                                .clip(Echo.shapes.pill),
+                        )
+                        EchoDivider(s.trackHairlineInset)
                     }
                 }
             }
 
             item(key = "pod_shows_header") {
-                AppleSectionHeader(title = "Featured Shows")
+                EchoShelfHeader("Featured Shows", modifier = Modifier.padding(top = s.s5))
             }
 
             if (filteredShows.isEmpty()) {
                 item(key = "pod_empty") {
-                    AppleEmptyState(
+                    EchoEmptyState(
                         icon = Icons.Rounded.Podcasts,
                         title = "No shows in this category",
-                        subtitle = "Try selecting All to browse every podcast show.",
-                        actionLabel = "Show All",
-                        onAction = { selectedCategory = "All" },
+                        message = "Try selecting All to browse every podcast show.",
+                        action = EchoAction("Show All", { selectedCategory = "All" }),
                     )
                 }
             } else {
                 items(filteredShows, key = { it.id }) { show ->
-                    val isSubscribed = show.id in subscribedIds
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = EchoSpacing.screenHorizontalMargin)
-                            .clip(RoundedCornerShape(EchoRadius.lg))
-                            .clickable { onShowClick(show.id) },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(EchoRadius.lg)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = show.coverUrl,
-                                contentDescription = show.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                    val following = if (show.id in subscribedIds) " · Following" else ""
+                    EchoRow(
+                        leading = {
+                            EchoArtworkImage(
+                                imageUrl = show.coverUrl,
+                                contentDescription = null,
+                                seedKey = show.title,
+                                modifier = Modifier.size(s.artRowLarge),
+                                cornerRadius = Echo.radius.r8,
                             )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = show.category.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (isSubscribed) {
-                                        Text(
-                                            text = "• Following",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = show.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${show.host} • ${show.episodes.size} episodes",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+                        },
+                        title = show.title,
+                        subtitle = "${show.category}$following · ${show.host} · ${show.episodes.size} episodes",
+                        onClick = { onShowClick(show.id) },
+                    )
                 }
             }
         }

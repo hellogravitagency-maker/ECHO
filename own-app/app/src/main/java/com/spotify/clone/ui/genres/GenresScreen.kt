@@ -2,34 +2,19 @@ package com.spotify.clone.ui.genres
 
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,40 +26,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import com.spotify.clone.core.data.AudioRepository
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoSpacing
-import com.spotify.clone.core.designsystem.LocalAppTheme
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.resolvedBackground
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoActionPair
+import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoIconButtonStyle
+import com.spotify.clone.core.designsystem.EchoNavBar
+import com.spotify.clone.core.designsystem.EchoTints
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.recommendation.GenreAlbumCreator
-import com.spotify.clone.ui.common.AppleGlassHeader
 import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
+import com.spotify.clone.ui.components.CategoryCard
+import com.spotify.clone.ui.components.CategoryItem
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-private val genreGradients = listOf(
-    listOf(Color(0xFF8E2DE2), Color(0xFF4A00E0)),
-    listOf(Color(0xFFE1306C), Color(0xFF833AB4)),
-    listOf(Color(0xFF1DB954), Color(0xFF0E7490)),
-    listOf(Color(0xFFFF512F), Color(0xFFDD2476)),
-    listOf(Color(0xFF2193B0), Color(0xFF6DD5ED)),
-    listOf(Color(0xFFCC2B5E), Color(0xFF753A88)),
-    listOf(Color(0xFF42275A), Color(0xFF734B6D)),
-    listOf(Color(0xFF134E5E), Color(0xFF71B280))
-)
 
 @Composable
 fun GenresScreen(
@@ -104,150 +78,91 @@ fun GenresScreen(
         )
     }
 
-    val activeTheme = LocalAppTheme.current
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val bgColor = activeTheme.resolvedBackground(isDarkMode)
-    val navBottomPadding = safeDrawingBottomPadding()
-    val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
+    val s = Echo.spacing
+    val gridState = rememberLazyGridState()
+    val collapsePx = with(LocalDensity.current) { s.s9.toPx() }
+    val progress = remember(gridState, collapsePx) {
+        { if (gridState.firstVisibleItemIndex == 0) (gridState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f) else 1f }
+    }
+    val bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + s.s6
 
     GlassHeaderLayout(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgColor),
-        header = { headerModifier ->
-            AppleGlassHeader(
-                title = "Genre Player & Albums",
-                subtitle = "Play same-genre songs or build max-song albums",
-                onBack = onBack,
-                modifier = headerModifier,
-            )
-        },
+        modifier = modifier.fillMaxSize().background(Echo.colors.bg),
+        header = { EchoNavBar(title = "Genres", onBack = onBack, progress = progress, modifier = it) },
     ) { topInset ->
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
+            state = gridState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = EchoSpacing.screenHorizontalMargin,
-                end = EchoSpacing.screenHorizontalMargin,
-                top = topInset + 8.dp,
-                bottom = miniPlayerClearance + navBottomPadding + 24.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = s.screenMargin, end = s.screenMargin, top = topInset, bottom = bottom),
+            horizontalArrangement = Arrangement.spacedBy(s.s3),
+            verticalArrangement = Arrangement.spacedBy(s.s3),
         ) {
+            item(key = "title", span = { GridItemSpan(2) }) {
+                Text(
+                    "Genres",
+                    style = Echo.type.largeTitle,
+                    color = Echo.colors.textPrimary,
+                    modifier = Modifier.padding(bottom = s.s2).semantics { heading() },
+                )
+            }
             item(key = "played_genre_studio", span = { GridItemSpan(2) }) {
-                Surface(
-                    shape = RoundedCornerShape(EchoRadius.lg),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Detected from Played Songs: ${detectedGenre.displayName}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Text(
-                            text = "Plays endless tracks in the same genre or builds a full Library Album packed with max ${detectedGenre.shortLabel} songs.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    val playedGenre = musicController.playPlayedSongsSameGenre()
+                Column(verticalArrangement = Arrangement.spacedBy(s.s3), modifier = Modifier.padding(bottom = s.s2)) {
+                    Text(
+                        "Detected from played songs: ${detectedGenre.displayName}",
+                        style = Echo.type.headline,
+                        color = Echo.colors.textPrimary,
+                    )
+                    Text(
+                        "Plays endless tracks in the same genre or builds a full Library Album packed with max ${detectedGenre.shortLabel} songs.",
+                        style = Echo.type.footnote,
+                        color = Echo.colors.textSecondary,
+                    )
+                    EchoActionPair(
+                        primary = EchoAction("Play Genre", {
+                            val playedGenre = musicController.playPlayedSongsSameGenre()
+                            Toast.makeText(context, "Playing ${playedGenre.displayName} Queue", Toast.LENGTH_SHORT).show()
+                        }, Icons.Rounded.PlayArrow),
+                        secondary = EchoAction(if (creatingGenreId == detectedGenre.id) "Building..." else "Max Album", {
+                            if (creatingGenreId == null) {
+                                creatingGenreId = detectedGenre.id
+                                scope.launch {
+                                    val result = repository.createGenreAlbum(
+                                        targetGenre = detectedGenre,
+                                        seedTrack = playbackState.currentTrack
+                                    )
+                                    creatingGenreId = null
+                                    if (result.album.tracks.isNotEmpty()) {
+                                        musicController.playTrack(result.album.tracks.first(), result.album.tracks)
+                                    }
                                     Toast.makeText(
                                         context,
-                                        "Playing ${playedGenre.displayName} Queue",
-                                        Toast.LENGTH_SHORT
+                                        "Created \"${result.album.name}\" (${result.addedCount} songs)",
+                                        Toast.LENGTH_LONG
                                     ).show()
-                                },
-                                shape = RoundedCornerShape(EchoRadius.pill),
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Play Genre", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    if (creatingGenreId == null) {
-                                        creatingGenreId = detectedGenre.id
-                                        scope.launch {
-                                            val result = repository.createGenreAlbum(
-                                                targetGenre = detectedGenre,
-                                                seedTrack = playbackState.currentTrack
-                                            )
-                                            creatingGenreId = null
-                                            if (result.album.tracks.isNotEmpty()) {
-                                                musicController.playTrack(result.album.tracks.first(), result.album.tracks)
-                                            }
-                                            Toast.makeText(
-                                                context,
-                                                "Created \"${result.album.name}\" (${result.addedCount} songs)",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                enabled = creatingGenreId == null,
-                                shape = RoundedCornerShape(EchoRadius.pill),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (creatingGenreId == detectedGenre.id) "Building..." else "Max Album",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+                        }, Icons.Rounded.Add),
+                    )
                 }
             }
 
-            itemsIndexed(genres, key = { _, g -> g.id }) { index, genre ->
-                val colors = genreGradients[index % genreGradients.size]
-                val isBuildingThis = creatingGenreId == genre.id
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(114.dp)
-                        .clip(RoundedCornerShape(EchoRadius.md))
-                        .background(Brush.linearGradient(colors))
-                        .clickable {
-                            musicController.playGenreRadio(genre)
-                            Toast.makeText(
-                                context,
-                                "Starting ${genre.displayName} Player",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        .padding(14.dp)
-                ) {
-                    Surface(
-                        onClick = {
-                            if (creatingGenreId == null) {
+            items(genres, key = { it.id }) { genre ->
+                CategoryCard(
+                    category = CategoryItem(genre.id, genre.shortLabel, EchoTints.forKey(genre.id)),
+                    subtitle = genre.displayName,
+                    onClick = {
+                        musicController.playGenreRadio(genre)
+                        Toast.makeText(context, "Starting ${genre.displayName} Player", Toast.LENGTH_SHORT).show()
+                    },
+                    action = {
+                        EchoIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Save ${genre.displayName} as album",
+                            style = EchoIconButtonStyle.OnArt,
+                            enabled = creatingGenreId == null,
+                            modifier = Modifier.align(Alignment.TopEnd),
+                            onClick = {
                                 creatingGenreId = genre.id
                                 scope.launch {
                                     val result = repository.createGenreAlbum(
@@ -261,40 +176,10 @@ fun GenresScreen(
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
-                            }
-                        },
-                        shape = RoundedCornerShape(EchoRadius.pill),
-                        color = Color.Black.copy(alpha = 0.38f),
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    ) {
-                        Text(
-                            text = if (isBuildingThis) "Building..." else "+ Album",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            },
                         )
-                    }
-
-                    Column(modifier = Modifier.align(Alignment.BottomStart)) {
-                        Text(
-                            text = genre.shortLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = genre.displayName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                    },
+                )
             }
         }
     }

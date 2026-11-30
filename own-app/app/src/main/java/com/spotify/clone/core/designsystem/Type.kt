@@ -3,6 +3,8 @@
 package com.spotify.clone.core.designsystem
 
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -13,279 +15,203 @@ import androidx.compose.ui.unit.sp
 import com.spotify.clone.R
 
 /**
- * Google Sans Flex variable font bundled in res/font/google_sans_flex.ttf,
- * matching LastWave's optical-size, width, weight, and roundness axis tuning.
+ * Inter Variable (SIL OFL 1.1, see assets/licenses/Inter-OFL.txt), res/font/inter_variable.ttf.
+ * Axes: wght 100-900, opsz 14-32. Indic scripts fall back to the system font automatically
+ * because Inter has no glyphs for them.
  */
-private fun gsFlex(
-    weight: Float,
-    width: Float = 100f,
-    round: Float = 0f,
-    opticalSize: Float,
-    grade: Float = 0f,
-): FontFamily = FontFamily(
-    Font(
-        R.font.google_sans_flex,
-        weight = when {
-            weight >= 700f -> FontWeight.Bold
-            weight >= 600f -> FontWeight.SemiBold
-            weight >= 500f -> FontWeight.Medium
-            else -> FontWeight.Normal
-        },
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(weight.toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", round),
-            FontVariation.Setting("opsz", opticalSize),
-            FontVariation.Setting("GRAD", grade),
-        ),
+private val interFamilyCache = HashMap<String, FontFamily>()
+
+private fun interFont(slot: FontWeight, wght: Int, opticalSize: Float): Font = Font(
+    R.font.inter_variable,
+    weight = slot,
+    variationSettings = FontVariation.Settings(
+        FontVariation.weight(wght.coerceIn(100, 900)),
+        FontVariation.Setting("opsz", opticalSize.coerceIn(14f, 32f)),
     ),
 )
+
+/** Family mapping the usual weight slots to wght values at one optical size. */
+private fun interFamily(opticalSize: Float): FontFamily {
+    val key = "std:${opticalSize.toInt()}"
+    return synchronized(interFamilyCache) {
+        interFamilyCache.getOrPut(key) {
+            FontFamily(
+                interFont(FontWeight.Normal, 400, opticalSize),
+                interFont(FontWeight.Medium, 500, opticalSize),
+                interFont(FontWeight.SemiBold, 600, opticalSize),
+                interFont(FontWeight.Bold, 700, opticalSize),
+            )
+        }
+    }
+}
 
 const val BOLD_FONT_BOOST = 120f
 const val REGULAR_FONT_TRIM = -60f
 
-private fun lyricsFamilyWithWeights(
-    boldWeight: Float,
-    extraBoldWeight: Float,
-    width: Float = 100f,
-    opticalSize: Float,
-): FontFamily = FontFamily(
-    Font(
-        R.font.google_sans_flex,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight((boldWeight - 200f).toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", 0f),
-            FontVariation.Setting("opsz", opticalSize),
-        ),
-    ),
-    Font(
-        R.font.google_sans_flex,
-        weight = FontWeight.SemiBold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight((boldWeight - 80f).toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", 0f),
-            FontVariation.Setting("opsz", opticalSize),
-        ),
-    ),
-    Font(
-        R.font.google_sans_flex,
-        weight = FontWeight.Bold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(boldWeight.toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", 0f),
-            FontVariation.Setting("opsz", opticalSize),
-        ),
-    ),
-    Font(
-        R.font.google_sans_flex,
-        weight = FontWeight.ExtraBold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(extraBoldWeight.toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", 0f),
-            FontVariation.Setting("opsz", opticalSize),
-        ),
-    ),
-    Font(
-        R.font.google_sans_flex,
-        weight = FontWeight.Black,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight((extraBoldWeight + 50f).toInt().coerceIn(1, 1000)),
-            FontVariation.width(width),
-            FontVariation.Setting("ROND", 0f),
-            FontVariation.Setting("opsz", opticalSize),
-        ),
-    ),
+/** Lyrics families: full weight ladder at a fixed optical size. [boost] shifts wght upward. */
+private fun lyricsFamily(base: Int, opticalSize: Float, boost: Int): FontFamily {
+    val key = "lyr:$base:${opticalSize.toInt()}:$boost"
+    return synchronized(interFamilyCache) {
+        interFamilyCache.getOrPut(key) {
+            fun f(slot: FontWeight, wght: Int) = interFont(slot, wght + boost, opticalSize)
+            FontFamily(
+                f(FontWeight.Normal, base - 200),
+                f(FontWeight.SemiBold, base - 80),
+                f(FontWeight.Bold, base),
+                f(FontWeight.ExtraBold, base + 80),
+                f(FontWeight.Black, base + 130),
+            )
+        }
+    }
+}
+
+fun lyricsLeadFontFamily(bold: Boolean): FontFamily = lyricsFamily(700, 32f, if (bold) 60 else 0)
+fun lyricsBackingFontFamily(bold: Boolean): FontFamily = lyricsFamily(600, 24f, if (bold) 60 else 0)
+fun lyricsSubLineFontFamily(bold: Boolean): FontFamily = lyricsFamily(560, 16f, if (bold) 60 else 0)
+
+// --------------------------------------------------------------------------------------------
+// Roles (spec 3.2)
+// --------------------------------------------------------------------------------------------
+
+@Immutable
+data class EchoType(
+    /** Stats hero numerals only (tabular). */
+    val display: TextStyle,
+    /** Screen titles (collapse on scroll). */
+    val largeTitle: TextStyle,
+    /** Detail-page title, onboarding title. */
+    val title1: TextStyle,
+    /** Shelf header, sheet hero. */
+    val title2: TextStyle,
+    /** Feature-card title, NP artist. */
+    val title3: TextStyle,
+    /** Buttons, nav bar title, row emphasis. */
+    val headline: TextStyle,
+    /** Row title (use 500), long text. */
+    val body: TextStyle,
+    /** Secondary paragraphs. */
+    val callout: TextStyle,
+    /** Row subtitle, card title (500). */
+    val subhead: TextStyle,
+    /** Captions, footers, metadata. */
+    val footnote: TextStyle,
+    /** Badges, eyebrow (caps +0.5 tracking). */
+    val caption1: TextStyle,
+    /** Tab labels. */
+    val caption2: TextStyle,
+    /** NP track title (marquee). */
+    val nowPlayingTitle: TextStyle,
+    /** Active and inactive lyric lines. */
+    val lyric: TextStyle,
+    /** Backing vocals. */
+    val lyricBacking: TextStyle,
+    /** Translation / romanisation. */
+    val lyricSub: TextStyle,
 )
 
-private val LyricsLeadFontFamily: FontFamily = lyricsFamilyWithWeights(760f, 850f, opticalSize = 40f)
-private val LyricsBackingFontFamily: FontFamily = lyricsFamilyWithWeights(700f, 780f, opticalSize = 24f)
-private val LyricsSubLineFontFamily: FontFamily = gsFlex(560f, opticalSize = 16f)
-private val LyricsLeadBoldFontFamily: FontFamily = lyricsFamilyWithWeights(
-    (760f + BOLD_FONT_BOOST).coerceAtMost(1000f),
-    (850f + BOLD_FONT_BOOST).coerceAtMost(1000f),
-    opticalSize = 40f,
-)
-private val LyricsBackingBoldFontFamily: FontFamily = lyricsFamilyWithWeights(
-    (700f + BOLD_FONT_BOOST).coerceAtMost(1000f),
-    (780f + BOLD_FONT_BOOST).coerceAtMost(1000f),
-    opticalSize = 24f,
-)
-private val LyricsSubLineBoldFontFamily: FontFamily = gsFlex(
-    (560f + BOLD_FONT_BOOST).coerceAtMost(1000f),
-    opticalSize = 16f,
-)
-
-fun lyricsLeadFontFamily(bold: Boolean): FontFamily = if (bold) LyricsLeadBoldFontFamily else LyricsLeadFontFamily
-fun lyricsBackingFontFamily(bold: Boolean): FontFamily = if (bold) LyricsBackingBoldFontFamily else LyricsBackingFontFamily
-fun lyricsSubLineFontFamily(bold: Boolean): FontFamily = if (bold) LyricsSubLineBoldFontFamily else LyricsSubLineFontFamily
-
-private fun buildEchoTypography(boost: Float): Typography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = gsFlex((740f + boost).coerceAtMost(1000f), 102f, 12f, 57f),
-        fontWeight = if (boost > 0f) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 57.sp,
-        lineHeight = 62.sp,
-        letterSpacing = (-0.8).sp,
-        color = Color.Unspecified,
-    ),
-    displayMedium = TextStyle(
-        fontFamily = gsFlex((720f + boost).coerceAtMost(1000f), 102f, 10f, 45f),
-        fontWeight = if (boost > 0f) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 42.sp,
-        lineHeight = 48.sp,
-        letterSpacing = (-0.6).sp,
-        color = Color.Unspecified,
-    ),
-    displaySmall = TextStyle(
-        fontFamily = gsFlex((700f + boost).coerceAtMost(1000f), 102f, 8f, 36f),
-        fontWeight = if (boost > 0f) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.45).sp,
-        color = Color.Unspecified,
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = gsFlex((720f + boost).coerceAtMost(1000f), 101f, 8f, 32f),
-        fontWeight = if (boost > 0f) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 31.sp,
-        lineHeight = 37.sp,
-        letterSpacing = (-0.4).sp,
-        color = Color.Unspecified,
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = gsFlex((700f + boost).coerceAtMost(1000f), 101f, 6f, 28f),
-        fontWeight = if (boost > 0f) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.3).sp,
-        color = Color.Unspecified,
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = gsFlex((680f + boost).coerceAtMost(1000f), 100f, 6f, 24f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.25).sp,
-        color = Color.Unspecified,
-    ),
-    titleLarge = TextStyle(
-        fontFamily = gsFlex((640f + boost).coerceAtMost(1000f), 100f, 4f, 22f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 21.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp,
-        color = Color.Unspecified,
-    ),
-    titleMedium = TextStyle(
-        fontFamily = gsFlex((600f + boost).coerceAtMost(1000f), 100f, 4f, 16f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = (-0.1).sp,
-        color = Color.Unspecified,
-    ),
-    titleSmall = TextStyle(
-        fontFamily = gsFlex((580f + boost).coerceAtMost(1000f), 100f, 2f, 14f),
-        fontWeight = if (boost > 0f) FontWeight.SemiBold else FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.sp,
-        color = Color.Unspecified,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = gsFlex((440f + boost).coerceAtMost(1000f), 100f, 0f, 16f),
-        fontWeight = if (boost > 0f) FontWeight.Medium else FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 23.sp,
-        letterSpacing = 0.sp,
-        color = Color.Unspecified,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = gsFlex((430f + boost).coerceAtMost(1000f), 100f, 0f, 15f),
-        fontWeight = if (boost > 0f) FontWeight.Medium else FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
-        letterSpacing = 0.sp,
-        color = Color.Unspecified,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = gsFlex((420f + boost).coerceAtMost(1000f), 100f, 0f, 13f),
-        fontWeight = if (boost > 0f) FontWeight.Medium else FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 0.sp,
-        color = Color.Unspecified,
-    ),
-    labelLarge = TextStyle(
-        fontFamily = gsFlex((640f + boost).coerceAtMost(1000f), 100f, 8f, 14f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        letterSpacing = 0.1.sp,
-        color = Color.Unspecified,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = gsFlex((620f + boost).coerceAtMost(1000f), 100f, 6f, 12f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
-        color = Color.Unspecified,
-    ),
-    labelSmall = TextStyle(
-        fontFamily = gsFlex((600f + boost).coerceAtMost(1000f), 100f, 6f, 11f),
-        fontWeight = if (boost > 0f) FontWeight.Bold else FontWeight.SemiBold,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.1.sp,
-        color = Color.Unspecified,
-    ),
-)
-
-val EchoTypography: Typography = buildEchoTypography(REGULAR_FONT_TRIM)
-val EchoBoldTypography: Typography = buildEchoTypography(BOLD_FONT_BOOST)
-
-val SystemTypography: Typography = Typography(
-    displayLarge = EchoTypography.displayLarge.copy(fontFamily = FontFamily.Default),
-    displayMedium = EchoTypography.displayMedium.copy(fontFamily = FontFamily.Default),
-    displaySmall = EchoTypography.displaySmall.copy(fontFamily = FontFamily.Default),
-    headlineLarge = EchoTypography.headlineLarge.copy(fontFamily = FontFamily.Default),
-    headlineMedium = EchoTypography.headlineMedium.copy(fontFamily = FontFamily.Default),
-    headlineSmall = EchoTypography.headlineSmall.copy(fontFamily = FontFamily.Default),
-    titleLarge = EchoTypography.titleLarge.copy(fontFamily = FontFamily.Default),
-    titleMedium = EchoTypography.titleMedium.copy(fontFamily = FontFamily.Default),
-    titleSmall = EchoTypography.titleSmall.copy(fontFamily = FontFamily.Default),
-    bodyLarge = EchoTypography.bodyLarge.copy(fontFamily = FontFamily.Default),
-    bodyMedium = EchoTypography.bodyMedium.copy(fontFamily = FontFamily.Default),
-    bodySmall = EchoTypography.bodySmall.copy(fontFamily = FontFamily.Default),
-    labelLarge = EchoTypography.labelLarge.copy(fontFamily = FontFamily.Default),
-    labelMedium = EchoTypography.labelMedium.copy(fontFamily = FontFamily.Default),
-    labelSmall = EchoTypography.labelSmall.copy(fontFamily = FontFamily.Default),
-)
-
-val SystemBoldTypography: Typography = Typography(
-    displayLarge = EchoBoldTypography.displayLarge.copy(fontFamily = FontFamily.Default),
-    displayMedium = EchoBoldTypography.displayMedium.copy(fontFamily = FontFamily.Default),
-    displaySmall = EchoBoldTypography.displaySmall.copy(fontFamily = FontFamily.Default),
-    headlineLarge = EchoBoldTypography.headlineLarge.copy(fontFamily = FontFamily.Default),
-    headlineMedium = EchoBoldTypography.headlineMedium.copy(fontFamily = FontFamily.Default),
-    headlineSmall = EchoBoldTypography.headlineSmall.copy(fontFamily = FontFamily.Default),
-    titleLarge = EchoBoldTypography.titleLarge.copy(fontFamily = FontFamily.Default),
-    titleMedium = EchoBoldTypography.titleMedium.copy(fontFamily = FontFamily.Default),
-    titleSmall = EchoBoldTypography.titleSmall.copy(fontFamily = FontFamily.Default),
-    bodyLarge = EchoBoldTypography.bodyLarge.copy(fontFamily = FontFamily.Default),
-    bodyMedium = EchoBoldTypography.bodyMedium.copy(fontFamily = FontFamily.Default),
-    bodySmall = EchoBoldTypography.bodySmall.copy(fontFamily = FontFamily.Default),
-    labelLarge = EchoBoldTypography.labelLarge.copy(fontFamily = FontFamily.Default),
-    labelMedium = EchoBoldTypography.labelMedium.copy(fontFamily = FontFamily.Default),
-    labelSmall = EchoBoldTypography.labelSmall.copy(fontFamily = FontFamily.Default),
-)
+/** wght +100 up to 700. */
+fun TextStyle.emphasized(): TextStyle {
+    val w = (fontWeight?.weight ?: 400)
+    return copy(fontWeight = FontWeight((w + 100).coerceAtMost(700)))
+}
 
 fun TextStyle.tabularFigures(): TextStyle = copy(fontFeatureSettings = "tnum")
+fun TextStyle.tabular(): TextStyle = tabularFigures()
 
-val SpotifyTypography = EchoTypography
+/** Eyebrow / grouped-list header: caption1 with +0.5 tracking (use with uppercase text). */
+fun TextStyle.eyebrow(): TextStyle = copy(letterSpacing = 0.5.sp)
+
+private fun boldStep(w: Int, bold: Boolean): Int = if (!bold) w else when (w) {
+    400 -> 500
+    500 -> 600
+    600 -> 700
+    else -> w
+}
+
+private fun style(
+    useInter: Boolean,
+    bold: Boolean,
+    size: Float,
+    weight: Int,
+    tracking: Float,
+    lineHeight: Float,
+    opsz: Float = size,
+): TextStyle {
+    val w = boldStep(weight, bold)
+    return TextStyle(
+        fontFamily = if (useInter) interFamily(opsz.coerceIn(14f, 32f)) else FontFamily.Default,
+        fontWeight = FontWeight(w),
+        fontSize = size.sp,
+        lineHeight = lineHeight.sp,
+        letterSpacing = tracking.sp,
+        color = Color.Unspecified,
+    )
+}
+
+fun buildEchoType(useInter: Boolean = true, bold: Boolean = false): EchoType {
+    fun s(size: Float, w: Int, tr: Float, lh: Float, opsz: Float = size) =
+        style(useInter, bold, size, w, tr, lh, opsz)
+    return EchoType(
+        display = s(48f, 700, -1.00f, 52f),
+        largeTitle = s(34f, 700, -0.74f, 41f),
+        title1 = s(28f, 700, -0.59f, 34f),
+        title2 = s(22f, 600, -0.40f, 28f),
+        title3 = s(20f, 600, -0.33f, 25f),
+        headline = s(17f, 600, -0.22f, 22f),
+        body = s(17f, 400, -0.22f, 22f),
+        callout = s(16f, 400, -0.18f, 21f),
+        subhead = s(15f, 400, -0.13f, 20f),
+        footnote = s(13f, 400, -0.04f, 18f),
+        caption1 = s(12f, 500, 0.00f, 16f),
+        caption2 = s(11f, 500, 0.05f, 13f),
+        nowPlayingTitle = s(24f, 700, -0.50f, 29f),
+        lyric = s(32f, 700, -0.60f, 40f),
+        lyricBacking = s(22f, 600, -0.40f, 28f),
+        lyricSub = s(15f, 500, -0.13f, 20f),
+    )
+}
+
+private fun EchoType.toMaterialTypography(): Typography = Typography(
+    displayLarge = display,
+    displayMedium = largeTitle,
+    displaySmall = title1,
+    headlineLarge = title2,
+    headlineMedium = title3,
+    headlineSmall = headline,
+    titleLarge = title2,
+    titleMedium = headline,
+    titleSmall = subhead.copy(fontWeight = FontWeight.SemiBold),
+    bodyLarge = body,
+    bodyMedium = subhead,
+    bodySmall = footnote,
+    labelLarge = subhead.copy(fontWeight = FontWeight.SemiBold),
+    labelMedium = footnote.copy(fontWeight = FontWeight.SemiBold),
+    labelSmall = caption1,
+)
+
+private val EchoTypeRegular: EchoType by lazy { buildEchoType(useInter = true, bold = false) }
+private val EchoTypeBold: EchoType by lazy { buildEchoType(useInter = true, bold = true) }
+private val EchoTypeSystem: EchoType by lazy { buildEchoType(useInter = false, bold = false) }
+private val EchoTypeSystemBold: EchoType by lazy { buildEchoType(useInter = false, bold = true) }
+
+/** Role set for the user's font settings: [useAppFont] on = Inter, off = system font. */
+fun echoTypeFor(useAppFont: Boolean, bold: Boolean): EchoType = when {
+    useAppFont && bold -> EchoTypeBold
+    useAppFont -> EchoTypeRegular
+    bold -> EchoTypeSystemBold
+    else -> EchoTypeSystem
+}
+
+fun echoTypographyFor(useAppFont: Boolean, bold: Boolean): Typography =
+    echoTypeFor(useAppFont, bold).toMaterialTypography()
+
+val LocalEchoType = compositionLocalOf { echoTypeFor(useAppFont = true, bold = false) }
+
+// ---- Legacy M3 typography values (kept compiling) ----
+val EchoTypography: Typography by lazy { echoTypographyFor(useAppFont = true, bold = false) }
+val EchoBoldTypography: Typography by lazy { echoTypographyFor(useAppFont = true, bold = true) }
+val SystemTypography: Typography by lazy { echoTypographyFor(useAppFont = false, bold = false) }
+val SystemBoldTypography: Typography by lazy { echoTypographyFor(useAppFont = false, bold = true) }
+
+@Deprecated("Brand leak; use EchoTypography or Echo.type", ReplaceWith("EchoTypography"))
+val SpotifyTypography: Typography get() = EchoTypography

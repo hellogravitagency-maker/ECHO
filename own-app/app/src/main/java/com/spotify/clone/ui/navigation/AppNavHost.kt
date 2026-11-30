@@ -3,10 +3,17 @@ package com.spotify.clone.ui.navigation
 import android.content.Intent
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +50,12 @@ import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.update.AppUpdateManager
 import com.spotify.clone.core.update.UpdateInfo
 import com.spotify.clone.ui.artist.ArtistDetailScreen
-import com.spotify.clone.ui.common.ExpressiveMotion
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.LocalEchoBackdrop
+import com.spotify.clone.core.designsystem.LocalReducedMotion
+import com.spotify.clone.core.designsystem.echoBackdropSource
+import com.spotify.clone.core.designsystem.rememberEchoBackdrop
 import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.AppUpdateDialog
 import com.spotify.clone.ui.discover.DiscoverScreen
@@ -233,6 +245,8 @@ fun AppNavHost(
         if (UserProfileManager.hasCompletedOnboarding.value) Screen.MainShell.route else Screen.Onboarding.route
     }
 
+    val backdrop = rememberEchoBackdrop()
+    CompositionLocalProvider(LocalEchoBackdrop provides backdrop) {
     PlayerHost(
         musicController = musicController,
         expanded = isPlayerExpanded,
@@ -251,7 +265,9 @@ fun AppNavHost(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                // Source first so the recorded layer includes the page background: chrome blurs real content.
+                .echoBackdropSource(backdrop)
+                .background(Echo.colors.bg),
         ) {
             // KeptShell: keeps MainShell composed beneath pushed routes and only skips placement
             if (shellEntry != null) key(shellEntry.id) {
@@ -290,6 +306,7 @@ fun AppNavHost(
                 )
             }
         }
+    }
     }
 }
 
@@ -363,13 +380,30 @@ private fun RootNavHost(
     onOpenPlaylist: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
 ) {
+    val reduced = LocalReducedMotion.current
     NavHost(
         navController = navController,
         startDestination = startRoute,
-        enterTransition = { ExpressiveMotion.forwardEnter() },
-        exitTransition = { ExpressiveMotion.forwardExit() },
-        popEnterTransition = { ExpressiveMotion.backEnter() },
-        popExitTransition = { ExpressiveMotion.backExit() },
+        enterTransition = {
+            if (reduced) fadeIn(tween(EchoMotion.ReducedMotionFade))
+            else slideInHorizontally(EchoMotion.smooth()) { it } + fadeIn(tween(EchoMotion.Fade))
+        },
+        exitTransition = {
+            if (reduced) fadeOut(tween(EchoMotion.DurationPress))
+            else slideOutHorizontally(EchoMotion.smooth()) { -it / 4 } +
+                scaleOut(EchoMotion.smooth(), targetScale = 0.96f) +
+                fadeOut(tween(EchoMotion.Fade))
+        },
+        popEnterTransition = {
+            if (reduced) fadeIn(tween(EchoMotion.ReducedMotionFade))
+            else slideInHorizontally(EchoMotion.smooth()) { -it / 4 } +
+                scaleIn(EchoMotion.smooth(), initialScale = 0.96f) +
+                fadeIn(tween(EchoMotion.Crossfade))
+        },
+        popExitTransition = {
+            if (reduced) fadeOut(tween(EchoMotion.DurationPress))
+            else slideOutHorizontally(EchoMotion.smooth()) { it } + fadeOut(tween(EchoMotion.Fade))
+        },
     ) {
         composable(Screen.MainShell.route) {}
 

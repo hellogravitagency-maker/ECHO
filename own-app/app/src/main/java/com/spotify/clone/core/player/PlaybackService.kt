@@ -38,6 +38,9 @@ import com.spotify.clone.core.player.dsp.ParametricEqualizer
 import com.spotify.clone.core.player.dsp.SignalPathInspector
 import com.spotify.clone.core.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -51,6 +54,7 @@ class PlaybackService : MediaSessionService() {
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var fadeJob: Job? = null
 
     @OptIn(UnstableApi::class)
     private lateinit var parametricEqualizer: ParametricEqualizer
@@ -80,6 +84,9 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     private fun observeDspSettings() {
         serviceScope.launch {
+            SettingsManager.crossfadeSeconds.collectLatest { restartFade() }
+        }
+        serviceScope.launch {
             SettingsManager.eqUpdateSignal.collectLatest { applyDspSettings() }
         }
         serviceScope.launch {
@@ -94,6 +101,28 @@ class PlaybackService : MediaSessionService() {
                     if (::advancedEqualizer.isInitialized) advancedEqualizer.reloadFromPreferences()
                     if (::autoEqManager.isInitialized) autoEqManager.reloadFromPreferences()
                 }
+            }
+        }
+    }
+
+    /**
+     * Crossfade lives here, next to the player, so the ramp never crosses the controller IPC. While
+     * playing with crossfade on, volume follows [CrossfadeCurve.gain]; otherwise it stays 1 and
+     * ExoPlayer's gapless transition is untouched.
+     */
+    private fun restartFade() {
+        fadeJob?.cancel()
+        fadeJob = null
+        val p = player ?: return
+        val fadeMs = SettingsManager.crossfadeSeconds.value * 1000L
+        if (fadeMs <= 0L || !p.isPlaying) {
+            if (p.volume != 1f) p.volume = 1f
+            return
+        }
+        fadeJob = serviceScope.launch {
+            while (isActive) {
+                p.volume = CrossfadeCurve.gain(p.currentPosition, p.duration, fadeMs)
+                delay(FADE_TICK_MS)
             }
         }
     }
@@ -231,6 +260,10 @@ class PlaybackService : MediaSessionService() {
                         Log.e(TAG, "ExoPlayer error: ${error.errorCodeName} - ${error.message}", error)
                     }
 
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        restartFade()
+                    }
+
                     override fun onAudioSessionIdChanged(audioSessionId: Int) {
                         attachAudioEffects(audioSessionId)
                     }
@@ -344,6 +377,7 @@ class PlaybackService : MediaSessionService() {
 
     @OptIn(UnstableApi::class)
     override fun onDestroy() {
+        fadeJob?.cancel()
         serviceScope.cancel()
         if (::autoEqManager.isInitialized) {
             autoEqManager.stopListening()
@@ -364,6 +398,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val TAG = "EchoPlaybackService"
         const val NORMALIZATION_TARGET_GAIN_MB = 600
+        private const val FADE_TICK_MS = 50L
 
         /**
          * Returns true only when EQ is enabled AND at least one band deviates from 0 dB,

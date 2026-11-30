@@ -6,13 +6,15 @@ import com.spotify.clone.core.data.SampleCatalog
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
+import com.spotify.clone.core.recommendation.EchoTasteMlModel
 import com.spotify.clone.core.recommendation.GenreAlbumCreator
+import com.spotify.clone.core.recommendation.model.TrackKey
+import com.spotify.clone.core.recommendation.queue.SessionNextTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 /**
  * Same-Genre Smart Radio & Spotify-Ordered Queue Continuation Engine.
@@ -33,19 +35,8 @@ object SmartRadioQueue {
     private val recentlyPlayedKeys = LinkedHashSet<String>()
     private val previousRecommendedKeys = LinkedHashSet<String>()
 
-    private val ARTIST_SPLIT_REGEX =
-        Regex("""[,&/]|\b(?:feat\.?|ft\.?|featuring)\b""", RegexOption.IGNORE_CASE)
-    private val TITLE_CLEAN_REGEX =
-        Regex("(?i)\\((?:feat\\.|remaster|live|deluxe).*?\\)|\\[(?:feat\\.|remaster|live|deluxe).*?\\]|- remastered.*|- single.*")
-
-    fun normalizedSongKey(title: String, artist: String): String {
-        val cleanTitle = title.trim().lowercase(Locale.ROOT)
-            .replace(TITLE_CLEAN_REGEX, "")
-            .trim()
-        val cleanArtist = artist.trim().lowercase(Locale.ROOT)
-            .split(ARTIST_SPLIT_REGEX).firstOrNull()?.trim() ?: artist.trim().lowercase(Locale.ROOT)
-        return "$cleanTitle|$cleanArtist"
-    }
+    /** One normaliser for the whole app: delegates to [TrackKey]. */
+    fun normalizedSongKey(title: String, artist: String): String = TrackKey.song(title, artist)
 
     fun recordTrackPlayed(track: Track) {
         val key = normalizedSongKey(track.title, track.artistName)
@@ -99,7 +90,8 @@ object SmartRadioQueue {
         currentQueue: List<Track>,
         repository: AudioRepository? = null,
         lockedGenre: MusicGenre = MusicGenre.ALL,
-        autoMatchGenre: Boolean = true
+        autoMatchGenre: Boolean = true,
+        lastPlays: List<Track> = emptyList()
     ): List<Track> = withContext(Dispatchers.IO) {
         val effectiveGenre = when {
             lockedGenre != MusicGenre.ALL -> lockedGenre
@@ -161,13 +153,20 @@ object SmartRadioQueue {
             (strictGenrePool + neighborMatches).ifEmpty { deduped }
         }
 
-        // Score & order with Spotify balanced artist-spacing interleave (deep 12-track batch)
-        val ordered = EchoRecommendationEngine.buildSameGenreOrderedQueue(
-            seedTrack = seedTrack,
-            candidates = poolToOrder,
-            targetGenre = effectiveGenre,
-            limit = 13
-        ).drop(1).take(12)
+        // Autoplay: session-based ranking from the last plays (WB2 SessionNextTrack); old ordering as fallback.
+        val ordered = SessionNextTrack.next(
+            model = EchoTasteMlModel,
+            lastPlays = (listOf(seedTrack) + lastPlays).distinctBy { it.id },
+            pool = poolToOrder,
+            count = 12
+        ).ifEmpty {
+            EchoRecommendationEngine.buildSameGenreOrderedQueue(
+                seedTrack = seedTrack,
+                candidates = poolToOrder,
+                targetGenre = effectiveGenre,
+                limit = 13
+            ).drop(1).take(12)
+        }
 
         synchronized(recentlyPlayedKeys) {
             ordered.forEach { tr ->

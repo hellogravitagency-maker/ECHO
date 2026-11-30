@@ -4,7 +4,6 @@ import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.automix.CamelotClassifier
 import com.spotify.clone.core.player.automix.CamelotKey
 import com.spotify.clone.core.player.automix.TrackAnalyzer
-import com.spotify.clone.core.player.automix.TransitionPlanner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,47 +48,5 @@ class PlayerChromeUnitTest {
         assertTrue(profile1.energy in 0.25f..0.95f)
         assertTrue(profile1.introEndMs < profile1.outroStartMs)
         assertTrue(profile1.outroStartMs < track.durationMs)
-    }
-
-    @Test
-    fun `transition planner produces beat-aligned plan within tempo and duration bounds`() {
-        val outgoing = Track(
-            id = "out_1",
-            title = "Sunrise",
-            artistName = "Artist A",
-            albumName = "Album A",
-            coverArtUrl = "",
-            durationMs = 200_000L,
-            mediaUri = "",
-            genre = "Dance"
-        )
-        val incoming = Track(
-            id = "in_1",
-            title = "Moonlight",
-            artistName = "Artist B",
-            albumName = "Album B",
-            coverArtUrl = "",
-            durationMs = 190_000L,
-            mediaUri = "",
-            genre = "Electronic"
-        )
-
-        val outProfile = TrackAnalyzer.analyze(outgoing)
-        val inProfile = TrackAnalyzer.analyze(incoming)
-        val plan = TransitionPlanner.planTransition(
-            outgoing = outgoing,
-            outgoingProfile = outProfile,
-            incoming = incoming,
-            incomingProfile = inProfile,
-            maxDurationMs = 12_000L
-        )
-
-        assertEquals(outgoing.id, plan.outgoingTrackId)
-        assertEquals(incoming.id, plan.incomingTrackId)
-        assertTrue(plan.durationMs in 2_500L..12_000L)
-        assertTrue(plan.outgoingStartMs in 0L until outgoing.durationMs)
-        assertTrue(plan.tempoRatio in 0.92f..1.08f)
-        assertTrue(plan.harmonicScore in 0f..1f)
-        assertTrue(plan.reason.isNotBlank())
     }
 }

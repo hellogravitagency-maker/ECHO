@@ -3,13 +3,11 @@ package com.spotify.clone.ui.common
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -23,8 +21,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.dp
+
 import androidx.compose.ui.unit.lerp
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoSpacing
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -39,7 +40,7 @@ fun PredictiveBackScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    backgroundColor: Color = MaterialTheme.colorScheme.background,
+    backgroundColor: Color = Echo.colors.bg,
     content: @Composable () -> Unit,
 ) {
     val isReducedMotion = LocalReducedMotion.current
@@ -67,7 +68,7 @@ fun PredictiveBackScreen(
         } finally {
             if (progress.value > 0f) {
                 resetJob = gestureScope.launch {
-                    progress.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                    progress.animateTo(0f, EchoMotion.Smooth)
                 }
             }
         }
@@ -91,9 +92,9 @@ fun PredictiveBackScreen(
                         scaleX = scale
                         scaleY = scale
                         transformOrigin = TransformOrigin(pivotX, touchYFraction)
-                        translationX = edgeSign * 28.dp.toPx() * p
+                        translationX = edgeSign * EchoSpacing.s6.toPx() * p
                         alpha = 1f - 0.25f * p
-                        shape = RoundedCornerShape(lerp(0.dp, 32.dp, p))
+                        shape = RoundedCornerShape(lerp(EchoSpacing.s0, EchoSpacing.s7, p))
                         clip = true
                         shadowElevation = 24f
                     }

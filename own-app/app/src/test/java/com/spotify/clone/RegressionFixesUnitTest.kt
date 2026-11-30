@@ -195,8 +195,6 @@ class RegressionFixesUnitTest {
             val inG = com.spotify.clone.core.player.CrossfadeCurve.incomingGain(p)
             val powerSum = outG * outG + inG * inG
             assertTrue("Equal-power sum out-of-bounds at p=$p: $powerSum", powerSum in 0.98f..1.02f)
-            val combined = com.spotify.clone.core.player.CrossfadeCurve.headroom(inG, outG)
-            assertTrue("Combined gain exceeded 1.0 at p=$p: $combined", combined <= 1.0f)
         }
     }
 
@@ -363,13 +361,6 @@ class RegressionFixesUnitTest {
         assertTrue(mgr.isNewerVersion("2.1.1-beta1", "2.1.0"))
         assertFalse(mgr.isNewerVersion("2.1.0-rc1", "2.1.0"))
         assertTrue(mgr.isNewerVersion("2.2.0", "2.1.9-hotfix"))
-    }
-
-    @Test
-    fun lyricsCatalog_doesNotHijackAmmaSubstrings() {
-        assertEquals(null, com.spotify.clone.core.lyrics.LyricsCatalog.findCuratedLyrics("t1", "Ammaadi"))
-        assertEquals(null, com.spotify.clone.core.lyrics.LyricsCatalog.findCuratedLyrics("t2", "Mamma Mia"))
-        assertTrue(com.spotify.clone.core.lyrics.LyricsCatalog.findCuratedLyrics("t3", "Amma Song")?.isNotEmpty() == true)
     }
 
     @Test

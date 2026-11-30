@@ -2,6 +2,7 @@ package com.spotify.clone.core.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.spotify.clone.core.lyrics.LyricsTranslationService
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.player.AudioCacheManager
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,11 @@ enum class NavBarStyle(val id: String) {
 }
 
 /**
- * Persisted audio, playback, and same-genre radio preferences for ECHO.
+ * Persisted audio, playback, lyrics and navigation preferences for ECHO.
+ *
+ * Theme prefs (accent, dark mode, transparency, haptics) live in `ThemeManager`, which runs the v1 to v2
+ * migration of the removed tinted-theme, AMOLED, monochrome and liquid-glass keys. The nav-bar style and
+ * collapsing-nav prefs below are kept unchanged on purpose.
  */
 object SettingsManager {
     private const val PREFS_NAME = "echo_app_settings"
@@ -41,6 +46,7 @@ object SettingsManager {
     private const val KEY_LYRICS_USE_ROMANIZED = "lyrics_use_romanized"
     private const val KEY_NAV_BAR_STYLE = "nav_bar_style"
     private const val KEY_COLLAPSING_NAV_BAR = "collapsing_nav_bar"
+    private const val KEY_LYRICS_ONLINE_TRANSLATION = "lyrics_online_translation"
 
     private var prefs: SharedPreferences? = null
 
@@ -86,6 +92,10 @@ object SettingsManager {
     private val _collapsingNavBar = MutableStateFlow(false)
     val collapsingNavBar: StateFlow<Boolean> = _collapsingNavBar.asStateFlow()
 
+    private val _lyricsOnlineTranslation = MutableStateFlow(false)
+    /** Consent to send lyric text to an online translator. Off until the user opts in. */
+    val lyricsOnlineTranslation: StateFlow<Boolean> = _lyricsOnlineTranslation.asStateFlow()
+
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     fun init(context: Context) {
@@ -110,6 +120,8 @@ object SettingsManager {
             _lyricsUseRomanized.value = p.getBoolean(KEY_LYRICS_USE_ROMANIZED, true)
             _navBarStyle.value = NavBarStyle.fromId(p.getString(KEY_NAV_BAR_STYLE, NavBarStyle.LIQUID_PILL.id))
             _collapsingNavBar.value = p.getBoolean(KEY_COLLAPSING_NAV_BAR, false)
+            _lyricsOnlineTranslation.value = p.getBoolean(KEY_LYRICS_ONLINE_TRANSLATION, false)
+            LyricsTranslationService.onlineTranslationEnabled = _lyricsOnlineTranslation.value
         }
     }
 
@@ -177,6 +189,12 @@ object SettingsManager {
         prefs?.edit()?.putBoolean(KEY_COLLAPSING_NAV_BAR, enabled)?.apply()
     }
 
+    fun setLyricsOnlineTranslation(enabled: Boolean) {
+        _lyricsOnlineTranslation.value = enabled
+        LyricsTranslationService.onlineTranslationEnabled = enabled
+        prefs?.edit()?.putBoolean(KEY_LYRICS_ONLINE_TRANSLATION, enabled)?.apply()
+    }
+
     fun notifyEqualizerChanged() {
         _eqUpdateSignal.value = System.currentTimeMillis()
     }
@@ -207,5 +225,6 @@ object SettingsManager {
         setLyricsSizeTier("STANDARD")
         setLyricsOffsetMs(0L)
         setLyricsUseRomanized(true)
+        setLyricsOnlineTranslation(false)
     }
 }

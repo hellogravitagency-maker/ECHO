@@ -1,36 +1,30 @@
 package com.spotify.clone.ui.stats
 
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,29 +34,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spotify.clone.core.data.WorldOnboardingCatalog
-import com.spotify.clone.core.designsystem.AppleEmptyState
-import com.spotify.clone.core.designsystem.AppleSectionHeader
+import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoArtistAvatar
-import com.spotify.clone.core.designsystem.EchoFilterChip
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoSpacing
-import com.spotify.clone.core.designsystem.ExpressiveLoadingIndicator
-import com.spotify.clone.core.designsystem.LocalAppTheme
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.resolvedBackground
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.EchoEmptyState
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoNavBar
+import com.spotify.clone.core.designsystem.EchoRow
+import com.spotify.clone.core.designsystem.EchoSegmented
+import com.spotify.clone.core.designsystem.EchoShelfHeader
+import com.spotify.clone.core.designsystem.EchoTrackRow
+import com.spotify.clone.core.designsystem.LocalReducedMotion
+import com.spotify.clone.core.designsystem.tabular
 import com.spotify.clone.core.player.MusicController
-import com.spotify.clone.ui.common.AppleGlassHeader
-import com.spotify.clone.ui.common.GlassHeaderLayout
-import com.spotify.clone.ui.common.safeDrawingBottomPadding
-import com.spotify.clone.ui.components.TrackRowItem
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 
+private val SpinnerSize = 20.dp
+private val SpinnerStroke = 2.dp
+private val BarHeight = 4.dp
+private val CollapseDistance = 52.dp
+
+// Single-hue ramp: accent at 100%, 60%, 30% for the top genres.
+private val GenreRamp = floatArrayOf(1f, 0.6f, 0.3f)
+
+/** Full listening stats: hero card, genre bars, top artists, recent tracks. */
 @Composable
 fun ListeningStatsScreen(
     onBack: () -> Unit,
@@ -71,251 +69,151 @@ fun ListeningStatsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val c = Echo.colors
     val musicController = remember { MusicController.getInstance(context) }
     val state by viewModel.uiState.collectAsState()
     val playbackState by musicController.playbackState.collectAsState()
-    val activeTheme = LocalAppTheme.current
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val bgColor = activeTheme.resolvedBackground(isDarkMode)
-    val navBottomPadding = safeDrawingBottomPadding()
     val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Echo.insets.navBarHeight
+    val listState = rememberLazyListState()
+    val collapsePx = with(LocalDensity.current) { CollapseDistance.toPx() }
+    val progress = remember(listState, collapsePx) {
+        { if (listState.firstVisibleItemIndex == 0) (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f) else 1f }
+    }
 
-    GlassHeaderLayout(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgColor),
-        header = { headerModifier ->
-            AppleGlassHeader(
-                title = "Your Sound Capsule",
-                subtitle = "Listening time, top artists & favorites",
-                onBack = onBack,
-                modifier = headerModifier,
+    Box(modifier.fillMaxSize().background(c.bgGrouped)) {
+        when {
+            state.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(SpinnerSize), color = c.textSecondary, strokeWidth = SpinnerStroke)
+            }
+
+            state.recentTracks.isEmpty() && state.totalTracksPlayed == 0 -> EchoEmptyState(
+                icon = Icons.Rounded.BarChart,
+                title = "Your Sound Capsule is waiting",
+                message = "Play a few songs to see your minutes listened, favorite artists, and top sounds.",
+                modifier = Modifier.fillMaxSize().padding(top = topInset),
             )
-        },
-    ) { topInset ->
-        if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
-                ExpressiveLoadingIndicator(size = 48.dp)
-            }
-            return@GlassHeaderLayout
-        }
 
-        if (state.recentTracks.isEmpty() && state.totalTracksPlayed == 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topInset),
-                contentAlignment = Alignment.Center
+            else -> LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = topInset, bottom = miniPlayerClearance + navBottom + Echo.insets.contentTailPadding),
+                verticalArrangement = Arrangement.spacedBy(Echo.spacing.s5)
             ) {
-                AppleEmptyState(
-                    icon = Icons.Rounded.BarChart,
-                    title = "Your Sound Capsule is waiting",
-                    subtitle = "Play a few songs to see your minutes listened, favorite artists, and top sounds."
-                )
-            }
-            return@GlassHeaderLayout
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = topInset + 10.dp, bottom = miniPlayerClearance + navBottomPadding + 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            item(key = "stats_period") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = EchoSpacing.screenHorizontalMargin),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StatsPeriod.entries.forEach { period ->
-                        EchoFilterChip(
-                            text = period.label,
-                            isSelected = state.period == period,
-                            onClick = { viewModel.dispatch(ListeningStatsEvent.SelectPeriod(period)) }
-                        )
-                    }
+                item(key = "stats_title") {
+                    Text(
+                        "Your Sound Capsule",
+                        style = Echo.type.largeTitle,
+                        color = c.textPrimary,
+                        modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+                    )
                 }
-            }
 
-            item(key = "stats_summary") {
-                Column(
-                    modifier = Modifier.padding(horizontal = EchoSpacing.screenHorizontalMargin),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        StatMetricCard(
-                            label = "Minutes Listened",
-                            value = "${state.estimatedMinutes}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricCard(
-                            label = "Songs Played",
-                            value = "${state.totalTracksPlayed}",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        StatMetricCard(
-                            label = "Liked Songs",
-                            value = "${state.likedSongsCount}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricCard(
-                            label = "Playlists",
-                            value = "${state.playlistsCount}",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                item(key = "stats_period") {
+                    EchoSegmented(
+                        options = StatsPeriod.entries,
+                        selected = state.period,
+                        label = { it.label },
+                        onSelect = { viewModel.dispatch(ListeningStatsEvent.SelectPeriod(it)) },
+                        modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+                    )
                 }
-            }
 
-            if (state.topGenres.isNotEmpty()) {
-                item(key = "stats_genres") {
-                    Column(
-                        modifier = Modifier.padding(horizontal = EchoSpacing.screenHorizontalMargin),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AppleSectionHeader(title = "Top Genres")
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(EchoRadius.lg)
-                        ) {
+                item(key = "stats_summary") {
+                    StatsHeroCard(
+                        plays = state.totalTracksPlayed.toLong(),
+                        minutes = state.estimatedMinutes,
+                        likedCount = state.likedSongsCount.toLong(),
+                        artistCount = state.topArtists.size.toLong(),
+                        playlistCount = state.playlistsCount.toLong(),
+                        modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+                    )
+                }
+
+                if (state.topGenres.isNotEmpty()) {
+                    item(key = "stats_genres") {
+                        Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
+                            EchoShelfHeader("Top Genres")
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                Modifier
+                                    .padding(horizontal = Echo.spacing.screenMargin)
+                                    .fillMaxWidth()
+                                    .clip(Echo.shapes.card)
+                                    .background(c.surface)
+                                    .padding(Echo.spacing.s4),
+                                verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)
                             ) {
-                                state.topGenres.forEach { stat ->
-                                    Column {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = stat.genre.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "${(stat.shareFraction * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelMedium.tabularFigures(),
-                                                color = MaterialTheme.colorScheme.primary
+                                state.topGenres.forEachIndexed { rank, stat ->
+                                    val targetShare = stat.shareFraction.coerceIn(0f, 1f)
+                                    val animatedShare by animateFloatAsState(
+                                        targetValue = targetShare,
+                                        animationSpec = if (LocalReducedMotion.current) snap() else EchoMotion.Gentle,
+                                        label = "genre_bar_$rank",
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s1)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(stat.genre.displayName, style = Echo.type.subhead, color = c.textPrimary)
+                                            Text("${(stat.shareFraction * 100).toInt()}%", style = Echo.type.footnote.tabular(), color = c.textSecondary)
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(BarHeight).clip(Echo.shapes.pill).background(c.fill)) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth(animatedShare)
+                                                    .fillMaxHeight()
+                                                    .background(c.accent.copy(alpha = GenreRamp[rank.coerceAtMost(GenreRamp.lastIndex)]))
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        LinearProgressIndicator(
-                                            progress = { stat.shareFraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(RoundedCornerShape(3.dp))
-                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (state.topArtists.isNotEmpty()) {
-                item(key = "stats_artists_header") {
-                    AppleSectionHeader(title = "Top Artists")
-                }
-                items(state.topArtists, key = { "stat_artist_${it.name}" }) { artist ->
-                    val avatarUrl = remember(artist.name) {
-                        WorldOnboardingCatalog.findOnboardingArtist(artist.name)?.avatarUrl.orEmpty()
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = EchoSpacing.screenHorizontalMargin)
-                            .clip(RoundedCornerShape(EchoRadius.lg))
-                            .clickable { onArtistClick(artist.name) },
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(EchoRadius.lg)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            EchoArtistAvatar(
-                                name = artist.name,
-                                avatarUrl = avatarUrl,
-                                size = 40.dp
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = artist.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = if (artist.playCount == 1) "1 play" else "${artist.playCount} plays",
-                                style = MaterialTheme.typography.labelMedium.tabularFigures(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                if (state.topArtists.isNotEmpty()) {
+                    item(key = "stats_artists_header") { EchoShelfHeader("Top Artists") }
+                    items(state.topArtists, key = { "stat_artist_${it.name}" }) { artist ->
+                        val avatarUrl = remember(artist.name) {
+                            WorldOnboardingCatalog.findOnboardingArtist(artist.name)?.avatarUrl.orEmpty()
                         }
+                        EchoRow(
+                            leading = { EchoArtistAvatar(name = artist.name, avatarUrl = avatarUrl, size = Echo.spacing.artRow) },
+                            title = artist.name,
+                            trailing = {
+                                Text(
+                                    if (artist.playCount == 1) "1 play" else "${artist.playCount} plays",
+                                    style = Echo.type.footnote.tabular(),
+                                    color = c.textSecondary,
+                                    modifier = Modifier.padding(end = Echo.spacing.s3),
+                                )
+                            },
+                            onClick = { onArtistClick(artist.name) },
+                        )
+                    }
+                }
+
+                if (state.recentTracks.isNotEmpty()) {
+                    item(key = "stats_recent_header") { EchoShelfHeader("Recently Played") }
+                    val recent = state.recentTracks.take(10)
+                    items(recent, key = { "stat_track_${it.id}" }) { track ->
+                        EchoTrackRow(
+                            track = track,
+                            isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
+                            onClick = { viewModel.dispatch(ListeningStatsEvent.PlayTrack(track)) },
+                            onMore = {
+                                musicController.playNext(track)
+                                Toast.makeText(context, "Playing next: ${track.title}", Toast.LENGTH_SHORT).show()
+                            },
+                            onSwipeQueue = { musicController.playNext(track) },
+                            onSwipeFavorite = { musicController.toggleFavorite(track) },
+                            showSeparator = track != recent.last(),
+                        )
                     }
                 }
             }
-
-            if (state.recentTracks.isNotEmpty()) {
-                item(key = "stats_recent_header") {
-                    AppleSectionHeader(title = "Recently Played")
-                }
-                items(state.recentTracks.take(10), key = { "stat_track_${it.id}" }) { track ->
-                    TrackRowItem(
-                        track = track,
-                        isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
-                        onClick = { viewModel.dispatch(ListeningStatsEvent.PlayTrack(track)) },
-                        onMoreClick = {
-                            musicController.playNext(track)
-                            Toast.makeText(context, "Playing next: ${track.title}", Toast.LENGTH_SHORT).show()
-                        },
-                        onSwipeQueue = { musicController.playNext(track) },
-                        onSwipeFavorite = { musicController.toggleFavorite(track) }
-                    )
-                }
-            }
         }
-    }
-}
 
-@Composable
-private fun StatMetricCard(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(EchoRadius.lg)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium.tabularFigures(),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        EchoNavBar(title = "Your Sound Capsule", onBack = onBack, progress = progress)
     }
 }

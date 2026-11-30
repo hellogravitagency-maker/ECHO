@@ -15,25 +15,10 @@ android {
         applicationId = "com.echo.musicplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.5.0"
+        versionCode = 12
+        versionName = "2.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        val localPropsFile = rootProject.file("local.properties")
-        val localProps = Properties().apply {
-            if (localPropsFile.isFile) {
-                localPropsFile.inputStream().use { load(it) }
-            }
-        }
-        val spotifyClientId = (System.getenv("SPOTIFY_CLIENT_ID")
-            ?: localProps.getProperty("SPOTIFY_CLIENT_ID", ""))
-            .replace("\"", "")
-        val spotifyClientSecret = (System.getenv("SPOTIFY_CLIENT_SECRET")
-            ?: localProps.getProperty("SPOTIFY_CLIENT_SECRET", ""))
-            .replace("\"", "")
-        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
-        buildConfigField("String", "SPOTIFY_CLIENT_SECRET", "\"$spotifyClientSecret\"")
     }
 
     signingConfigs {
@@ -188,6 +173,7 @@ dependencies {
 
     // Unit Testing
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20231013")
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.room.testing)
 

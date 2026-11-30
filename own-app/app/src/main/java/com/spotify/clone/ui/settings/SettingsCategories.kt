@@ -1,51 +1,25 @@
 package com.spotify.clone.ui.settings
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
 
 /**
- * 6 crystal-clear Apple-grouped Settings categories with plain-language subtitles
- * and instant search across all preferences.
+ * The 6 Settings categories. [subtitle] is no longer shown on the root list; it is the footer of the
+ * first section on the category's own page.
  */
 internal enum class SettingsCategory(
     val title: String,
     val subtitle: String,
 ) {
-    PROFILE_THEME("Profile & Theme", "Name, badge, colors, dark mode, text & layout"),
-    PLAYBACK_SOUND("Playback & Sound", "Sound presets, crossfade, autoplay, speed & haptics"),
-    LYRICS_DISPLAY("Lyrics & Display", "Pronunciation, word sync, text size & artwork video"),
+    PROFILE_THEME("Profile & Appearance", "Name, badge, accent, dark mode, text, transparency, haptics & navigation"),
+    PLAYBACK_SOUND("Playback & Sound", "Sound presets, crossfade, autoplay, speed & music haptics"),
+    LYRICS_DISPLAY("Lyrics & Display", "Pronunciation, word sync, translation, text size & artwork video"),
     DOWNLOADS_STORAGE("Downloads & Storage", "Offline quality, folders, lyrics files & cache"),
     CONNECT_SOCIAL("Connect & Social", "Listen Together, song recognition, feed & scrobbling"),
     ABOUT_BACKUP("About, Backup & Updates", "Backups, reset taste, app updates & legal"),
@@ -60,82 +34,44 @@ internal fun SettingsCategory.icon(): ImageVector = when (this) {
     SettingsCategory.ABOUT_BACKUP -> Icons.Outlined.Info
 }
 
+/** A searchable setting. Opening a result jumps to its [category] page. */
 internal data class SettingsSearchItem(
-    val id: String,
     val title: String,
-    val subtitle: String,
     val keywords: String,
     val category: SettingsCategory,
-    val onOpen: () -> Unit,
+)
+
+internal val SettingsSearchIndex = listOf(
+    SettingsSearchItem("Edit Profile & Taste", "account name avatar badge onboarding languages artists", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Accent Color", "palette swatch theme custom wallpaper dynamic", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Dark Mode", "night theme light appearance", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Reduce Transparency", "blur glass translucent solid chrome", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Haptic Feedback", "vibration touch tick", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Text, Font & Reduce Motion", "typography bold readability animation", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Navigation Bar", "bottom tabs dock floating hide minimize scroll", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("App Icon & Language", "launcher localization translation", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Sound Presets & Equalizer", "audio bass treble eq preset", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Advanced / Pro Audio", "dsp 15-band parametric headphone clarity automix signal path lufs", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Playback Speed", "tempo slow fast podcast", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Crossfade", "gapless smooth transition", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Consistent Volume & Autoplay", "normalization loudness radio auto-continue", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Music Haptics", "tactile vibration beat rhythm", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Lyrics, Word Sync & Text Size", "subtitles karaoke romanized pronunciation font", SettingsCategory.LYRICS_DISPLAY),
+    SettingsSearchItem("Online Lyrics Translation", "translate privacy consent network", SettingsCategory.LYRICS_DISPLAY),
+    SettingsSearchItem("Seekbar Style & Looping Video", "canvas video progress bar artwork", SettingsCategory.LYRICS_DISPLAY),
+    SettingsSearchItem("Download Quality & Folder", "storage offline saf lrc sd card", SettingsCategory.DOWNLOADS_STORAGE),
+    SettingsSearchItem("Clear Audio Cache", "clean disk space temp", SettingsCategory.DOWNLOADS_STORAGE),
+    SettingsSearchItem("Listen Together (Jam)", "social party room sync", SettingsCategory.CONNECT_SOCIAL),
+    SettingsSearchItem("Identify Music", "shazam mic listen recognition", SettingsCategory.CONNECT_SOCIAL),
+    SettingsSearchItem("Customize Home Feed", "home sections cards reorder", SettingsCategory.CONNECT_SOCIAL),
+    SettingsSearchItem("Scrobbling & Discord Presence", "lastfm librefm listenbrainz discord activity", SettingsCategory.CONNECT_SOCIAL),
+    SettingsSearchItem("Backup, Restore & Reset", "import export reset profile taste", SettingsCategory.ABOUT_BACKUP),
+    SettingsSearchItem("App Updates & Legal", "version privacy terms license copyright", SettingsCategory.ABOUT_BACKUP),
 )
 
 internal fun matchesSettingsQuery(item: SettingsSearchItem, query: String): Boolean {
     val tokens = query.trim().lowercase().split(' ').filter { it.isNotBlank() }
     if (tokens.isEmpty()) return false
-    val haystack = "${item.title} ${item.subtitle} ${item.keywords} ${item.category.title}".lowercase()
-    return tokens.all { token -> haystack.contains(token) }
-}
-
-@Composable
-internal fun SettingsSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val focusManager = LocalFocusManager.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Search settings, sound, downloads, theme…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Clear search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-    }
+    val haystack = "${item.title} ${item.keywords} ${item.category.title}".lowercase()
+    return tokens.all { haystack.contains(it) }
 }

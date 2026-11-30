@@ -5,26 +5,17 @@ import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,20 +24,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -54,13 +42,11 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,16 +64,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -110,7 +93,19 @@ import androidx.media3.ui.PlayerView
 import com.spotify.clone.R
 import com.spotify.clone.core.data.video.MusicVideoResolver
 import com.spotify.clone.core.data.video.MusicVideoResult
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoHapticType
+import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoIconButtonStyle
+import com.spotify.clone.core.designsystem.EchoMaterialKind
 import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoSheet
+import com.spotify.clone.core.designsystem.echoMaterial
+import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.rememberEchoHaptics
 import com.spotify.clone.core.designsystem.tabularFigures
 import com.spotify.clone.core.model.Track
 import kotlinx.coroutines.Job
@@ -118,6 +113,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+
+private const val AUTO_HIDE_MS = 3_000L
 
 private enum class SeekOverlaySide { REWIND, FORWARD }
 
@@ -145,7 +142,7 @@ fun SyncedVideoPlayer(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberEchoHaptics()
     val scope = rememberCoroutineScope()
 
     var candidates by remember(track.id) { mutableStateOf<List<MusicVideoResult>>(emptyList()) }
@@ -170,6 +167,7 @@ fun SyncedVideoPlayer(
     var showCandidateDialog by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var isScrubbing by remember { mutableStateOf(false) }
     var doubleTapSide by remember { mutableStateOf<SeekOverlaySide?>(null) }
     var doubleTapJob by remember { mutableStateOf<Job?>(null) }
     var videoDurationMs by remember(track.id) { mutableLongStateOf(0L) }
@@ -187,10 +185,10 @@ fun SyncedVideoPlayer(
         }
     }
 
-    // Auto-hide controls after 3.5s while playing (keep visible while paused or adjusting sync)
-    LaunchedEffect(controlsVisible, isPlaying, showSyncAdjustBar, isFullscreen) {
-        if (!isFullscreen && controlsVisible && isPlaying && !showSyncAdjustBar) {
-            delay(3500L)
+    // Auto-hide controls after 3 s while playing (keep visible while paused, scrubbing or adjusting sync)
+    LaunchedEffect(controlsVisible, isPlaying, showSyncAdjustBar, isFullscreen, isScrubbing) {
+        if (!isFullscreen && controlsVisible && isPlaying && !showSyncAdjustBar && !isScrubbing) {
+            delay(AUTO_HIDE_MS)
             controlsVisible = false
         }
     }
@@ -415,7 +413,7 @@ fun SyncedVideoPlayer(
     }
 
     fun triggerSeekDelta(deltaMs: Long) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        haptics.perform(EchoHapticType.Selection)
         val totalDur = latestDurationMs.coerceAtLeast(1L)
         val newPos = (latestPositionMs + deltaMs).coerceIn(0L, totalDur)
         onSeekTo(newPos)
@@ -441,284 +439,93 @@ fun SyncedVideoPlayer(
 
     val isPreviewLoop = isShortPreviewClip(videoDurationMs)
     val effectiveDurationMs = durationMs.coerceAtLeast(1L)
-    val progressFraction = (currentPositionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(Echo.shapes.nowPlayingArt)
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         if (videoResult != null && !isFullscreen) {
-            AndroidView(
-                factory = { ctx ->
-                    (LayoutInflater.from(ctx).inflate(R.layout.view_splash_player, null, false) as PlayerView).apply {
-                        useController = false
-                        isClickable = false
-                        isFocusable = false
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        this.resizeMode = resizeMode
-                        player = exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
-                    if (view.resizeMode != resizeMode) {
-                        view.resizeMode = resizeMode
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            VideoSurface(exoPlayer, resizeMode, keepScreenOn = false)
             Box(
-                modifier = Modifier
+                Modifier
                     .fillMaxSize()
                     .pointerInput(videoResult) {
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
-                                val forward = offset.x > size.width / 2f
-                                triggerSeekDelta(if (forward) 10_000L else -10_000L)
+                                triggerSeekDelta(if (offset.x > size.width / 2f) SEEK_STEP_MS else -SEEK_STEP_MS)
                             }
                         )
                     }
             )
         }
 
-        // Double-tap seek indicators
-        VideoDoubleTapFeedback(
-            visible = doubleTapSide == SeekOverlaySide.REWIND,
-            isForward = false,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxWidth(0.38f)
-                .fillMaxHeight(0.82f)
-        )
-        VideoDoubleTapFeedback(
-            visible = doubleTapSide == SeekOverlaySide.FORWARD,
-            isForward = true,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxWidth(0.38f)
-                .fillMaxHeight(0.82f)
-        )
+        VideoDoubleTapFeedback(visible = doubleTapSide == SeekOverlaySide.REWIND, isForward = false, modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth(FEEDBACK_WIDTH).fillMaxHeight(FEEDBACK_HEIGHT))
+        VideoDoubleTapFeedback(visible = doubleTapSide == SeekOverlaySide.FORWARD, isForward = true, modifier = Modifier.align(Alignment.CenterEnd).fillMaxWidth(FEEDBACK_WIDTH).fillMaxHeight(FEEDBACK_HEIGHT))
 
-        // Overlay controls (inline)
         if (videoResult != null && !isLoading) {
             AnimatedVisibility(
                 visible = controlsVisible || !isPlaying,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(200)),
+                enter = fadeIn(tween(EchoMotion.Fade)),
+                exit = fadeOut(tween(EchoMotion.Fade)),
                 modifier = Modifier.fillMaxSize()
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Top & Bottom gradient scrims for crisp control contrast
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(74.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(86.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
-                                )
-                            )
-                    )
-
-                    // Top controls row
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        VideoSyncStatusPill(
-                            isPreviewLoop = isPreviewLoop,
-                            manualOffsetMs = manualOffsetMs,
-                            onClick = { showSyncAdjustBar = !showSyncAdjustBar }
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        VideoOverlayIconButton(
-                            icon = if (isZoomFill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio,
-                            contentDescription = if (isZoomFill) "Fit Video" else "Fill Video",
-                            isActive = isZoomFill,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                isZoomFill = !isZoomFill
-                            }
-                        )
-
-                        VideoOverlayIconButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "Adjust Video Sync",
-                            isActive = showSyncAdjustBar || manualOffsetMs != 0L,
-                            onClick = { showSyncAdjustBar = !showSyncAdjustBar }
-                        )
-
-                        if (candidates.size > 1) {
-                            VideoOverlayIconButton(
-                                icon = Icons.Rounded.VideoLibrary,
-                                contentDescription = "Switch Video",
-                                onClick = { showCandidateDialog = true }
-                            )
-                        }
-
-                        VideoOverlayIconButton(
-                            icon = Icons.Rounded.Fullscreen,
-                            contentDescription = "Fullscreen Video",
-                            onClick = { isFullscreen = true }
-                        )
-                    }
-
-                    // Center transport controls (-10s, Play/Pause, +10s) — hidden when compact sync-adjust strip is open
-                    if (!showSyncAdjustBar) {
-                        Row(
-                            modifier = Modifier.align(Alignment.Center),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(18.dp)
-                        ) {
-                            VideoTransportCircleButton(
-                                icon = Icons.Rounded.Replay10,
-                                contentDescription = "Rewind 10 seconds",
-                                size = 42.dp,
-                                iconSize = 22.dp,
-                                onClick = { triggerSeekDelta(-10_000L) }
-                            )
-
-                            VideoTransportCircleButton(
-                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                size = 54.dp,
-                                iconSize = 30.dp,
-                                containerAlpha = 0.72f,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onTogglePlayPause()
-                                }
-                            )
-
-                            VideoTransportCircleButton(
-                                icon = Icons.Rounded.Forward10,
-                                contentDescription = "Forward 10 seconds",
-                                size = 42.dp,
-                                iconSize = 22.dp,
-                                onClick = { triggerSeekDelta(10_000L) }
-                            )
-                        }
-                    }
-
-                    // Bottom bar: source caption, time, thin progress line, or Sync Adjust strip
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (showSyncAdjustBar) {
-                            VideoSyncAdjustStrip(
-                                manualOffsetMs = manualOffsetMs,
-                                isZoomFill = isZoomFill,
-                                onAdjustOffset = { delta ->
-                                    manualOffsetMs = (manualOffsetMs + delta).coerceIn(-5000L, 5000L)
-                                },
-                                onResetOffset = { manualOffsetMs = 0L },
-                                onToggleFill = { isZoomFill = !isZoomFill }
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${videoResult.source} • ${if (isZoomFill) "Fill" else "Fit"}",
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "${formatVideoDuration(currentPositionMs)} / ${formatVideoDuration(durationMs)}",
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    style = MaterialTheme.typography.labelSmall.tabularFigures()
-                                )
-                            }
-                        }
-
-                        // Thin sleek live video progress bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.24f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progressFraction)
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                            )
-                        }
-                    }
-                }
+                VideoOverlay(
+                    fullscreen = false,
+                    title = null,
+                    artist = "",
+                    source = videoResult.source,
+                    isPreviewLoop = isPreviewLoop,
+                    isZoomFill = isZoomFill,
+                    manualOffsetMs = manualOffsetMs,
+                    hasMultipleCandidates = candidates.size > 1,
+                    isPlaying = isPlaying,
+                    positionMs = currentPositionMs,
+                    durationMs = effectiveDurationMs,
+                    showSyncAdjust = showSyncAdjustBar,
+                    onToggleSyncAdjust = { showSyncAdjustBar = !showSyncAdjustBar },
+                    onToggleZoomFill = { isZoomFill = !isZoomFill },
+                    onAdjustOffset = { delta -> manualOffsetMs = (manualOffsetMs + delta).coerceIn(-MAX_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS) },
+                    onResetOffset = { manualOffsetMs = 0L },
+                    onOpenCandidatePicker = { showCandidateDialog = true },
+                    onToggleFullscreen = { isFullscreen = true },
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekDelta = ::triggerSeekDelta,
+                    onSeekTo = onSeekTo,
+                    onSkipPrevious = null,
+                    onSkipNext = null,
+                    onScrubbingChange = { isScrubbing = it },
+                    onMinimize = null,
+                )
             }
         }
 
         if (isLoading || (videoResult != null && isBuffering && !isReady)) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(34.dp))
+            CircularProgressIndicator(
+                color = Echo.colors.onArt,
+                strokeWidth = Echo.spacing.space2,
+                modifier = Modifier.size(Echo.spacing.s8),
+            )
         } else if (videoResult == null) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(16.dp)
+                verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2),
+                modifier = Modifier.padding(Echo.spacing.s4)
             ) {
                 Text(
                     text = "Music video unavailable for this track",
-                    color = Color.White.copy(alpha = 0.78f),
-                    style = MaterialTheme.typography.bodyMedium
+                    color = Echo.colors.onArtSecondary,
+                    style = Echo.type.subhead,
                 )
-                onCloseVideo?.let { close ->
-                    Surface(
-                        onClick = close,
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = "Back to Album Art",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
-                    }
-                }
+                onCloseVideo?.let { close -> EchoChip("Back to album art", selected = false, onClick = close) }
             }
         }
     }
 
     if (showCandidateDialog && candidates.size > 1) {
-        VideoCandidatePickerDialog(
+        VideoCandidatePickerSheet(
             candidates = candidates,
             selectedIndex = selectedIdx,
             onSelect = { idx ->
@@ -735,7 +542,7 @@ fun SyncedVideoPlayer(
             videoResult = videoResult,
             exoPlayer = exoPlayer,
             currentPositionMs = currentPositionMs,
-            durationMs = durationMs,
+            durationMs = effectiveDurationMs,
             isPlaying = isPlaying,
             isZoomFill = isZoomFill,
             isPreviewLoop = isPreviewLoop,
@@ -753,16 +560,52 @@ fun SyncedVideoPlayer(
                 lastHardSeekElapsedMs = SystemClock.elapsedRealtime()
                 exoPlayer.seekTo(videoTarget)
             },
-            onSeekDelta = { delta -> triggerSeekDelta(delta) },
+            onSeekDelta = ::triggerSeekDelta,
             onSkipPrevious = onSkipPrevious,
             onSkipNext = onSkipNext,
             onToggleZoomFill = { isZoomFill = !isZoomFill },
-            onAdjustOffset = { delta -> manualOffsetMs = (manualOffsetMs + delta).coerceIn(-5000L, 5000L) },
+            onAdjustOffset = { delta -> manualOffsetMs = (manualOffsetMs + delta).coerceIn(-MAX_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS) },
             onResetOffset = { manualOffsetMs = 0L },
             onOpenCandidatePicker = { showCandidateDialog = true },
             onDismiss = { isFullscreen = false }
         )
     }
+}
+
+private const val SEEK_STEP_MS = 10_000L
+private const val MAX_MANUAL_OFFSET_MS = 5_000L
+private const val OFFSET_STEP_MS = 500L
+private const val FEEDBACK_WIDTH = 0.38f
+private const val FEEDBACK_HEIGHT = 0.82f
+private const val SCRIM_TOP_ALPHA = 0.72f
+private const val SCRIM_BOTTOM_ALPHA = 0.78f
+private val PlayPauseVisual = Echo.spacing.s9 + Echo.spacing.s2
+private val SkipVisual = Echo.spacing.s8
+private val ScrimTopHeight = Echo.spacing.s10 + Echo.spacing.s3
+private val ScrimBottomHeight = Echo.spacing.s10 + Echo.spacing.s5 + Echo.spacing.s2
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoSurface(exoPlayer: ExoPlayer, resizeMode: Int, keepScreenOn: Boolean) {
+    AndroidView(
+        factory = { ctx ->
+            (LayoutInflater.from(ctx).inflate(R.layout.view_splash_player, null, false) as PlayerView).apply {
+                useController = false
+                isClickable = false
+                isFocusable = false
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                setBackgroundColor(android.graphics.Color.BLACK)
+                this.keepScreenOn = keepScreenOn
+                this.resizeMode = resizeMode
+                player = exoPlayer
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) view.player = exoPlayer
+            if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 }
 
 @OptIn(UnstableApi::class)
@@ -789,450 +632,274 @@ private fun FullscreenVideoPlayerDialog(
     onOpenCandidatePicker: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     var controlsVisible by remember { mutableStateOf(true) }
     var showSyncAdjust by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubProgress by remember { mutableFloatStateOf(0f) }
-    var doubleTapSide by remember { mutableStateOf<SeekOverlaySide?>(null) }
-    var doubleTapJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(controlsVisible, isPlaying, isScrubbing, showSyncAdjust) {
         if (controlsVisible && isPlaying && !isScrubbing && !showSyncAdjust) {
-            delay(3800L)
+            delay(AUTO_HIDE_MS)
             controlsVisible = false
         }
     }
-
-    val resizeMode = if (isZoomFill) {
-        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    } else {
-        AspectRatioFrameLayout.RESIZE_MODE_FIT
-    }
-    val safeDuration = durationMs.coerceAtLeast(1L)
-    val liveProgress = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayProgress = if (isScrubbing) scrubProgress else liveProgress
-    val displayPosMs = (displayProgress * safeDuration).toLong()
+    val resizeMode = if (isZoomFill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         BackHandler(onBack = onDismiss)
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    (LayoutInflater.from(ctx).inflate(R.layout.view_splash_player, null, false) as PlayerView).apply {
-                        useController = false
-                        isClickable = false
-                        isFocusable = false
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        keepScreenOn = true
-                        this.resizeMode = resizeMode
-                        player = exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
-                    if (view.resizeMode != resizeMode) {
-                        view.resizeMode = resizeMode
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            VideoSurface(exoPlayer, resizeMode, keepScreenOn = true)
             Box(
-                modifier = Modifier
+                Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
-                            onDoubleTap = { offset ->
-                                val forward = offset.x > size.width / 2f
-                                onSeekDelta(if (forward) 10_000L else -10_000L)
-                                doubleTapSide = if (forward) SeekOverlaySide.FORWARD else SeekOverlaySide.REWIND
-                                doubleTapJob?.cancel()
-                                doubleTapJob = scope.launch {
-                                    delay(650L)
-                                    doubleTapSide = null
-                                }
-                            }
+                            onDoubleTap = { offset -> onSeekDelta(if (offset.x > size.width / 2f) SEEK_STEP_MS else -SEEK_STEP_MS) }
                         )
                     }
             )
-
-            VideoDoubleTapFeedback(
-                visible = doubleTapSide == SeekOverlaySide.REWIND,
-                isForward = false,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxWidth(0.36f)
-                    .fillMaxHeight(0.8f)
-            )
-            VideoDoubleTapFeedback(
-                visible = doubleTapSide == SeekOverlaySide.FORWARD,
-                isForward = true,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxWidth(0.36f)
-                    .fillMaxHeight(0.8f)
-            )
-
             AnimatedVisibility(
                 visible = controlsVisible || !isPlaying,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(200)),
+                enter = fadeIn(tween(EchoMotion.Fade)),
+                exit = fadeOut(tween(EchoMotion.Fade)),
                 modifier = Modifier.fillMaxSize()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .systemBarsPadding()
-                        .displayCutoutPadding()
-                ) {
-                    // Top bar
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
-                                )
-                            )
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        VideoOverlayIconButton(
-                            icon = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Minimize Fullscreen",
-                            onClick = onDismiss
-                        )
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${track.artistName} • ${videoResult.source}",
-                                color = Color.White.copy(alpha = 0.72f),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        VideoSyncStatusPill(
-                            isPreviewLoop = isPreviewLoop,
-                            manualOffsetMs = manualOffsetMs,
-                            onClick = { showSyncAdjust = !showSyncAdjust }
-                        )
-
-                        VideoOverlayIconButton(
-                            icon = if (isZoomFill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio,
-                            contentDescription = if (isZoomFill) "Fit Video" else "Fill Video",
-                            isActive = isZoomFill,
-                            onClick = onToggleZoomFill
-                        )
-
-                        VideoOverlayIconButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "Adjust Video Sync",
-                            isActive = showSyncAdjust || manualOffsetMs != 0L,
-                            onClick = { showSyncAdjust = !showSyncAdjust }
-                        )
-
-                        if (hasMultipleCandidates) {
-                            VideoOverlayIconButton(
-                                icon = Icons.Rounded.VideoLibrary,
-                                contentDescription = "Switch Video",
-                                onClick = onOpenCandidatePicker
-                            )
-                        }
-
-                        VideoOverlayIconButton(
-                            icon = Icons.Rounded.FullscreenExit,
-                            contentDescription = "Exit Fullscreen",
-                            onClick = onDismiss
-                        )
-                    }
-
-                    // Center transport
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(22.dp)
-                    ) {
-                        if (onSkipPrevious != null) {
-                            VideoTransportCircleButton(
-                                icon = Icons.Rounded.SkipPrevious,
-                                contentDescription = "Previous Track",
-                                size = 46.dp,
-                                iconSize = 26.dp,
-                                onClick = onSkipPrevious
-                            )
-                        }
-                        VideoTransportCircleButton(
-                            icon = Icons.Rounded.Replay10,
-                            contentDescription = "Rewind 10 seconds",
-                            size = 50.dp,
-                            iconSize = 26.dp,
-                            onClick = { onSeekDelta(-10_000L) }
-                        )
-                        VideoTransportCircleButton(
-                            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            size = 66.dp,
-                            iconSize = 36.dp,
-                            containerAlpha = 0.78f,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
-                            }
-                        )
-                        VideoTransportCircleButton(
-                            icon = Icons.Rounded.Forward10,
-                            contentDescription = "Forward 10 seconds",
-                            size = 50.dp,
-                            iconSize = 26.dp,
-                            onClick = { onSeekDelta(10_000L) }
-                        )
-                        if (onSkipNext != null) {
-                            VideoTransportCircleButton(
-                                icon = Icons.Rounded.SkipNext,
-                                contentDescription = "Next Track",
-                                size = 46.dp,
-                                iconSize = 26.dp,
-                                onClick = onSkipNext
-                            )
-                        }
-                    }
-
-                    // Bottom scrubber + sync adjust strip
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
-                                )
-                            )
-                            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 52.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (showSyncAdjust) {
-                            VideoSyncAdjustStrip(
-                                manualOffsetMs = manualOffsetMs,
-                                isZoomFill = isZoomFill,
-                                onAdjustOffset = onAdjustOffset,
-                                onResetOffset = onResetOffset,
-                                onToggleFill = onToggleZoomFill
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = formatVideoDuration(displayPosMs),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium.tabularFigures()
-                            )
-                            Text(
-                                text = "-${formatVideoDuration((safeDuration - displayPosMs).coerceAtLeast(0L))}",
-                                color = Color.White.copy(alpha = 0.78f),
-                                style = MaterialTheme.typography.labelMedium.tabularFigures()
-                            )
-                        }
-
-                        // Sleek YouTube-style thin interactive video scrubber
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(28.dp)
-                                .pointerInput(safeDuration) {
-                                    detectTapGestures { offset ->
-                                        val p = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                        onSeekTo((p * safeDuration).toLong())
-                                    }
-                                }
-                                .pointerInput(safeDuration) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { offset ->
-                                            isScrubbing = true
-                                            scrubProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                        },
-                                        onHorizontalDrag = { change, _ ->
-                                            change.consume()
-                                            scrubProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                        },
-                                        onDragEnd = {
-                                            onSeekTo((scrubProgress * safeDuration).toLong())
-                                            isScrubbing = false
-                                        },
-                                        onDragCancel = { isScrubbing = false }
-                                    )
-                                },
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.28f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(displayProgress)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                )
-                            }
-                            androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                val thumbSize = if (isScrubbing) 16.dp else 13.dp
-                                val offsetX = (maxWidth - thumbSize) * displayProgress
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = offsetX.coerceAtLeast(0.dp))
-                                        .size(thumbSize)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                )
-                            }
-                        }
-                    }
-                }
+                VideoOverlay(
+                    fullscreen = true,
+                    title = track.title,
+                    artist = track.artistName,
+                    source = videoResult.source,
+                    isPreviewLoop = isPreviewLoop,
+                    isZoomFill = isZoomFill,
+                    manualOffsetMs = manualOffsetMs,
+                    hasMultipleCandidates = hasMultipleCandidates,
+                    isPlaying = isPlaying,
+                    positionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    showSyncAdjust = showSyncAdjust,
+                    onToggleSyncAdjust = { showSyncAdjust = !showSyncAdjust },
+                    onToggleZoomFill = onToggleZoomFill,
+                    onAdjustOffset = onAdjustOffset,
+                    onResetOffset = onResetOffset,
+                    onOpenCandidatePicker = onOpenCandidatePicker,
+                    onToggleFullscreen = onDismiss,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSeekDelta = onSeekDelta,
+                    onSeekTo = onSeekTo,
+                    onSkipPrevious = onSkipPrevious,
+                    onSkipNext = onSkipNext,
+                    onScrubbingChange = { isScrubbing = it },
+                    onMinimize = onDismiss,
+                )
             }
         }
     }
 }
 
+/**
+ * Video controls (spec 5.7): a centred play/pause with 10 s skips either side, a 4 dp scrubber with times
+ * at the bottom, and one overflow menu at the top-trailing corner (framing, sync, source, fullscreen).
+ * The source and preview caption live in the menu header, not on the picture.
+ */
 @Composable
-private fun VideoSyncStatusPill(
+private fun VideoOverlay(
+    fullscreen: Boolean,
+    title: String?,
+    artist: String,
+    source: String,
     isPreviewLoop: Boolean,
+    isZoomFill: Boolean,
     manualOffsetMs: Long,
-    onClick: () -> Unit
+    hasMultipleCandidates: Boolean,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    showSyncAdjust: Boolean,
+    onToggleSyncAdjust: () -> Unit,
+    onToggleZoomFill: () -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    onOpenCandidatePicker: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekDelta: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSkipPrevious: (() -> Unit)?,
+    onSkipNext: (() -> Unit)?,
+    onScrubbingChange: (Boolean) -> Unit,
+    onMinimize: (() -> Unit)?,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "video_sync_pulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "video_sync_alpha"
-    )
-    val label = buildString {
-        append(if (isPreviewLoop) "PREVIEW" else "SYNCED")
-        if (manualOffsetMs != 0L) {
-            val sec = manualOffsetMs / 1000f
-            append(String.format(Locale.US, " %+.2fs", sec))
+    val c = Echo.colors
+    var menuOpen by remember { mutableStateOf(false) }
+    val frame = if (fullscreen) Modifier.systemBarsPadding().displayCutoutPadding() else Modifier
+
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(ScrimTopHeight)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = SCRIM_TOP_ALPHA), Color.Transparent)))
+        )
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(ScrimBottomHeight)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = SCRIM_BOTTOM_ALPHA))))
+        )
+        Box(Modifier.fillMaxSize().then(frame)) {
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = Echo.spacing.s2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onMinimize != null) {
+                    EchoIconButton(Icons.Rounded.KeyboardArrowDown, "Minimize fullscreen", onMinimize, style = EchoIconButtonStyle.OnArt)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = Echo.spacing.s2)) {
+                    if (title != null) {
+                        Text(title, style = Echo.type.headline, color = c.onArt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(artist, style = Echo.type.footnote, color = c.onArtSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Box {
+                    EchoIconButton(Icons.Rounded.MoreHoriz, "Video options", { menuOpen = true }, style = EchoIconButtonStyle.OnArt)
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        Text(
+                            buildString {
+                                append(source)
+                                append(" · ")
+                                append(if (isZoomFill) "Fill" else "Fit")
+                                if (isPreviewLoop) append(" · Preview")
+                            },
+                            style = Echo.type.footnote,
+                            color = c.textSecondary,
+                            modifier = Modifier.padding(horizontal = Echo.spacing.s4, vertical = Echo.spacing.s2),
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(if (isZoomFill) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio, null) },
+                            text = { Text(if (isZoomFill) "Fit to frame" else "Fill frame") },
+                            onClick = { menuOpen = false; onToggleZoomFill() },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Rounded.Tune, null) },
+                            text = { Text(if (manualOffsetMs == 0L) "Adjust sync" else String.format(Locale.US, "Adjust sync (%+.2f s)", manualOffsetMs / 1000f)) },
+                            onClick = { menuOpen = false; onToggleSyncAdjust() },
+                        )
+                        if (hasMultipleCandidates) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.VideoLibrary, null) },
+                                text = { Text("Choose another video") },
+                                onClick = { menuOpen = false; onOpenCandidatePicker() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, null) },
+                            text = { Text(if (fullscreen) "Exit fullscreen" else "Fullscreen") },
+                            onClick = { menuOpen = false; onToggleFullscreen() },
+                        )
+                    }
+                }
+            }
+
+            if (!showSyncAdjust) {
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s4)
+                ) {
+                    if (onSkipPrevious != null) EchoIconButton(Icons.Rounded.SkipPrevious, "Previous track", onSkipPrevious, style = EchoIconButtonStyle.OnArt)
+                    EchoIconButton(Icons.Rounded.Replay10, "Rewind 10 seconds", { onSeekDelta(-SEEK_STEP_MS) }, style = EchoIconButtonStyle.OnArt)
+                    Box(
+                        Modifier
+                            .size(PlayPauseVisual)
+                            .echoMaterial(EchoMaterialKind.OnArt, CircleShape)
+                            .echoPress(haptic = EchoHapticType.Light, onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = c.onArt,
+                            modifier = Modifier.size(SkipVisual),
+                        )
+                    }
+                    EchoIconButton(Icons.Rounded.Forward10, "Forward 10 seconds", { onSeekDelta(SEEK_STEP_MS) }, style = EchoIconButtonStyle.OnArt)
+                    if (onSkipNext != null) EchoIconButton(Icons.Rounded.SkipNext, "Next track", onSkipNext, style = EchoIconButtonStyle.OnArt)
+                }
+            }
+
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = Echo.spacing.s4, vertical = Echo.spacing.s2),
+            ) {
+                if (showSyncAdjust) {
+                    VideoSyncAdjustStrip(manualOffsetMs, isZoomFill, onAdjustOffset, onResetOffset, onToggleZoomFill)
+                }
+                VideoScrubber(positionMs, durationMs, onSeekTo, onScrubbingChange)
+            }
         }
     }
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.56f),
-        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.20f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF00E676).copy(alpha = pulseAlpha))
-            )
-            Text(
-                text = label,
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp
+}
+
+/** 4 dp track (8 dp while dragging), no thumb, elapsed and remaining times underneath. */
+@Composable
+private fun VideoScrubber(
+    positionMs: Long,
+    durationMs: Long,
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChange: (Boolean) -> Unit,
+) {
+    val c = Echo.colors
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubProgress by remember { mutableFloatStateOf(0f) }
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val shown = if (scrubbing) scrubProgress else (positionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+    val shownMs = (shown * safeDuration).toLong()
+    val thickness by animateDpAsState(if (scrubbing) Echo.spacing.s2 else Echo.spacing.s1, EchoMotion.snappy(), label = "video_scrub")
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(Echo.spacing.minHitArea)
+            .pointerInput(safeDuration) {
+                detectTapGestures { offset -> onSeekTo((offset.x / size.width.toFloat()).coerceIn(0f, 1f).times(safeDuration).toLong()) }
+            }
+            .pointerInput(safeDuration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        scrubbing = true
+                        onScrubbingChange(true)
+                        scrubProgress = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        scrubProgress = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        onSeekTo((scrubProgress * safeDuration).toLong())
+                        scrubbing = false
+                        onScrubbingChange(false)
+                    },
+                    onDragCancel = {
+                        scrubbing = false
+                        onScrubbingChange(false)
+                    },
                 )
-            )
+            }
+            .semantics {
+                contentDescription = "Video position"
+                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.fillMaxWidth().height(thickness).clip(Echo.shapes.pill).background(c.onArt.copy(alpha = TRACK_ALPHA))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(shown).clip(Echo.shapes.pill).background(c.onArt))
         }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatVideoDuration(shownMs), style = Echo.type.caption1.tabularFigures(), color = c.onArt)
+        Text("-" + formatVideoDuration((safeDuration - shownMs).coerceAtLeast(0L)), style = Echo.type.caption1.tabularFigures(), color = c.onArtSecondary)
     }
 }
 
-@Composable
-private fun VideoOverlayIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    isActive: Boolean = false,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (isActive) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.52f),
-        border = BorderStroke(0.8.dp, Color.White.copy(alpha = if (isActive) 0.45f else 0.18f)),
-        modifier = Modifier.size(34.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun VideoTransportCircleButton(
-    icon: ImageVector,
-    contentDescription: String,
-    size: Dp,
-    iconSize: Dp,
-    containerAlpha: Float = 0.54f,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = Color.Black.copy(alpha = containerAlpha),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)),
-        modifier = Modifier.size(size)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = Color.White,
-                modifier = Modifier.size(iconSize)
-            )
-        }
-    }
-}
+private const val TRACK_ALPHA = 0.28f
 
 @Composable
 private fun VideoSyncAdjustStrip(
@@ -1242,53 +909,18 @@ private fun VideoSyncAdjustStrip(
     onResetOffset: () -> Unit,
     onToggleFill: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color.Black.copy(alpha = 0.68f),
-        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .echoMaterial(EchoMaterialKind.OnArt, Echo.shapes.card)
+            .padding(horizontal = Echo.spacing.s2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                VideoChipAction("-0.5s") { onAdjustOffset(-500L) }
-                Text(
-                    text = String.format(Locale.US, "Sync %+.2fs", manualOffsetMs / 1000f),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.tabularFigures(),
-                    modifier = Modifier.clickable(onClick = onResetOffset)
-                )
-                VideoChipAction("+0.5s") { onAdjustOffset(500L) }
-            }
-            VideoChipAction(if (isZoomFill) "Framing: Fill" else "Framing: Fit", onToggleFill)
-        }
-    }
-}
-
-@Composable
-private fun VideoChipAction(
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.16f)
-    ) {
-        Text(
-            text = label,
-            color = Color.White,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-        )
+        EchoChip("-0.5 s", selected = false, onClick = { onAdjustOffset(-OFFSET_STEP_MS) })
+        EchoChip(String.format(Locale.US, "Sync %+.2f s", manualOffsetMs / 1000f), selected = manualOffsetMs != 0L, onClick = onResetOffset)
+        EchoChip("+0.5 s", selected = false, onClick = { onAdjustOffset(OFFSET_STEP_MS) })
+        EchoChip(if (isZoomFill) "Fill" else "Fit", selected = false, onClick = onToggleFill)
     }
 }
 
@@ -1298,118 +930,71 @@ private fun VideoDoubleTapFeedback(
     isForward: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val c = Echo.colors
+    val outer = Echo.radius.r28 * 2
+    val inner = Echo.radius.r20
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(100)) + scaleIn(EchoMotion.spatialFast(), initialScale = 0.86f),
-        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f),
+        enter = fadeIn(tween(EchoMotion.Fade)),
+        exit = fadeOut(tween(EchoMotion.Fade)),
         modifier = modifier
     ) {
         Box(
-            modifier = Modifier
+            Modifier
                 .fillMaxSize()
                 .clip(
                     RoundedCornerShape(
-                        topStart = if (isForward) 56.dp else 20.dp,
-                        bottomStart = if (isForward) 56.dp else 20.dp,
-                        topEnd = if (isForward) 20.dp else 56.dp,
-                        bottomEnd = if (isForward) 20.dp else 56.dp
+                        topStart = if (isForward) outer else inner,
+                        bottomStart = if (isForward) outer else inner,
+                        topEnd = if (isForward) inner else outer,
+                        bottomEnd = if (isForward) inner else outer,
                     )
                 )
-                .background(Color.Black.copy(alpha = 0.52f)),
+                .background(Color.Black.copy(alpha = FEEDBACK_ALPHA)),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    imageVector = if (isForward) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
+                    if (isForward) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
                     contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+                    tint = c.onArt,
+                    modifier = Modifier.size(Echo.spacing.iconTransportSecondary),
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (isForward) "+10s" else "-10s",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                Text(if (isForward) "+10 s" else "-10 s", color = c.onArt, style = Echo.type.footnote)
             }
         }
     }
 }
 
+private const val FEEDBACK_ALPHA = 0.52f
+
 @Composable
-private fun VideoCandidatePickerDialog(
+private fun VideoCandidatePickerSheet(
     candidates: List<MusicVideoResult>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text("Choose Music Video", fontWeight = FontWeight.Bold)
-        },
-        text = {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                itemsIndexed(candidates) { idx, item ->
-                    val isSelected = idx == selectedIndex
-                    Surface(
-                        onClick = { onSelect(idx) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+    EchoSheet(onDismiss = onDismiss, title = "Choose music video", trailingAction = EchoAction("Done", onDismiss)) {
+        EchoGroupSection {
+            candidates.forEachIndexed { idx, item ->
+                row(
+                    title = item.title,
+                    subtitle = buildString {
+                        if (item.artistName.isNotBlank()) append(item.artistName)
+                        if (item.durationMs > 0L) {
+                            if (isNotEmpty()) append(" · ")
+                            append(formatVideoDuration(item.durationMs))
                         }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        if (item.artistName.isNotBlank()) append(item.artistName)
-                                        if (item.durationMs > 0L) {
-                                            if (isNotEmpty()) append(" • ")
-                                            append(formatVideoDuration(item.durationMs))
-                                        }
-                                    }.ifBlank { item.source },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (isSelected) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
+                    }.ifBlank { item.source },
+                    onClick = { onSelect(idx) },
+                    trailing = if (idx == selectedIndex) {
+                        { Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Echo.colors.accent) }
+                    } else null,
+                )
             }
         }
-    )
+    }
 }
 
 private fun formatVideoDuration(ms: Long): String {

@@ -13,7 +13,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 
 /**
- * Replicates Spotify's chunk-caching audio pipeline (CacheMovingWorker / SimpleCache).
+ * Streaming audio cache: Media3 SimpleCache, LRU, capped at [MAX_CACHE_SIZE_BYTES]. Keys: see [CacheKeys].
  * Caches incoming HTTP audio frames in 128KB chunks inside a 250MB local LRU cache
  * so subsequent plays and seeking consume zero network bandwidth.
  */
@@ -70,5 +70,18 @@ object AudioCacheManager {
         } catch (e: Exception) {
             android.util.Log.w("AudioCacheManager", "Failed to clear audio cache: ${e.message}")
         }
+    }
+}
+
+/**
+ * One cache entry per song and quality. Saavn stream URLs carry a signed token in the query, so the
+ * default key (the whole URL) never repeats. The file name before the query is stable per quality.
+ * Set it with `MediaItem.Builder.setCustomCacheKey`; Media3's default key factory then uses it.
+ */
+object CacheKeys {
+    fun forTrack(trackId: String, url: String): String? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val file = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+        return if (trackId.isBlank() || file.isBlank()) null else "$trackId|$file"
     }
 }

@@ -1,27 +1,12 @@
 package com.spotify.clone.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -29,154 +14,87 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoButton
+import com.spotify.clone.core.designsystem.EchoButtonStyle
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoSheet
+import com.spotify.clone.core.designsystem.EchoSheetDetent
 import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.lyrics.LyricsOffsetStore
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
+private const val MAX_MS = LyricsOffsetStore.MAX_OFFSET_MS
+private val NUDGES = listOf(-1000L, -250L, 250L, 1000L)
+
 /**
- * Lyrics Synchronization Offset Calibration Dialog for ECHO.
- * Directly adopted from LastWave-Native LyricsOffsetDialog.
- * Allows users to nudge lyrics timestamps forward or backward to achieve bit-perfect sync.
+ * Per-track lyrics timing sheet. [onOffsetChanged] is called on every change so the lyrics move live;
+ * [onUseDefault] (when given) forgets the per-track value so the song follows the global default again.
+ * Positive values show lyrics earlier.
  */
 @Composable
 fun LyricsOffsetDialog(
     currentOffsetMs: Long,
     onOffsetChanged: (Long) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUseDefault: (() -> Unit)? = null,
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-    var draftOffsetMs by remember(currentOffsetMs) { mutableLongStateOf(currentOffsetMs) }
+    val c = Echo.colors
+    var draft by remember(currentOffsetMs) { mutableLongStateOf(currentOffsetMs) }
+    fun set(ms: Long) {
+        draft = ms.coerceIn(-MAX_MS, MAX_MS)
+        onOffsetChanged(draft)
+    }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.Timer,
-                    contentDescription = null,
-                    tint = primaryColor,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Lyrics Sync Offset",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Nudges timestamps when a provider's lyrics run early or late. + displays lyrics earlier, − delays them.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-
-                Text(
-                    text = if (draftOffsetMs == 0L) "0 ms (Original Sync)" else "${if (draftOffsetMs > 0) "+" else ""}$draftOffsetMs ms",
-                    color = primaryColor,
-                    style = MaterialTheme.typography.headlineMedium.tabularFigures().copy(fontWeight = FontWeight.Bold)
-                )
-
-                Slider(
-                    value = draftOffsetMs.toFloat().coerceIn(-10000f, 10000f),
-                    onValueChange = {
-                        val rounded = it.roundToLong()
-                        draftOffsetMs = rounded
-                        onOffsetChanged(rounded)
-                    },
-                    valueRange = -10000f..10000f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = primaryColor,
-                        activeTrackColor = primaryColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Quick Increment / Decrement Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            draftOffsetMs = (draftOffsetMs - 1000L).coerceIn(-10000L, 10000L)
-                            onOffsetChanged(draftOffsetMs)
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                    ) {
-                        Text("−1.0s", fontSize = 11.sp, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            draftOffsetMs = (draftOffsetMs - 250L).coerceIn(-10000L, 10000L)
-                            onOffsetChanged(draftOffsetMs)
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                    ) {
-                        Text("−250ms", fontSize = 11.sp, maxLines = 1)
-                    }
-
-                    FilledTonalButton(
-                        onClick = {
-                            draftOffsetMs = 0L
-                            onOffsetChanged(0L)
-                        },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.RestartAlt,
-                            contentDescription = "Reset",
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reset", fontSize = 11.sp, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            draftOffsetMs = (draftOffsetMs + 250L).coerceIn(-10000L, 10000L)
-                            onOffsetChanged(draftOffsetMs)
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                    ) {
-                        Text("+250ms", fontSize = 11.sp, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            draftOffsetMs = (draftOffsetMs + 1000L).coerceIn(-10000L, 10000L)
-                            onOffsetChanged(draftOffsetMs)
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                    ) {
-                        Text("+1.0s", fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done", color = primaryColor, fontWeight = FontWeight.Bold)
+    EchoSheet(
+        onDismiss = onDismiss,
+        title = "Lyrics timing",
+        trailingAction = EchoAction("Done", onDismiss),
+        detents = setOf(EchoSheetDetent.Medium, EchoSheetDetent.Large),
+        modifier = modifier,
+    ) {
+        Text(
+            "Nudge the lyrics when they run early or late for this song.",
+            style = Echo.type.footnote,
+            color = c.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = Echo.spacing.s2),
+        )
+        Text(
+            if (draft == 0L) "0 ms" else (if (draft > 0) "+" else "") + "$draft ms",
+            style = Echo.type.title1.tabularFigures(),
+            color = c.accent,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = Echo.spacing.s3),
+        )
+        Slider(
+            value = draft.toFloat(),
+            onValueChange = { set(it.roundToLong()) },
+            valueRange = -MAX_MS.toFloat()..MAX_MS.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.fill),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Lyrics offset in milliseconds" },
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NUDGES.forEach { n ->
+                val magnitude = if (abs(n) >= 1000L) "${abs(n) / 1000}.0 s" else "${abs(n)} ms"
+                EchoChip((if (n > 0) "+" else "-") + magnitude, selected = false, onClick = { set(draft + n) })
             }
         }
-    )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            EchoButton("Reset to 0", onClick = { set(0L) }, style = EchoButtonStyle.Plain)
+            if (onUseDefault != null) {
+                EchoButton("Use default", onClick = onUseDefault, style = EchoButtonStyle.Plain)
+            }
+        }
+    }
 }

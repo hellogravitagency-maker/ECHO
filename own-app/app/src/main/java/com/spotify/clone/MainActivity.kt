@@ -13,11 +13,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.spotify.clone.core.data.AudioRepository
@@ -122,7 +124,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(showSplash) {
+                val view = LocalView.current
+                val isDark by ThemeManager.isDarkMode.collectAsState()
+                LaunchedEffect(showSplash, isDark) {
+                    updateSystemBarsAppearance(view, lightBars = !isDark, updateEdgeToEdge = true)
                     if (!showSplash && !permissionsRequested) {
                         permissionsRequested = true
                         requestAppPermissions()

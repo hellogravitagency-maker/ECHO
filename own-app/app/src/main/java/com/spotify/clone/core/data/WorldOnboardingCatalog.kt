@@ -129,7 +129,8 @@ object WorldOnboardingCatalog {
     private const val ART_HI_NANNA = "https://c.saavncdn.com/253/Hi-Nanna-Telugu-Telugu-2023-20240109191037-500x500.jpg"
     private const val ART_GEETHA = "https://c.saavncdn.com/237/Geetha-Govindam-Telugu-2018-20180921-500x500.jpg"
     private const val ART_BRAHMASTRA = "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg"
-    private const val ART_WEEKND = "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/49/3d/ab/493dab54-f920-9043-6181-80993b8116c9/19UMGIM53909.rgb.jpg/600x600bb.jpg"
+    private const val ART_WEEKND = "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/2b/b9/fe/2bb9fef5-d7f3-8345-25a9-db0e79fde4e4/20UMGIM11048.rgb.jpg/600x600bb.jpg"
+    private const val ART_WEEKND_STARBOY = "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/b5/92/bb/b592bb72-52e3-e756-9b26-9f56d08f47ab/16UMGIM67864.rgb.jpg/600x600bb.jpg"
     private const val ART_ANIRUDH = "https://c.saavncdn.com/artists/Anirudh_Ravichander_003_20260121134149_500x500.jpg"
     private const val ART_DSP = "https://c.saavncdn.com/artists/Devi_Sri_Prasad_008_20250619062824_500x500.jpg"
     private const val ART_THAMAN = "https://c.saavncdn.com/artists/Thaman_S__007_20231106094011_500x500.jpg"
@@ -1656,7 +1657,7 @@ object WorldOnboardingCatalog {
 
             // English: Pop, Hip-Hop, Rock, EDM, Indie
             OnboardingSong("onb_en_1", "Blinding Lights", "The Weeknd", "After Hours", ART_WEEKND, "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 100),
-            OnboardingSong("onb_en_2", "Starboy", "The Weeknd, Daft Punk", "Starboy", ART_WEEKND, "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 98),
+            OnboardingSong("onb_en_2", "Starboy", "The Weeknd, Daft Punk", "Starboy", ART_WEEKND_STARBOY, "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 98),
             OnboardingSong("onb_en_3", "Cruel Summer", "Taylor Swift", "Lover", "", "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 99),
             OnboardingSong("onb_en_4", "Birds of a Feather", "Billie Eilish", "HIT ME HARD AND SOFT", "", "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 98),
             OnboardingSong("onb_en_5", "Die With A Smile", "Lady Gaga, Bruno Mars", "Single", "", "English", MusicGenre.GLOBAL_POP.id, WorldRegion.ENGLISH, 99),

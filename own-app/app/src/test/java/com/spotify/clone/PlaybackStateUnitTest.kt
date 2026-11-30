@@ -82,4 +82,11 @@ class PlaybackStateUnitTest {
         }
         assertEquals(RepeatMode.OFF, mode)
     }
+
+    @Test
+    fun testQueueSlotIdsAreUniqueForDuplicateTracks() {
+        fun t(id: String) = Track(id, id, "A", "B", "", 1000L, "")
+        val state = PlaybackState(queue = listOf(t("x"), t("y"), t("x")))
+        assertEquals(listOf("x#0", "y#0", "x#1"), state.queueSlotIds)
+    }
 }

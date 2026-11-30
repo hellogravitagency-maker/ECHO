@@ -1,6 +1,5 @@
 package com.spotify.clone.core.data
 
-import com.spotify.clone.core.lyrics.LyricsCatalog
 import com.spotify.clone.core.model.Album
 import com.spotify.clone.core.model.Artist
 import com.spotify.clone.core.model.LyricLine
@@ -24,7 +23,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg",
         durationMs = 222000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyMaCcla+iAEnWKGhjucPDOQMuVXLGmbqF4ufcJUQKLmvyzYWZhzpVWBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsChuttamalle
     )
 
     val trackFearSong = Track(
@@ -35,7 +33,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg",
         durationMs = 195000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyBBiimzn9tc9nco0itIplb91h8qnOCWfSJeSWUrTfVnObIMg+VE4Rfxw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsFearSong
     )
 
     val trackDaavudi = Track(
@@ -46,7 +43,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg",
         durationMs = 229000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyyLC1Sr5tlHNnAl68sYNquxL1indmYJDU/5nwdJWTO3wdiD6/VI7vghw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsDaavudi
     )
 
     val trackAyudhaPooja = Track(
@@ -57,7 +53,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg",
         durationMs = 174000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyoXmZjMjtCbg4/oPpySiQPbdXC3jQdOSVIMJs1pxvHLZg4u/AZSX3Lxw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsAyudhaPooja
     )
 
     // --- Pushpa 2: The Rule ---
@@ -69,7 +64,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/366/Pushpa-2-The-Rule-Telugu-Telugu-2024-20241205211012-500x500.jpg",
         durationMs = 256000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDymza0K1NmnzXPT5c4khZBeZ7WgcFEV/SR6IIp6YDLVyE8Fpck9hNy4hw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsPushpaPushpa
     )
 
     val trackSooseki = Track(
@@ -80,7 +74,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/366/Pushpa-2-The-Rule-Telugu-Telugu-2024-20241205211012-500x500.jpg",
         durationMs = 260000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyVs4cGWximUIfqMBYOjdt4dpOg/Y+Qy5M5u1LEbTalrw6cjVlmGT4Lhw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsSooseki
     )
 
     val trackPeelings = Track(
@@ -91,7 +84,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/366/Pushpa-2-The-Rule-Telugu-Telugu-2024-20241205211012-500x500.jpg",
         durationMs = 247000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyDaLFFpsCrkc/223u+UAfUUmJbRidTvaicMteyJm8zhJxYSn2hPR1Nhw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsPeelings
     )
 
     val trackKissik = Track(
@@ -102,7 +94,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/366/Pushpa-2-The-Rule-Telugu-Telugu-2024-20241205211012-500x500.jpg",
         durationMs = 248000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDymqqxav/w4B2dJtzHv5NHAIZksK1vNN8lSJ6czI01rtmDdeRLZU7LFhw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsKissik
     )
 
     // --- Guntur Kaaram ---
@@ -114,7 +105,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/000/Guntur-Kaaram-Telugu-2023-20240126145901-500x500.jpg",
         durationMs = 216000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyAYSpkEihdkG4+AFn1gYNkJM9bhyDhDoC00is5zg9wSEUPgFYtzlXCxw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsKurchi
     )
 
     val trackDumMasala = Track(
@@ -125,7 +115,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/000/Guntur-Kaaram-Telugu-2023-20240126145901-500x500.jpg",
         durationMs = 206000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyUTCwI9AItR66rnc9xx0Tv2osLVlQ/Cixs800jzw5IP7pVlRPOuoXgxw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsDumMasala
     )
 
     val trackAmmaSong = Track(
@@ -136,7 +125,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/000/Guntur-Kaaram-Telugu-2023-20240126145901-500x500.jpg",
         durationMs = 242000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDymZ4tQpuKyr91NUzJIstrtsZPzZMuLyy+Fi4WEMqUQYSi3pZDHbI6/Bw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsAmmaSong
     )
 
     // --- Kalki 2898 AD ---
@@ -148,7 +136,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/888/Kalki-2898-Ad-Telugu-Telugu-2024-20240712063717-500x500.jpg",
         durationMs = 163000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDynszYR1k/ojCtZwDkcJXW+nWktSBSdDYVSeGbzIIyelaOUnKyWJfsLBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsBhairavaAnthem
     )
 
     val trackTaTakkara = Track(
@@ -159,7 +146,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/888/Kalki-2898-Ad-Telugu-Telugu-2024-20240712063717-500x500.jpg",
         durationMs = 207000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyiY+mB17omEQEp5JgVa2nqna1v2myXZ/6llALll5mW9S4k4zrRajvexw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsTaTakkara
     )
 
     val trackThemeOfKalki = Track(
@@ -170,7 +156,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/888/Kalki-2898-Ad-Telugu-Telugu-2024-20240712063717-500x500.jpg",
         durationMs = 189000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDykajXvJEDz3mrAAGV+xeh7a/vBHOTDVTsanq23EWQ0tUl3uHmuT6BJhw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsThemeOfKalki
     )
 
     // --- Ala Vaikunthapurramuloo ---
@@ -182,7 +167,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/517/Ala-Vaikunthapurramuloo-Telugu-2019-20200116144338-500x500.jpg",
         durationMs = 219000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyBTJ4G3/I1AorZTT0gsv5kZrBofZqrazGks5ucgS6HLBm12GRaz2PMBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsSamajavaragamana
     )
 
     val trackButtaBomma = Track(
@@ -193,7 +177,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/517/Ala-Vaikunthapurramuloo-Telugu-2019-20200116144338-500x500.jpg",
         durationMs = 198000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDy6cNRQV5rpqCV4BYCV1yJyIhUmSDmawrl4K+qb2UgyflhwcuQJos6BBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsButtaBomma
     )
 
     val trackRamulooRamulaa = Track(
@@ -204,7 +187,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/517/Ala-Vaikunthapurramuloo-Telugu-2019-20200116144338-500x500.jpg",
         durationMs = 245000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyBeH1z8NaJLegYmdptoH6W34g9WIY9W6OaZ96FcYP/jfUPa9/otj+kRw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsRamulooRamulaa
     )
 
     // --- Sita Ramam ---
@@ -216,7 +198,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg",
         durationMs = 218000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyYzLitKzQefYsZ0b37qj3k5mZQELrI4mYHy6fp6cdcnvjqGVpx8QTQRw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsInthandham
     )
 
     val trackOhSita = Track(
@@ -227,7 +208,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg",
         durationMs = 246000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyOpwiDEJmhiWfwS0i/nc/TYHPTM7xwUqtzlI06nVIzICvf5OZt0ldcBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsOhSita
     )
 
     val trackKaanunnaKalyanam = Track(
@@ -238,7 +218,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg",
         durationMs = 232000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyo3FJ30+AC3zGHSzJZdIYJ4PhXVnce/yW9mZI01YzVYntgAC+hGkInBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsKaanunnaKalyanam
     )
 
     // --- RRR ---
@@ -250,7 +229,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/683/RRR-Telugu-Telugu-2022-20250828171313-500x500.jpg",
         durationMs = 214000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyK1tSoSB+oPrTJYqQ1jcTCNgc6b6boKXKeppOEkUoiK5Fp6jyXWA3QBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsNaatuNaatu
     )
 
     val trackDosti = Track(
@@ -261,7 +239,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/683/RRR-Telugu-Telugu-2022-20250828171313-500x500.jpg",
         durationMs = 340000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyCWNfpkQqJNYVawpRJ3uktWhrWcckjdcBi4qytVQodFgj46tVl5XDnhw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsDosti
     )
 
     val trackKomuramBheemudo = Track(
@@ -272,7 +249,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/683/RRR-Telugu-Telugu-2022-20250828171313-500x500.jpg",
         durationMs = 254000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyYRJed3UIdRwBHU2mQ14OgEAnBnBJuYrttXfZeGnk19WoEvYcYesRrBw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsKomuramBheemudo
     )
 
     // --- Hi Nanna ---
@@ -284,7 +260,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/253/Hi-Nanna-Telugu-Telugu-2023-20240109191037-500x500.jpg",
         durationMs = 204000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyprimJkoXJVCdMtzDMUkTu7HaAD7oAImZx8IUcWuLgylZ0CdhfyjM5hw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsSamayama
     )
 
     val trackInkemInkem = Track(
@@ -295,7 +270,6 @@ object SampleCatalog {
         coverArtUrl = "https://c.saavncdn.com/237/Geetha-Govindam-Telugu-2018-20180921-500x500.jpg",
         durationMs = 266000L,
         mediaUri = "saavn_enc:ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDyTwMMUO2ElmZ5QH82uuJIjRieZfpyM0PoDXkn76/rAa2csrtu8BIoSRw7tS9a8Gtq",
-        lyrics = LyricsCatalog.lyricsInkemInkem
     )
 
     val sampleTracks = listOf(

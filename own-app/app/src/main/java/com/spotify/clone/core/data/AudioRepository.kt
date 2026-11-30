@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -43,12 +45,16 @@ import java.util.concurrent.ConcurrentHashMap
 class AudioRepository(
     private val context: Context,
     private val database: AppDatabase = AppDatabase.getDatabase(context),
-    private val spotifyApi: SpotifyApiService = SpotifyApiService(),
     private val openMusicApi: OpenMusicApiService = OpenMusicApiService(),
     private val globalCatalog: GlobalCatalogService = GlobalCatalogService()
 ) {
     private val trackDao = database.trackDao()
     private val playlistDao = database.playlistDao()
+
+    // Ingestion-time metadata upgrade: applied once here so downstream generators receive tracks
+    // that are already HTML-decoded, HD-artwork and genre-stamped instead of each re-running it.
+    private fun List<Track>.ingested(): List<Track> = map { SongUpgradeEngine.upgradeMetadataFast(it) }
+    private fun Playlist.ingested(): Playlist = if (tracks.isEmpty()) this else copy(tracks = tracks.ingested())
 
     suspend fun getHomePlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
         val inMemory = cachedHomePlaylists
@@ -56,12 +62,15 @@ class AudioRepository(
             return@withContext inMemory
         }
 
+        // One builder at a time: concurrent first callers (home, widgets, auto) share the result.
+        homePlaylistsMutex.withLock {
+        cachedHomePlaylists?.takeIf { it.isNotEmpty() }?.let { return@withLock it }
         coroutineScope {
             val topHitsDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) {
                         globalCatalog.getCuratedPlaylist(
-                            term = "top hits 2026",
+                            term = "top hits ${CatalogYear.current}",
                             playlistName = "Today's Top Hits",
                             coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&q=80",
                             country = "US"
@@ -71,7 +80,7 @@ class AudioRepository(
             }
 
             val bollywoodHitsDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) {
                         globalCatalog.getCuratedPlaylist(
                             term = "hindi top hits",
@@ -83,13 +92,13 @@ class AudioRepository(
             }
 
             val teluguHitsDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) { globalCatalog.getTeluguTopHitsPlaylist() }
                 }.getOrNull()
             }
 
             val chillMixDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) {
                         globalCatalog.getCuratedPlaylist(
                             term = "chill acoustic hits",
@@ -101,13 +110,13 @@ class AudioRepository(
             }
 
             val melodiesDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) { globalCatalog.getSidSriramMelodiesPlaylist() }
                 }.getOrNull()
             }
 
             val popMixDeferred = async {
-                runCatching {
+                runCatchingCancellable {
                     withTimeoutOrNull(3000) {
                         globalCatalog.getCuratedPlaylist(
                             term = "the weeknd taylor swift",
@@ -132,10 +141,11 @@ class AudioRepository(
                 combined.addAll(SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" })
             }
 
-            val finalPlaylists = combined.distinctBy { it.id }
+            val finalPlaylists = combined.distinctBy { it.id }.map { it.ingested() }
             finalPlaylists.forEach { playlistCache[it.id] = it }
             cachedHomePlaylists = finalPlaylists
             finalPlaylists
+        }
         }
     }
 
@@ -146,7 +156,7 @@ class AudioRepository(
         ) { entities, playlistTracks ->
             val tracksByPlaylist = playlistTracks.groupBy(
                 keySelector = { it.playlistId },
-                valueTransform = { it.track.toDomainModel() }
+                valueTransform = { SongUpgradeEngine.upgradeMetadataFast(it.track.toDomainModel()) }
             )
             entities
                 .filterNot { it.id.startsWith("album_custom_") }
@@ -175,7 +185,7 @@ class AudioRepository(
         ) { entities, playlistTracks ->
             val tracksByPlaylist = playlistTracks.groupBy(
                 keySelector = { it.playlistId },
-                valueTransform = { it.track.toDomainModel() }
+                valueTransform = { SongUpgradeEngine.upgradeMetadataFast(it.track.toDomainModel()) }
             )
             entities
                 .filter { it.id.startsWith("album_custom_") }
@@ -195,12 +205,12 @@ class AudioRepository(
     }
 
     suspend fun getHomeArtists(): List<Artist> = withContext(Dispatchers.IO) {
-        val saavnRadios = runCatching {
+        val saavnRadios = runCatchingCancellable {
             withTimeoutOrNull(2500) { globalCatalog.getJioSaavnArtistRadios() }
         }.getOrNull().orEmpty()
 
-        val favorites = runCatching { trackDao.getFavoriteTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
-        val recent = runCatching { trackDao.getRecentlyPlayedTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
+        val favorites = runCatchingCancellable { trackDao.getFavoriteTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
+        val recent = runCatchingCancellable { trackDao.getRecentlyPlayedTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
         val personalizedWorld = com.spotify.clone.core.recommendation.EchoRecommendationEngine
             .getOptimizedHomeArtists(
                 recentlyPlayed = recent,
@@ -214,14 +224,18 @@ class AudioRepository(
     }
 
     fun getFavoriteTracks(): Flow<List<Track>> =
-        trackDao.getFavoriteTracks().map { list -> list.map { it.toDomainModel() } }
+        trackDao.getFavoriteTracks()
+            .map { list -> list.map { SongUpgradeEngine.upgradeMetadataFast(it.toDomainModel()) } }
+            .flowOn(Dispatchers.Default)
 
     fun getRecentlyPlayedTracks(): Flow<List<Track>> =
-        trackDao.getRecentlyPlayedTracks().map { list -> list.map { it.toDomainModel() } }
+        trackDao.getRecentlyPlayedTracks()
+            .map { list -> list.map { SongUpgradeEngine.upgradeMetadataFast(it.toDomainModel()) } }
+            .flowOn(Dispatchers.Default)
 
     suspend fun getTrackById(id: String): Track? = withContext(Dispatchers.IO) {
         SampleCatalog.sampleTracksById[id]
-            ?: trackDao.getTrackById(id)?.toDomainModel()
+            ?: trackDao.getTrackById(id)?.toDomainModel()?.let { SongUpgradeEngine.upgradeMetadataFast(it) }
     }
 
     suspend fun recordTrackPlayed(track: Track) = withContext(Dispatchers.IO) {
@@ -253,9 +267,9 @@ class AudioRepository(
 
     suspend fun search(query: String): List<Track> = withContext(Dispatchers.IO) {
         if (query.isBlank()) {
-            val globalTop = runCatching { globalCatalog.searchTracks("top hits", limit = 15) }.getOrDefault(emptyList())
+            val globalTop = runCatchingCancellable { globalCatalog.searchTracks("top hits", limit = 15) }.getOrDefault(emptyList())
             val localTracks = scanLocalAudioFiles()
-            return@withContext (globalTop + localTracks).distinctBy { it.id }
+            return@withContext (globalTop + localTracks).ingested().distinctBy { it.id }
         }
 
         val q = query.trim().lowercase()
@@ -266,11 +280,10 @@ class AudioRepository(
         }
 
         coroutineScope {
-            val globalDef = async { runCatching { globalCatalog.searchTracks(query, limit = 25) }.getOrDefault(emptyList()) }
-            val cloudDef = async { runCatching { openMusicApi.searchTracks(query, limit = 15) }.getOrDefault(emptyList()) }
-            val spotifyDef = async { runCatching { spotifyApi.searchTracks(query) }.getOrDefault(emptyList()) }
+            val globalDef = async { runCatchingCancellable { globalCatalog.searchTracks(query, limit = 25) }.getOrDefault(emptyList()) }
+            val cloudDef = async { runCatchingCancellable { openMusicApi.searchTracks(query, limit = 15) }.getOrDefault(emptyList()) }
 
-            (globalDef.await() + cloudDef.await() + spotifyDef.await() + localMatches).distinctBy {
+            (globalDef.await() + cloudDef.await() + localMatches).ingested().distinctBy {
                 "${it.title.lowercase().trim()}_${it.artistName.lowercase().trim()}"
             }
         }
@@ -278,7 +291,7 @@ class AudioRepository(
 
     suspend fun searchAlbums(query: String): List<Playlist> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val albums = runCatching { globalCatalog.searchAlbums(query, limit = 8) }.getOrDefault(emptyList())
+        val albums = runCatchingCancellable { globalCatalog.searchAlbums(query, limit = 8) }.getOrDefault(emptyList())
             .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
         albums.forEach { playlistCache[it.id] = it }
         albums
@@ -286,7 +299,7 @@ class AudioRepository(
 
     suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val playlists = runCatching { globalCatalog.searchPlaylists(query, limit = 8) }.getOrDefault(emptyList())
+        val playlists = runCatchingCancellable { globalCatalog.searchPlaylists(query, limit = 8) }.getOrDefault(emptyList())
         playlists.forEach { playlistCache[it.id] = it }
         playlists
     }
@@ -422,7 +435,7 @@ class AudioRepository(
         }
 
         if (id.startsWith("audius_pl_")) {
-            val tracks = runCatching { openMusicApi.getPlaylistTracks(id) }.getOrDefault(emptyList())
+            val tracks = runCatchingCancellable { openMusicApi.getPlaylistTracks(id) }.getOrDefault(emptyList())
             if (cached != null) {
                 val updated = cached.copy(tracks = tracks)
                 playlistCache[id] = updated
@@ -526,9 +539,9 @@ class AudioRepository(
      * genre and sync metadata, and caches them in [playlistCache] for instant navigation.
      */
     suspend fun getLibraryAlbums(): List<Playlist> = withContext(Dispatchers.IO) {
-        val customAlbums = runCatching { getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
-        val onlineAlbums = runCatching { withTimeoutOrNull(2500) { getNewAlbums() } }.getOrNull().orEmpty()
-        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val customAlbums = runCatchingCancellable { getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
+        val onlineAlbums = runCatchingCancellable { withTimeoutOrNull(2500) { getNewAlbums() } }.getOrNull().orEmpty()
+        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
         val localAlbums = (SampleCatalog.sampleTracks + persisted)
             .filter { it.albumName.isNotBlank() && !it.albumName.equals("Single", ignoreCase = true) }
             .groupBy { it.albumName.trim() }
@@ -566,7 +579,7 @@ class AudioRepository(
             .orEmpty().ifBlank { artistName.trim() }
         if (primaryName.isBlank()) return@withContext emptyList()
 
-        val remoteAlbums = runCatching {
+        val remoteAlbums = runCatchingCancellable {
             withTimeoutOrNull(2500) { globalCatalog.searchAlbums(primaryName, limit = 8) }
         }.getOrNull().orEmpty().map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
 
@@ -619,8 +632,8 @@ class AudioRepository(
         val cleanName = name.trim().ifBlank { "My Album" }
         var resolvedTracks = tracks
         if (resolvedTracks.isEmpty() && autoPopulateByGenre) {
-            val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
-            val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+            val favorites = runCatchingCancellable { getFavoriteTracks().first() }.getOrDefault(emptyList())
+            val recent = runCatchingCancellable { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
             val targetGenre = if (preferredGenre != MusicGenre.ALL) {
                 preferredGenre
             } else {
@@ -636,11 +649,11 @@ class AudioRepository(
                 .take(5)
             val catalogCandidates = coroutineScope {
                 queries.map { q ->
-                    async { runCatching { withTimeoutOrNull(3000) { search(q) } }.getOrNull().orEmpty() }
+                    async { runCatchingCancellable { withTimeoutOrNull(3000) { search(q) } }.getOrNull().orEmpty() }
                 }.awaitAll().flatten()
             }
-            val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
-            val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+            val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
+            val localAudio = runCatchingCancellable { scanLocalAudioFiles() }.getOrDefault(emptyList())
             val pool = (catalogCandidates + favorites + recent + persisted + localAudio + SampleCatalog.sampleTracks)
                 .distinctBy { it.id }
             resolvedTracks = GenreAlbumCreator.buildMaxGenreTracks(
@@ -692,10 +705,10 @@ class AudioRepository(
         seedTrack: Track? = null,
         maxSongs: Int = GenreAlbumCreator.DEFAULT_MAX_ALBUM_SONGS
     ): GenreAlbumBuildResult = withContext(Dispatchers.IO) {
-        val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
-        val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
-        val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+        val favorites = runCatchingCancellable { getFavoriteTracks().first() }.getOrDefault(emptyList())
+        val recent = runCatchingCancellable { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localAudio = runCatchingCancellable { scanLocalAudioFiles() }.getOrDefault(emptyList())
 
         val resolvedGenre = targetGenre?.takeIf { it != MusicGenre.ALL }
             ?: GenreAlbumCreator.detectPlayedSongsGenre(
@@ -713,7 +726,7 @@ class AudioRepository(
         val onlinePool = coroutineScope {
             queries.map { q ->
                 async {
-                    runCatching { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
+                    runCatchingCancellable { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
                 }
             }.awaitAll().flatten()
         }
@@ -764,10 +777,10 @@ class AudioRepository(
         maxTotalSongs: Int = GenreAlbumCreator.DEFAULT_MAX_ALBUM_SONGS
     ): Pair<Playlist?, Int> = withContext(Dispatchers.IO) {
         val base = getPlaylistById(playlistId) ?: return@withContext (null to 0)
-        val favorites = runCatching { getFavoriteTracks().first() }.getOrDefault(emptyList())
-        val recent = runCatching { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-        val persisted = runCatching { getAllPersistedTracks() }.getOrDefault(emptyList())
-        val localAudio = runCatching { scanLocalAudioFiles() }.getOrDefault(emptyList())
+        val favorites = runCatchingCancellable { getFavoriteTracks().first() }.getOrDefault(emptyList())
+        val recent = runCatchingCancellable { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localAudio = runCatchingCancellable { scanLocalAudioFiles() }.getOrDefault(emptyList())
 
         val resolvedGenre = targetGenreOverride?.takeIf { it != MusicGenre.ALL }
             ?: GenreAlbumCreator.detectPlayedSongsGenre(
@@ -785,7 +798,7 @@ class AudioRepository(
         val onlinePool = coroutineScope {
             queries.map { q ->
                 async {
-                    runCatching { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
+                    runCatchingCancellable { withTimeoutOrNull(3200) { search(q) } }.getOrNull().orEmpty()
                 }
             }.awaitAll().flatten()
         }
@@ -905,65 +918,67 @@ class AudioRepository(
             lastLocalScanMs = 0L
             return@withContext emptyList()
         }
-        val cached = cachedLocalTracks
-        val now = System.currentTimeMillis()
-        if (!forceRefresh && cached != null && (now - lastLocalScanMs) < 60_000L) {
-            return@withContext cached
-        }
-        val localTracks = mutableListOf<Track>()
-        try {
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.ALBUM_ID
-            )
-            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 15000"
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                null,
-                "${MediaStore.Audio.Media.TITLE} ASC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idCol)
-                    val title = cursor.getString(titleCol) ?: "Unknown Track"
-                    val artist = cursor.getString(artistCol) ?: "Unknown Artist"
-                    val album = cursor.getString(albumCol) ?: "Unknown Album"
-                    val duration = cursor.getLong(durationCol)
-                    val albumId = cursor.getLong(albumIdCol)
-
-                    val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                    val artUri = resolveLocalAlbumArtUri(contentUri, albumId)
-
-                    localTracks.add(
-                        Track(
-                            id = "local_$id",
-                            title = title,
-                            artistName = artist,
-                            albumName = album,
-                            coverArtUrl = artUri,
-                            durationMs = duration,
-                            mediaUri = contentUri.toString()
-                        )
-                    )
-                }
+        localScanMutex.withLock {
+            val cached = cachedLocalTracks
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && cached != null && (now - lastLocalScanMs) < 60_000L) {
+                return@withLock cached
             }
-        } catch (_: Exception) {
+            val localTracks = mutableListOf<Track>()
+            try {
+                val projection = arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.ALBUM_ID
+                )
+                val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 15000"
+                context.contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    null,
+                    "${MediaStore.Audio.Media.TITLE} ASC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                    val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                    val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                    val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                    val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val title = cursor.getString(titleCol) ?: "Unknown Track"
+                        val artist = cursor.getString(artistCol) ?: "Unknown Artist"
+                        val album = cursor.getString(albumCol) ?: "Unknown Album"
+                        val duration = cursor.getLong(durationCol)
+                        val albumId = cursor.getLong(albumIdCol)
+
+                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                        val artUri = resolveLocalAlbumArtUri(contentUri, albumId)
+
+                        localTracks.add(
+                            Track(
+                                id = "local_$id",
+                                title = title,
+                                artistName = artist,
+                                albumName = album,
+                                coverArtUrl = artUri,
+                                durationMs = duration,
+                                mediaUri = contentUri.toString()
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            cachedLocalTracks = localTracks
+            lastLocalScanMs = System.currentTimeMillis()
+            localTracks
         }
-        cachedLocalTracks = localTracks
-        lastLocalScanMs = System.currentTimeMillis()
-        localTracks
     }
 
     private fun resolveLocalAlbumArtUri(contentUri: Uri, albumId: Long): String {
@@ -1018,34 +1033,34 @@ class AudioRepository(
         preferredGenres: List<MusicGenre> = emptyList()
     ): List<Track> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val appleGlobalDef = async { runCatching { globalCatalog.getAppleNewSongs(20) }.getOrDefault(emptyList()) }
-            val saavnLatestInDef = async { runCatching { globalCatalog.fetchSaavnTracks("latest indian songs 2026", limit = 15) }.getOrDefault(emptyList()) }
+            val appleGlobalDef = async { runCatchingCancellable { globalCatalog.getAppleNewSongs(20) }.getOrDefault(emptyList()) }
+            val saavnLatestInDef = async { runCatchingCancellable { globalCatalog.fetchSaavnTracks("latest indian songs ${CatalogYear.current}", limit = 15) }.getOrDefault(emptyList()) }
             val primaryLang = preferredLanguages.firstOrNull { !it.equals("English", ignoreCase = true) && !it.equals("Global", ignoreCase = true) }
                 ?: preferredLanguages.firstOrNull()
             val regionalQuery = if (primaryLang != null) {
-                WorldOnboardingCatalog.searchQueriesForLanguage(primaryLang).lastOrNull() ?: "new trending songs 2026"
+                WorldOnboardingCatalog.searchQueriesForLanguage(primaryLang).lastOrNull() ?: "new trending songs ${CatalogYear.current}"
             } else {
-                "new trending songs 2026"
+                "new trending songs ${CatalogYear.current}"
             }
             val regionalDef = async {
                 if (primaryLang != null && primaryLang !in WorldOnboardingCatalog.INDIAN_LANGUAGES) {
-                    runCatching { globalCatalog.searchTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
+                    runCatchingCancellable { globalCatalog.searchTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
                 } else {
-                    runCatching { globalCatalog.fetchSaavnTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
+                    runCatchingCancellable { globalCatalog.fetchSaavnTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
                 }
             }
             val secondaryLang = preferredLanguages.firstOrNull { !it.equals(primaryLang, ignoreCase = true) && !it.equals("Global", ignoreCase = true) }
             val secondaryLangDef = async {
                 if (secondaryLang != null) {
                     val q = WorldOnboardingCatalog.searchQueriesForLanguage(secondaryLang).firstOrNull() ?: secondaryLang
-                    runCatching { globalCatalog.searchTracks(q, limit = 10) }.getOrDefault(emptyList())
+                    runCatchingCancellable { globalCatalog.searchTracks(q, limit = 10) }.getOrDefault(emptyList())
                 } else {
                     emptyList()
                 }
             }
             val genreQuery = preferredGenres.firstOrNull { it != MusicGenre.ALL }?.searchQueries?.firstOrNull()
             val genreDef = async {
-                if (genreQuery != null) runCatching { globalCatalog.fetchSaavnTracks(genreQuery, limit = 12) }.getOrDefault(emptyList())
+                if (genreQuery != null) runCatchingCancellable { globalCatalog.fetchSaavnTracks(genreQuery, limit = 12) }.getOrDefault(emptyList())
                 else emptyList()
             }
 
@@ -1055,7 +1070,7 @@ class AudioRepository(
     }
 
     suspend fun getAllPersistedTracks(): List<Track> = withContext(Dispatchers.IO) {
-        trackDao.getAllTracks().map { it.toDomainModel() }
+        trackDao.getAllTracks().map { SongUpgradeEngine.upgradeMetadataFast(it.toDomainModel()) }
     }
 
     suspend fun persistUpgradedTrack(track: Track) = withContext(Dispatchers.IO) {
@@ -1082,6 +1097,8 @@ class AudioRepository(
                     size > MAX_PLAYLIST_CACHE_ENTRIES
             }
         )
+        private val localScanMutex = Mutex()
+        private val homePlaylistsMutex = Mutex()
         @Volatile private var cachedHomePlaylists: List<Playlist>? = null
         @Volatile private var cachedHomeDateKey: String? = null
         @Volatile private var cachedLocalTracks: List<Track>? = null

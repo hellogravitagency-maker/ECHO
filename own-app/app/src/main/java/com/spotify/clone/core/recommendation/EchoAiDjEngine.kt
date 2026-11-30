@@ -1,11 +1,23 @@
 package com.spotify.clone.core.recommendation
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.speech.tts.TextToSpeech
-import com.spotify.clone.core.model.MusicGenre
+import android.speech.tts.UtteranceProgressListener
 import com.spotify.clone.core.model.Track
-import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.recommendation.model.ArtistSpread
+import com.spotify.clone.core.recommendation.model.ExploreConfig
+import com.spotify.clone.core.recommendation.model.RankContext
+import com.spotify.clone.core.recommendation.model.RankRequest
+import com.spotify.clone.core.recommendation.model.TrackKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class DjPersona(
     val id: String,
@@ -45,38 +57,89 @@ data class AiDjState(
 )
 
 /**
- * Interactive AI DJ Engine modeled after Spotify's DJInteractionManagerService & Lexicon DJPersona.
- * Generates alternating spoken/card commentary blocks (comfort favorites, 2026 fresh drops,
- * unexplored exploration gems, and user-prompted vibe pivots) with optional on-device Android TTS.
+ * ECHO DJ: alternating card and spoken blocks (your rotation, fresh releases, something new) with optional
+ * on-device Android TTS. The tracks are real ranker output. The commentary is a persona template filled with
+ * facts from your listening (top artist, genre, daypart); it is not generated text.
  */
 object EchoAiDjEngine {
 
-    private var tts: TextToSpeech? = null
+    @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady: Boolean = false
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private val utteranceCounter = AtomicLong()
 
+    @Synchronized
     fun initTts(context: Context) {
         if (tts != null) return
         val appCtx = context.applicationContext
+        audioManager = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         tts = TextToSpeech(appCtx) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
                 tts?.language = Locale.US
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) = abandonFocus()
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) = abandonFocus()
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) = abandonFocus()
+                })
             }
         }
+    }
+
+    /** Releases the TTS engine (when the DJ is turned off or the app goes away). */
+    @Synchronized
+    fun shutdown() {
+        abandonFocus()
+        runCatching { tts?.shutdown() }
+        tts = null
+        ttsReady = false
     }
 
     fun speakCommentary(commentary: String, persona: DjPersona) {
         val engine = tts ?: return
         if (!ttsReady) return
+        requestDuckFocus()
         engine.setPitch(persona.pitch)
         engine.setSpeechRate(persona.speechRate)
-        engine.speak(commentary, TextToSpeech.QUEUE_FLUSH, null, "echo_dj_${System.currentTimeMillis()}")
+        engine.speak(commentary, TextToSpeech.QUEUE_FLUSH, null, "echo_dj_${utteranceCounter.incrementAndGet()}")
     }
 
     fun stopSpeaking() {
         runCatching { tts?.stop() }
+        abandonFocus()
     }
 
+    /** Asks the music to duck while the DJ talks. */
+    @Synchronized
+    private fun requestDuckFocus() {
+        val am = audioManager ?: return
+        if (focusRequest != null) return
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .build()
+        focusRequest = req
+        am.requestAudioFocus(req)
+    }
+
+    @Synchronized
+    private fun abandonFocus() {
+        focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+        focusRequest = null
+    }
+
+    /**
+     * Blocking convenience for callers that are not in a coroutine yet. It still computes on
+     * Dispatchers.Default, but it blocks the caller: use [buildDjSessionAsync] from UI code.
+     */
     fun buildDjSession(
         persona: DjPersona,
         userName: String,
@@ -84,23 +147,39 @@ object EchoAiDjEngine {
         recentlyPlayed: List<Track>,
         catalogPool: List<Track>,
         customPrompt: String = ""
-    ): List<DjSegment> {
+    ): List<DjSegment> = runBlocking(Dispatchers.Default) {
+        buildDjSessionAsync(persona, userName, favorites, recentlyPlayed, catalogPool, customPrompt)
+    }
+
+    suspend fun buildDjSessionAsync(
+        persona: DjPersona,
+        userName: String,
+        favorites: List<Track>,
+        recentlyPlayed: List<Track>,
+        catalogPool: List<Track>,
+        customPrompt: String = ""
+    ): List<DjSegment> = withContext(Dispatchers.Default) {
         val cleanName = userName.trim().ifBlank { "there" }
-        val pool = catalogPool.filter { !EchoRecommendationEngine.isDismissed(it) && !EchoRecommendationEngine.isJunkTitle(it.title) }
-            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
-        if (pool.isEmpty()) return emptyList()
+        val pool = catalogPool
+            .filter { !EchoRecommendationEngine.isDismissed(it) && !EchoRecommendationEngine.isJunkTitle(it.title) }
+            .distinctBy { TrackKey.of(it) }
+        if (pool.isEmpty()) return@withContext emptyList()
 
         val timeBucket = EchoRecommendationEngine.getTimeOfDayBucket()
         val topArtist = EchoRecommendationEngine.getTopLearnedArtists(recentlyPlayed, favorites, limit = 1)
             .firstOrNull()
             ?: pool.first().artistName
         val preferredGenre = EchoRecommendationEngine.getTopPreferredGenre(recentlyPlayed, favorites)
+        val ctx = RankContext(favorites, recentlyPlayed)
+
+        // DJ blocks are not shelves: no impression logging, the ranker only supplies order and taste
+        suspend fun rank(candidates: List<Track>, limit: Int, explore: ExploreConfig = ExploreConfig()): List<Track> =
+            EchoTasteMlModel.model.rank(RankRequest(candidates, ctx, limit, explore)).map { it.track }
 
         val segments = mutableListOf<DjSegment>()
 
-        // If the user explicitly prompted the AI DJ (GenerateAndPlayRecs with prompt_)
         if (customPrompt.isNotBlank()) {
-            val (plan, promptTracks) = PromptPlaylistEngine.buildPromptedPlaylist(
+            val (plan, promptTracks) = PromptPlaylistEngine.buildPromptedPlaylistAsync(
                 prompt = customPrompt,
                 candidatePool = pool,
                 favorites = favorites,
@@ -123,13 +202,8 @@ object EchoAiDjEngine {
             }
         }
 
-        // Block 1: Rotation Comfort + Time of Day
-        val comfortRecs = EchoRecommendationEngine.generateHomeRecommendationsWithReasons(
-            recentlyPlayed = recentlyPlayed,
-            favorites = favorites,
-            catalogPool = pool,
-            limit = 6
-        ).map { it.track }.take(4)
+        // Block 1: your rotation, ranked for the current daypart
+        val comfortRecs = rank(pool, 6).take(4)
         if (comfortRecs.isNotEmpty()) {
             val commentary = when (persona) {
                 DjPersona.XAVIER -> "Hey $cleanName, it's ${persona.displayName}. Starting your ${timeBucket.label.lowercase(Locale.ROOT)} set with heavy rotation energy around $topArtist and ${preferredGenre.shortLabel}."
@@ -146,38 +220,33 @@ object EchoAiDjEngine {
             )
         }
 
-        // Block 2: 2026 / Fresh New Drops
-        val freshPool = pool.filter { it.releaseYear == "2026" || it.badgeLabel?.contains("2026") == true }
-            .ifEmpty { pool.shuffled().take(8) }
-            .take(4)
-        if (freshPool.isNotEmpty()) {
+        // Block 2: releases of this and last year. Nothing fresh in the pool means no block, no filler.
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        val fresh = pool.filter { (it.releaseYear.toIntOrNull() ?: 0) >= year - 1 }
+        if (fresh.isNotEmpty()) {
+            val groups = HashMap<String, Int>()
+            val freshTracks = ArtistSpread.spread(rank(fresh, 4)) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
             segments += DjSegment(
                 id = "dj_fresh",
-                blockTitle = "2026 Trending & Fresh Drops",
-                commentary = "Switching gears to what's blowing up right now — fresh releases and trending cinema & chart picks matching your profile.",
-                tracks = EchoRecommendationEngine.spotifyArtistInterleave(freshPool),
+                blockTitle = "Fresh Releases",
+                commentary = "Switching gears to recent releases from $year and ${year - 1} that fit your profile.",
+                tracks = freshTracks,
                 persona = persona
             )
         }
 
-        // Block 3: LinUCB Unexplored Discovery Gems
-        val gems = EchoTasteMlModel.rankCandidatesWithMl(
-            candidates = pool,
-            favorites = favorites,
-            recentlyPlayed = recentlyPlayed,
-            limit = 5,
-            explorationAlpha = 0.85f
-        ).map { it.track }
+        // Block 3: heavy exploration weight, tracks outside your usual rotation
+        val gems = rank(pool, 5, ExploreConfig(strength = 0.85f))
         if (gems.isNotEmpty()) {
             segments += DjSegment(
                 id = "dj_explore",
                 blockTitle = "Something New Outside Your Rotation",
-                commentary = "Here's a sharp left turn curated by our taste bandit — tracks you haven't overplayed yet, led by ${gems.first().title}.",
+                commentary = "A left turn: tracks you have not played much, led by ${gems.first().title}.",
                 tracks = gems.take(4),
                 persona = persona
             )
         }
 
-        return segments
+        segments
     }
 }

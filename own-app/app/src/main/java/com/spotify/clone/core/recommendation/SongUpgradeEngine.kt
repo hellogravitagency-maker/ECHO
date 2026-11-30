@@ -5,12 +5,14 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -30,7 +32,8 @@ data class SongUpgradeStats(
 /**
  * Automatic Song Upgrade Engine for ECHO.
  *
- * Continuously upgrades songs across Home, Liked Songs, and Recently Played:
+ * The fast metadata pass runs once at ingestion (`AudioRepository`), feed builders do not call it again.
+ * The deep pass is cancellable and resolves streams for Home, Liked Songs, and Recently Played:
  * 1. Metadata & Artwork Upgrade: promotes 100x100 / 150x150 thumbnails to 500x500 / 600x600 HD,
  *    decodes HTML entities, cleans junk album labels, and stamps inferred [MusicGenre].
  * 2. Studio Stream Upgrade: resolves unresolved / preview-only / encrypted tracks to verified
@@ -118,7 +121,7 @@ object SongUpgradeEngine {
     ): List<Track> = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext emptyList()
         activeUpgradeCount.incrementAndGet()
-        _upgradeStats.value = _upgradeStats.value.copy(isUpgrading = true)
+        _upgradeStats.update { it.copy(isUpgrading = true) }
 
         try {
             var metadataChanged = 0
@@ -152,17 +155,19 @@ object SongUpgradeEngine {
 
             val streamUpgraded = resolvedList.size
             val remaining = activeUpgradeCount.decrementAndGet().coerceAtLeast(0)
-            _upgradeStats.value = SongUpgradeStats(
-                totalScanned = tracks.size,
-                metadataUpgradedCount = metadataChanged + streamUpgraded,
-                streamUpgradedCount = (_upgradeStats.value.streamUpgradedCount + streamUpgraded).coerceAtLeast(streamUpgraded),
-                isUpgrading = remaining > 0,
-                lastUpgradeTimestampMs = System.currentTimeMillis()
-            )
+            _upgradeStats.update { old ->
+                SongUpgradeStats(
+                    totalScanned = tracks.size,
+                    metadataUpgradedCount = metadataChanged + streamUpgraded,
+                    streamUpgradedCount = (old.streamUpgradedCount + streamUpgraded).coerceAtLeast(streamUpgraded),
+                    isUpgrading = remaining > 0,
+                    lastUpgradeTimestampMs = System.currentTimeMillis()
+                )
+            }
             resolvedList
         } catch (t: Throwable) {
             val remaining = activeUpgradeCount.decrementAndGet().coerceAtLeast(0)
-            _upgradeStats.value = _upgradeStats.value.copy(isUpgrading = remaining > 0)
+            _upgradeStats.update { it.copy(isUpgrading = remaining > 0) }
             throw t
         }
     }
@@ -209,7 +214,7 @@ object SongUpgradeEngine {
     }
 
     private suspend fun resolveStudioTrack(track: Track): Track? {
-        return runCatching {
+        return try {
             if (track.mediaUri.startsWith("saavn_enc:")) {
                 val enc = track.mediaUri.removePrefix("saavn_enc:")
                 val streamUrl = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320")
@@ -248,6 +253,10 @@ object SongUpgradeEngine {
                     null
                 }
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 }

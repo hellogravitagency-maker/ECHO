@@ -3,72 +3,118 @@ package com.spotify.clone.core.lyrics
 import com.spotify.clone.core.model.LyricLine
 import com.spotify.clone.core.model.LyricsResult
 import com.spotify.clone.core.model.LyricsSyncType
-import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.max
 import kotlin.math.roundToLong
 
 /**
- * Algorithmic English transliteration & vocal-cadence synchronization engine.
+ * Lyrics timing core.
  *
- * Ensures:
- * 1. Every lyric line has a clean English (Latin/Romanized) representation.
- * 2. Synced LRC/curated timestamps are drift-normalized and given syllable-aware durations.
- * 3. Plain (UNSYNCED) lyrics are time-aligned to the track's vocal envelope using
- *    syllable density + punctuation phrasing weights so every song plays in sync.
+ * - Active line: binary search for the last line whose start <= position + lookahead.
+ * - [LyricsPlayhead]: per-document cursor driven by a [PositionClock]; publishes the active line as a
+ *   `StateFlow<Int>` that only changes when the line changes, plus cheap per-frame word progress.
+ * - Plain lyrics stay unsynced. Nothing in this object invents timestamps.
  */
 object LyricsSyncEngine {
+
+    /** Show a line slightly early to cover render latency (design value; tunable per device). */
+    const val DEFAULT_LOOKAHEAD_MS = 150L
 
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val VOWEL_GROUP_REGEX = Regex("[aeiouy]+")
 
+    // ---------------------------------------------------------------- active line
+
+    /** First index whose start is strictly greater than [t]. [startMs] must be ascending. */
+    fun upperBound(startMs: LongArray, t: Long): Int {
+        var lo = 0
+        var hi = startMs.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (startMs[mid] > t) hi = mid else lo = mid + 1
+        }
+        return lo
+    }
+
     /**
-     * Normalizes a [LyricsResult] so every line has English text and synchronized timestamps.
+     * Index of the last line with `start <= positionMs + lookaheadMs`.
+     * Before the first line: 0 when [clampToFirst], else -1 (pre-roll). After the last line: the last line.
+     * Duplicate start times resolve to the last of the duplicates. Returns -1 for an empty array.
+     */
+    fun activeLineIndex(
+        startMs: LongArray,
+        positionMs: Long,
+        lookaheadMs: Long = DEFAULT_LOOKAHEAD_MS,
+        clampToFirst: Boolean = true
+    ): Int {
+        if (startMs.isEmpty()) return -1
+        val idx = upperBound(startMs, positionMs + lookaheadMs) - 1
+        return if (clampToFirst) idx.coerceAtLeast(0) else idx
+    }
+
+    /** List overload for UI code that still holds `List<LyricLine>`. -1 when the lines carry no timestamps. */
+    fun activeLineIndex(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        lookaheadMs: Long = DEFAULT_LOOKAHEAD_MS,
+        clampToFirst: Boolean = true
+    ): Int {
+        if (lines.isEmpty() || lines.first().timestampMs < 0L) return -1
+        var lo = 0
+        var hi = lines.size
+        val t = positionMs + lookaheadMs
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].timestampMs > t) hi = mid else lo = mid + 1
+        }
+        val idx = lo - 1
+        return if (clampToFirst) idx.coerceAtLeast(0) else idx
+    }
+
+    // ---------------------------------------------------------------- preparation
+
+    /**
+     * Fills in Latin transliteration for every line. Never alters timestamps, never rescales and never
+     * fabricates sync: plain lyrics come back as [LyricsSyncType.UNSYNCED] with timestamp -1.
      */
     fun prepareEnglishSyncedLyrics(
         result: LyricsResult,
-        trackDurationMs: Long
+        @Suppress("UNUSED_PARAMETER") trackDurationMs: Long = 0L
     ): LyricsResult {
         if (result.lines.isEmpty()) return result
-
-        val englishLines = result.lines.map { line ->
+        val withRoman = result.lines.map { line ->
             val english = toEnglishText(line)
             if (line.romanized == english) line else line.copy(romanized = english)
         }
-
-        val hasTimestamps = (result.syncType == LyricsSyncType.LINE_SYNCED ||
-            result.syncType == LyricsSyncType.SYLLABLE_SYNCED) &&
-            englishLines.any { it.timestampMs >= 0L }
-
+        val hasTimestamps = result.syncType != LyricsSyncType.UNSYNCED &&
+            result.syncType != LyricsSyncType.NONE &&
+            withRoman.any { it.timestampMs >= 0L }
         return if (hasTimestamps) {
-            val normalized = normalizeSyncedLines(englishLines, trackDurationMs)
-            result.copy(
-                syncType = LyricsSyncType.LINE_SYNCED,
-                lines = normalized
-            )
+            result.copy(lines = withRoman.sortedBy { it.timestampMs.coerceAtLeast(0L) })
         } else {
-            val aligned = alignUnsyncedLines(englishLines, trackDurationMs)
-            val syncLabel = if (result.provider.isBlank()) "Synced" else "${result.provider} • Synced"
             result.copy(
-                syncType = LyricsSyncType.LINE_SYNCED,
-                lines = aligned,
-                provider = syncLabel
+                syncType = if (result.syncType == LyricsSyncType.NONE) LyricsSyncType.NONE else LyricsSyncType.UNSYNCED,
+                lines = withRoman.map { if (it.timestampMs == -1L) it else it.copy(timestampMs = -1L, durationMs = 0L) }
             )
         }
     }
 
     /**
-     * Returns the English representation of a [LyricLine] (existing Romanized/English text,
-     * or automatic on-device Indic-to-English phonetic transliteration).
+     * Latin representation of a line: existing romanised text, else on-device transliteration for Indic
+     * scripts, else the original text.
      */
     fun toEnglishText(line: LyricLine): String {
         val existingRoman = line.romanized?.trim()
-        if (!existingRoman.isNullOrBlank() && !containsNonLatinIndic(existingRoman)) {
+        if (!existingRoman.isNullOrBlank() && !Romanizer.containsIndic(existingRoman)) {
             return existingRoman
         }
         val raw = line.words.trim()
         if (raw.isEmpty()) return ""
-        return if (containsNonLatinIndic(raw)) {
+        return if (Romanizer.containsIndic(raw)) {
             IndicRomanizer.transliterate(raw).ifBlank { raw }
         } else {
             raw
@@ -76,9 +122,27 @@ object LyricsSyncEngine {
     }
 
     /**
+     * Compatibility score for old callers. Backed by [LyricsMatcher]: returns a score in roughly 0..103 for
+     * an accepted candidate and -1.0 for a rejected one.
+     */
+    fun scoreCandidateMatch(
+        queryTitle: String,
+        queryArtist: String,
+        targetDurationMs: Long,
+        candTitle: String,
+        candArtist: String,
+        candDurationSec: Double,
+        hasSynced: Boolean
+    ): Double = LyricsMatcher.evaluate(
+        queryTitle, queryArtist, targetDurationMs,
+        LyricsMatcher.Candidate(candTitle, candArtist, candDurationSec, hasSynced)
+    ).score
+
+    /**
      * Enforces monotonic timestamps, corrects gross track-duration drift (e.g. radio edit vs album),
      * and computes syllable-proportional sweep durations for each synced line.
      */
+    @Deprecated("Rescales and force-spaces timestamps (can warp a correct LRC). Not used by the lyrics pipeline; kept for old callers only.")
     fun normalizeSyncedLines(
         lines: List<LyricLine>,
         trackDurationMs: Long
@@ -138,6 +202,7 @@ object LyricsSyncEngine {
      * Aligns plain (UNSYNCED) lyrics across the track's vocal window using
      * syllable-count and punctuation-cadence weights.
      */
+    @Deprecated("Fabricates timestamps. Never used by the lyrics pipeline; kept for old callers only.")
     fun alignUnsyncedLines(
         lines: List<LyricLine>,
         trackDurationMs: Long
@@ -181,38 +246,8 @@ object LyricsSyncEngine {
         }
     }
 
-    /**
-     * Scores candidate track match quality for fuzzy LRCLIB search fallback.
-     */
-    fun scoreCandidateMatch(
-        queryTitle: String,
-        queryArtist: String,
-        targetDurationMs: Long,
-        candTitle: String,
-        candArtist: String,
-        candDurationSec: Double,
-        hasSynced: Boolean
-    ): Double {
-        var score = 0.0
-        val qt = queryTitle.lowercase().trim()
-        val ct = candTitle.lowercase().trim()
-        if (ct == qt) score += 50.0
-        else if (ct.contains(qt) || qt.contains(ct)) score += 28.0
-
-        val qa = queryArtist.lowercase().trim()
-        val ca = candArtist.lowercase().trim()
-        if (qa.isNotBlank() && (ca.contains(qa) || qa.contains(ca))) score += 25.0
-
-        if (targetDurationMs > 10_000L && candDurationSec > 10.0) {
-            val diffSec = abs((targetDurationMs / 1000.0) - candDurationSec)
-            score += (20.0 - diffSec).coerceAtLeast(-15.0)
-        }
-        if (hasSynced) score += 18.0
-        return score
-    }
-
     private fun estimateSyllables(text: String): Int {
-        val cleaned = text.lowercase().replace(NON_ALNUM_REGEX, " ")
+        val cleaned = text.lowercase(java.util.Locale.ROOT).replace(NON_ALNUM_REGEX, " ")
         val words = cleaned.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
         if (words.isEmpty()) return 4
         var total = 0
@@ -222,118 +257,101 @@ object LyricsSyncEngine {
         }
         return total.coerceAtLeast(2)
     }
-
-    private fun containsNonLatinIndic(text: String): Boolean {
-        for (ch in text) {
-            val code = ch.code
-            if (code in 0x0900..0x0D7F) return true
-        }
-        return false
-    }
 }
 
 /**
- * Lightweight, zero-dependency phonetic Romanizer for Indic scripts
- * (Devanagari/Hindi, Telugu, Tamil, Kannada, Malayalam) so non-English lyrics
- * from external providers always render in readable English phonetics.
+ * Cursor over one [LyricsDoc], driven by a [PositionClock]. Not thread-safe: use from one thread
+ * (normally main). The flows are safe to collect from anywhere.
+ *
+ * Usage from Compose:
+ * ```
+ * val playhead = remember(doc, clock) { LyricsPlayhead(doc, clock, offsetMs = savedOffset) }
+ * LaunchedEffect(playhead) { playhead.run() }                 // ticks about 30 times a second, no recomposition
+ * val active by playhead.activeIndex.collectAsState()         // changes only when the line changes
+ * // inside draw/layout lambdas only:
+ * val progress = playhead.charProgress(index)                 // per-frame, allocation free
+ * ```
+ *
+ * Shifted position = clock position + [offsetMs] + [lookaheadMs]. Seeks, pauses and speed changes need no
+ * special handling: they change the clock's anchor, the pointer notices and falls back to binary search.
  */
-internal object IndicRomanizer {
+class LyricsPlayhead(
+    val doc: LyricsDoc,
+    private val clock: PositionClock,
+    @Volatile var lookaheadMs: Long = LyricsSyncEngine.DEFAULT_LOOKAHEAD_MS,
+    @Volatile var offsetMs: Long = 0L,
+    private val clampToFirst: Boolean = true
+) {
+    private var pointer = UNSET
+    private val _activeIndex = MutableStateFlow(if (doc.isSynced) startIndex() else -1)
 
-    private val MULTI_SPACE_REGEX = Regex(" {2,}")
+    /** Active line index. Emits only when it changes. -1 when the document is not synced. */
+    val activeIndex: StateFlow<Int> = _activeIndex.asStateFlow()
 
-    fun transliterate(input: String): String {
-        if (input.isBlank()) return input
-        val sb = StringBuilder(input.length * 2)
-        var i = 0
-        while (i < input.length) {
-            val ch = input[i]
-            val code = ch.code
-            val scriptBase = indicBlockBase(code)
-            if (scriptBase == -1) {
-                sb.append(ch)
-                i++
-                continue
-            }
+    private val _gap = MutableStateFlow<InstrumentalGap?>(null)
 
-            val offset = code - scriptBase
-            val nextOffset = if (i + 1 < input.length && indicBlockBase(input[i + 1].code) == scriptBase) {
-                input[i + 1].code - scriptBase
-            } else {
-                -1
-            }
+    /** The instrumental gap currently playing (intro or between lines), or null. Emits on enter/leave. */
+    val activeGap: StateFlow<InstrumentalGap?> = _gap.asStateFlow()
 
-            val isConsonant = offset in 0x15..0x39
-            if (isConsonant) {
-                val baseConsonant = consonantAt(offset, scriptBase)
-                when {
-                    // Explicit virama / halant suppresses inherent 'a'
-                    nextOffset == 0x4D -> {
-                        sb.append(baseConsonant)
-                        i += 2
-                    }
-                    // Matra vowel sign replaces inherent 'a'
-                    nextOffset in 0x3E..0x4C -> {
-                        sb.append(baseConsonant).append(matraAt(nextOffset))
-                        i += 2
-                    }
-                    else -> {
-                        // Inherent 'a' (drop trailing schwa at word end in Hindi/Devanagari-like flow? Keep 'a' for clarity)
-                        sb.append(baseConsonant).append('a')
-                        i++
-                    }
-                }
-            } else {
-                sb.append(independentOrSignAt(offset))
-                i++
-            }
+    /** Clock position plus user offset plus lookahead. */
+    fun shiftedPositionMs(): Long = clock.positionMs() + offsetMs + lookaheadMs
+
+    /** Reads the clock, advances the cursor and publishes changes. O(1) in steady playback. */
+    fun tick(): Int {
+        if (!doc.isSynced) return -1
+        val t = shiftedPositionMs()
+        val raw = locate(t)
+        pointer = raw
+        val shown = if (clampToFirst) raw.coerceAtLeast(0) else raw
+        if (_activeIndex.value != shown) _activeIndex.value = shown
+
+        val gap = doc.gapAfter(raw)
+        val inGap = gap != null && t >= gap.startMs && t < gap.endMs
+        val newGap = if (inGap) gap else null
+        if (_gap.value != newGap) _gap.value = newGap
+        return shown
+    }
+
+    /** Pure lookup at an arbitrary raw clock position; does not touch the cursor or the flows. */
+    fun indexAt(rawPositionMs: Long): Int {
+        if (!doc.isSynced) return -1
+        return LyricsSyncEngine.activeLineIndex(doc.startMs, rawPositionMs + offsetMs, lookaheadMs, clampToFirst)
+    }
+
+    /** Char-level progress 0..1 of line [index] (default: the active line) at the current shifted position. */
+    fun charProgress(index: Int = _activeIndex.value): Float = doc.charProgress(index, shiftedPositionMs())
+
+    /** Index of the active word within line [index] at the current shifted position. */
+    fun wordIndex(index: Int = _activeIndex.value): Int = doc.wordIndexAt(index, shiftedPositionMs())
+
+    /** 0..1 progress through the current instrumental gap, or null when not in one. */
+    fun gapProgress(): Float? = _gap.value?.progressAt(shiftedPositionMs())
+
+    /** Suspends forever, calling [tick] every [intervalMs]. Cancel to stop. */
+    suspend fun run(intervalMs: Long = 33L) {
+        while (true) {
+            tick()
+            delay(intervalMs)
         }
-        return sb.toString()
-            .replace(MULTI_SPACE_REGEX, " ")
-            .trim()
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 
-    private fun indicBlockBase(code: Int): Int = when (code) {
-        in 0x0900..0x097F -> 0x0900 // Devanagari
-        in 0x0B80..0x0BFF -> 0x0B80 // Tamil
-        in 0x0C00..0x0C7F -> 0x0C00 // Telugu
-        in 0x0C80..0x0CFF -> 0x0C80 // Kannada
-        in 0x0D00..0x0D7F -> 0x0D00 // Malayalam
-        else -> -1
+    private fun startIndex(): Int = if (clampToFirst) 0 else -1
+
+    /** Tests lines `p` and `p + 1` first (steady playback), binary search after a seek. */
+    private fun locate(t: Long): Int {
+        val s = doc.startMs
+        val n = s.size
+        val p = pointer
+        if (p != UNSET && p >= -1 && p < n) {
+            val currentFits = (p < 0 || s[p] <= t) && (p + 1 >= n || s[p + 1] > t)
+            if (currentFits) return p
+            if (p + 1 < n && s[p + 1] <= t && (p + 2 >= n || s[p + 2] > t)) return p + 1
+        }
+        return LyricsSyncEngine.upperBound(s, t) - 1
     }
 
-    private fun consonantAt(offset: Int, base: Int): String = when (offset) {
-        0x15 -> "k"; 0x16 -> "kh"; 0x17 -> "g"; 0x18 -> "gh"; 0x19 -> "ng"
-        0x1A -> "ch"; 0x1B -> "chh"; 0x1C -> "j"; 0x1D -> "jh"; 0x1E -> "ny"
-        0x1F -> "t"; 0x20 -> "th"; 0x21 -> "d"; 0x22 -> "dh"; 0x23 -> "n"
-        0x24 -> "th"; 0x25 -> "thh"; 0x26 -> "dh"; 0x27 -> "dhh"; 0x28 -> "n"
-        0x29 -> "n"
-        0x2A -> "p"; 0x2B -> "ph"; 0x2C -> "b"; 0x2D -> "bh"; 0x2E -> "m"
-        0x2F -> "y"; 0x30 -> "r"; 0x31 -> "r"; 0x32 -> "l"; 0x33 -> "l"
-        0x34 -> if (base == 0x0B80) "zh" else "l"
-        0x35 -> "v"; 0x36 -> "sh"; 0x37 -> "sh"; 0x38 -> "s"; 0x39 -> "h"
-        else -> ""
-    }
-
-    private fun matraAt(offset: Int): String = when (offset) {
-        0x3E -> "aa"; 0x3F -> "i"; 0x40 -> "ee"; 0x41 -> "u"; 0x42 -> "oo"
-        0x43 -> "ri"; 0x44 -> "ri"
-        0x46 -> "e"; 0x47 -> "e"; 0x48 -> "ai"
-        0x4A -> "o"; 0x4B -> "o"; 0x4C -> "au"
-        else -> ""
-    }
-
-    private fun independentOrSignAt(offset: Int): String = when (offset) {
-        0x01, 0x02 -> "m"
-        0x03 -> "h"
-        0x05 -> "a"; 0x06 -> "aa"; 0x07 -> "i"; 0x08 -> "ee"
-        0x09 -> "u"; 0x0A -> "oo"; 0x0B -> "ri"
-        0x0E, 0x0F -> "e"; 0x10 -> "ai"
-        0x12, 0x13 -> "o"; 0x14 -> "au"
-        0x3E -> "aa"; 0x3F -> "i"; 0x40 -> "ee"; 0x41 -> "u"; 0x42 -> "oo"
-        0x46, 0x47 -> "e"; 0x48 -> "ai"; 0x4A, 0x4B -> "o"; 0x4C -> "au"
-        0x58 -> "q"; 0x59 -> "kh"; 0x5A -> "gh"; 0x5B -> "z"; 0x5C -> "r"; 0x5D -> "rh"; 0x5E -> "f"; 0x5F -> "y"
-        in 0x66..0x6F -> ('0' + (offset - 0x66)).toString()
-        else -> ""
+    private companion object {
+        const val UNSET = Int.MIN_VALUE
     }
 }
+

@@ -1,330 +1,146 @@
 package com.spotify.clone.core.lyrics
 
+import android.content.Context
 import android.text.Html
 import android.util.Log
+import com.spotify.clone.core.data.NetworkSecurity
 import com.spotify.clone.core.model.LyricLine
 import com.spotify.clone.core.model.LyricsResult
 import com.spotify.clone.core.model.LyricsSyncType
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.regex.Pattern
 
 /**
- * Spotify-Grade Synchronized Lyrics Engine for ECHO.
+ * Lyrics resolution for ECHO.
  *
- * Implements real-time synchronized line tracking based on Spotify's reverse-engineered
- * ColorLyrics architecture (ColorLyricsResponse / LyricsResponse):
- * 1. LINE_SYNCED: True millisecond-level vocal timestamps matching the audio recording.
- * 2. UNSYNCED: Clean static typography for plain lyrics without fabricated timings.
- * 3. NONE: Honest, respectful "Lyrics Unavailable" state without synthetic commentary.
+ * Provider order (first hit wins): memory LRU, disk cache, LRCLIB (`/api/get`, then `/api/search`),
+ * JioSaavn (plain text), embedded track lyrics. Every network candidate must pass [LyricsMatcher].
+ *
+ * Honesty rules:
+ * - Plain lyrics stay [LyricsSyncType.UNSYNCED]; timestamps are never invented.
+ * - Provider labels are the real source (no "Verified", no "Synced" suffix).
+ * - A miss is negative-cached (24 h) only when every provider answered "not found"; network errors are not.
+ *
+ * Concurrent requests for one track id share a single fetch, so a duration update or a recomposition
+ * never starts a second lookup. Call [init] once at startup to enable the disk cache; without it the
+ * repository works from memory only.
  */
 object LyricsRepository {
 
     private const val TAG = "EchoLyricsRepository"
-    private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    private const val MAX_LYRICS_CACHE_ENTRIES = 60
 
-    private val rawMemoryCache: MutableMap<String, LyricsResult> = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, LyricsResult>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsResult>?): Boolean =
-                size > MAX_LYRICS_CACHE_ENTRIES
+    /** LRCLIB asks clients to identify themselves. Generic app name only. */
+    const val USER_AGENT = "ECHO-Music/2.5 (Android)"
+    private const val SAAVN_USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36"
+    private const val MAX_MEMORY_ENTRIES = 60
+    private const val NEGATIVE_TTL_MS = LyricsDiskCache.DEFAULT_NEGATIVE_TTL_MS
+
+    private val memory: MutableMap<String, LyricsDoc> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, LyricsDoc>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsDoc>?): Boolean =
+                size > MAX_MEMORY_ENTRIES
         }
     )
-    private val lrcTagPattern = Pattern.compile("\\[(\\d{1,3}):(\\d{2}(?:\\.\\d{1,3})?)]")
-    private val CLEAN_PARENS_REGEX = Regex("(?i)\\(.*?\\)|\\[.*?\\]")
-    private val CLEAN_FROM_REGEX = Regex("(?i)\\s*-\\s*from\\s+\"?.*$")
-    private val CLEAN_NOISE_REGEX = Regex("(?i)\\b(official\\s*video|official\\s*audio|lyric\\s*video|full\\s*video|lyrical|video|audio|lyrics|4k|hd|remastered|remaster)\\b")
-    private val ID3_HEADER_REGEX = Regex("^\\[[a-zA-Z]+:.*?\\]$")
+    private val negativeMemory = ConcurrentHashMap<String, Long>()
+    private val inFlight = ConcurrentHashMap<String, Deferred<LyricsDoc>>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
-        if (isNull(key)) return fallback
-        val value = optString(key, fallback).trim()
-        return if (value.isEmpty() || value.equals("null", ignoreCase = true)) fallback else value
+    @Volatile
+    private var disk: LyricsDiskCache? = null
+
+    private val providers: List<LyricsProvider> = listOf(LrclibProvider, SaavnProvider)
+
+    private val SEARCH_TITLE_NOISE = Regex(
+        "(?i)\\s*\\((?:feat|ft|from|with)\\b[^)]*\\)|\\s*[-–—]\\s*from\\s+.*$|\\s*\\[[^\\]]*\\]"
+    )
+
+    /** Enables the disk cache (`filesDir/lyrics`) and persistent per-track offsets. Safe to call repeatedly. */
+    fun init(context: Context) {
+        if (disk == null) disk = LyricsDiskCache(File(context.applicationContext.filesDir, "lyrics"))
+        LyricsOffsetStore.init(context)
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    /** Instant, main-thread-safe lookup: memory cache and embedded lyrics only. NONE result if unknown. */
+    fun getCachedLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult =
+        cachedDoc(track)?.toResult() ?: embeddedDoc(track, keyFor(track))?.also { memory[keyFor(track)] = it }?.toResult()
+            ?: LyricsResult(LyricsSyncType.NONE, emptyList(), "")
+
+    /** Memory-cached document for [track], if any. Never blocks. */
+    fun cachedDoc(track: Track): LyricsDoc? = memory[keyFor(track)]
+
+    /** Resolves lyrics through every tier. Same shape the UI already consumes. */
+    suspend fun getOrFetchLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult =
+        getLyricsDoc(track, durationHintMs).toResult()
+
+    /** Resolves the immutable [LyricsDoc]. Concurrent calls for the same track id share one fetch. */
+    suspend fun getLyricsDoc(track: Track, durationHintMs: Long = track.durationMs): LyricsDoc {
+        cachedDoc(track)?.let { return it }
+        val fresh = scope.async(start = CoroutineStart.LAZY) { resolve(track, maxOf(track.durationMs, durationHintMs)) }
+        val existing = inFlight.putIfAbsent(track.id, fresh)
+        if (existing != null) {
+            fresh.cancel()
+            return existing.await()
+        }
+        fresh.invokeOnCompletion { inFlight.remove(track.id, fresh) }
+        fresh.start()
+        return fresh.await()
     }
 
     /**
-     * Instantly retrieves cached or curated English-normalized synced lyrics if available (synchronous).
+     * Stores user-supplied `.lrc` (or plain text) as the lyrics of [track], replacing any cached result.
+     * Returns the document (empty if [content] has no usable lines).
      */
-    fun getCachedLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult {
-        val effectiveDuration = maxOf(track.durationMs, durationHintMs)
-        val cacheKey = getCacheKey(track)
-        rawMemoryCache[cacheKey]?.let { raw ->
-            return LyricsSyncEngine.prepareEnglishSyncedLyrics(raw, effectiveDuration)
+    suspend fun importLrc(track: Track, content: String): LyricsDoc = withContext(Dispatchers.IO) {
+        val key = keyFor(track)
+        val parsed = LrcParser.parse(content)
+        val doc = if (parsed.lines.isNotEmpty()) {
+            LyricsDoc.build(key, "Local file", LyricsSyncType.LINE_SYNCED, LyricsConfidence.EXACT, parsed.lines)
+        } else {
+            LyricsDoc.build(key, "Local file", LyricsSyncType.UNSYNCED, LyricsConfidence.UNSYNCED, parsePlainLyrics(content))
         }
-
-        // Check curated catalog
-        LyricsCatalog.findCuratedLyrics(track.id, track.title)?.let { lines ->
-            val rawResult = LyricsResult(LyricsSyncType.LINE_SYNCED, enrichDurations(lines), "Echo Verified Studio Sync")
-            rawMemoryCache[cacheKey] = rawResult
-            return LyricsSyncEngine.prepareEnglishSyncedLyrics(rawResult, effectiveDuration)
+        if (!doc.isEmpty) {
+            store(key, doc)
+            negativeMemory.remove(key)
         }
-
-        // Check if track object already has rich lyrics
-        if (track.lyrics.isNotEmpty()) {
-            val enriched = if (track.lyricsSyncType == LyricsSyncType.LINE_SYNCED) enrichDurations(track.lyrics) else track.lyrics
-            val rawResult = LyricsResult(track.lyricsSyncType, enriched, "Embedded Metadata")
-            rawMemoryCache[cacheKey] = rawResult
-            return LyricsSyncEngine.prepareEnglishSyncedLyrics(rawResult, effectiveDuration)
-        }
-
-        return LyricsResult(LyricsSyncType.NONE, emptyList(), "")
+        doc
     }
 
-    /**
-     * Resolves full lyrics asynchronously across authoritative tiers, normalizes every line
-     * to English, and applies algorithmic vocal synchronization when timestamps are missing or drifted.
-     */
-    suspend fun getOrFetchLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult = withContext(Dispatchers.IO) {
-        val effectiveDuration = maxOf(track.durationMs, durationHintMs)
-        val cacheKey = getCacheKey(track)
-        rawMemoryCache[cacheKey]?.let { raw ->
-            return@withContext LyricsSyncEngine.prepareEnglishSyncedLyrics(raw, effectiveDuration)
-        }
-
-        // Tier 1: Curated Studio Catalog
-        LyricsCatalog.findCuratedLyrics(track.id, track.title)?.let { lines ->
-            val rawResult = LyricsResult(LyricsSyncType.LINE_SYNCED, enrichDurations(lines), "Echo Verified Studio Sync")
-            rawMemoryCache[cacheKey] = rawResult
-            return@withContext LyricsSyncEngine.prepareEnglishSyncedLyrics(rawResult, effectiveDuration)
-        }
-
-        // Tier 2: LRCLIB API (Global Synced Lyrics Engine)
-        try {
-            val lrclibResult = fetchFromLrclib(track)
-            if (lrclibResult != null && lrclibResult.lines.isNotEmpty()) {
-                rawMemoryCache[cacheKey] = lrclibResult
-                val syncedEnglish = LyricsSyncEngine.prepareEnglishSyncedLyrics(lrclibResult, effectiveDuration)
-                Log.d(TAG, "Loaded ${syncedEnglish.lines.size} lines (${syncedEnglish.syncType}) from LRCLIB for '${track.title}'")
-                return@withContext syncedEnglish
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "LRCLIB lookup failed for '${track.title}': ${e.message}")
-        }
-
-        // Tier 3: JioSaavn Lyrics API + Algorithmic Sync & Romanization
-        if (track.id.startsWith("saavn_")) {
-            try {
-                val saavnLines = fetchFromSaavn(track)
-                if (saavnLines.isNotEmpty()) {
-                    Log.d(TAG, "Loaded ${saavnLines.size} lines from Saavn for '${track.title}'")
-                    val rawResult = LyricsResult(LyricsSyncType.UNSYNCED, saavnLines, "JioSaavn")
-                    rawMemoryCache[cacheKey] = rawResult
-                    return@withContext LyricsSyncEngine.prepareEnglishSyncedLyrics(rawResult, effectiveDuration)
-                }
-            } catch (e: Exception) {
-                Log.d(TAG, "Saavn lyrics lookup failed for '${track.title}': ${e.message}")
-            }
-        }
-
-        // Tier 4: Existing track embedded lyrics if present
-        if (track.lyrics.isNotEmpty()) {
-            val rawResult = LyricsResult(track.lyricsSyncType, track.lyrics, "Embedded Metadata")
-            rawMemoryCache[cacheKey] = rawResult
-            return@withContext LyricsSyncEngine.prepareEnglishSyncedLyrics(rawResult, effectiveDuration)
-        }
-
-        // Tier 5: Honest Unavailable State (do not cache transient misses in rawMemoryCache)
-        return@withContext LyricsResult(LyricsSyncType.NONE, emptyList(), "")
+    /** Drops memory, negative and disk caches (used by "reset app" and the cache-clear action). */
+    fun clearCaches() {
+        memory.clear()
+        negativeMemory.clear()
+        disk?.clear()
+        LyricsTranslationService.clearCache()
     }
 
-    private fun getCacheKey(track: Track): String {
-        return "${cleanQuery(track.title).lowercase()}_${cleanQuery(track.artistName).lowercase()}"
-    }
+    /** Translation passthrough kept for the UI. Off-device translation is opt-in, see [LyricsTranslationService]. */
+    suspend fun translateLyrics(
+        track: Track,
+        lines: List<LyricLine>,
+        targetLanguage: LyricsTargetLanguage
+    ): Map<Int, String> = LyricsTranslationService.translateLines(track.id, lines, targetLanguage)
 
-    private fun cleanQuery(input: String): String {
-        return input
-            .replace(CLEAN_PARENS_REGEX, "")
-            .replace(CLEAN_FROM_REGEX, "")
-            .replace(CLEAN_NOISE_REGEX, "")
-            .trim()
-    }
+    // ------------------------------------------------------------------ parsing helpers (legacy API)
 
-    private fun fetchFromLrclib(track: Track): LyricsResult? {
-        val cleanTitle = cleanQuery(track.title)
-        val primaryArtist = track.artistName.split(",", "&", "feat", "Feat").firstOrNull()?.trim() ?: track.artistName
+    /** Parses LRC into lines. Line durations are filled (stated end, else gap to the next line, capped). */
+    fun parseLrc(lrcContent: String): List<LyricLine> = enrichDurations(LrcParser.parse(lrcContent).lines)
 
-        // Strategy A: Exact metadata match via /api/get
-        var getConn: HttpURLConnection? = null
-        try {
-            val getUrl = buildString {
-                append("https://lrclib.net/api/get?")
-                append("track_name=").append(URLEncoder.encode(cleanTitle, "UTF-8"))
-                append("&artist_name=").append(URLEncoder.encode(primaryArtist, "UTF-8"))
-                if (track.durationMs > 10000L) {
-                    append("&duration=").append(track.durationMs / 1000L)
-                }
-            }
-
-            getConn = (URL(getUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 6000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-
-            if (getConn.responseCode == 200) {
-                val respText = com.spotify.clone.core.data.NetworkSecurity.readBoundedText(getConn.inputStream)
-                val json = JSONObject(respText)
-                val synced = json.safeOptString("syncedLyrics")
-                if (synced.isNotBlank()) {
-                    val parsed = parseLrc(synced)
-                    if (parsed.isNotEmpty()) {
-                        return LyricsResult(LyricsSyncType.LINE_SYNCED, parsed, "LRCLIB Synced")
-                    }
-                }
-                val plain = json.safeOptString("plainLyrics")
-                if (plain.isNotBlank()) {
-                    val plainLines = parsePlainLyrics(plain)
-                    if (plainLines.isNotEmpty()) {
-                        return LyricsResult(LyricsSyncType.UNSYNCED, plainLines, "LRCLIB Plain")
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "LRCLIB /api/get error: ${e.message}")
-        } finally {
-            getConn?.disconnect()
-        }
-
-        // Strategy B & C: Full text query via /api/search (title + artist, then title-only fallback)
-        val queries = listOf("$cleanTitle $primaryArtist".trim(), cleanTitle).distinct().filter { it.isNotBlank() }
-        for (query in queries) {
-            var searchConn: HttpURLConnection? = null
-            try {
-                val searchUrl = "https://lrclib.net/api/search?q=" + URLEncoder.encode(query, "UTF-8")
-                searchConn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6000
-                    readTimeout = 7000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", USER_AGENT)
-                }
-
-                if (searchConn.responseCode == 200) {
-                    val respText = com.spotify.clone.core.data.NetworkSecurity.readBoundedText(searchConn.inputStream)
-                    val array = JSONArray(respText)
-                    var bestResult: LyricsResult? = null
-                    var bestScore = Double.NEGATIVE_INFINITY
-
-                    for (i in 0 until array.length()) {
-                        val item = array.optJSONObject(i) ?: continue
-                        val synced = item.safeOptString("syncedLyrics")
-                        val plain = item.safeOptString("plainLyrics")
-                        if (synced.isBlank() && plain.isBlank()) continue
-
-                        val score = LyricsSyncEngine.scoreCandidateMatch(
-                            queryTitle = cleanTitle,
-                            queryArtist = primaryArtist,
-                            targetDurationMs = track.durationMs,
-                            candTitle = item.safeOptString("trackName"),
-                            candArtist = item.safeOptString("artistName"),
-                            candDurationSec = item.optDouble("duration", 0.0),
-                            hasSynced = synced.isNotBlank()
-                        )
-                        if (score > bestScore) {
-                            val candidate = if (synced.isNotBlank()) {
-                                val parsed = parseLrc(synced)
-                                if (parsed.isNotEmpty()) LyricsResult(LyricsSyncType.LINE_SYNCED, parsed, "LRCLIB Synced") else null
-                            } else {
-                                val plainLines = parsePlainLyrics(plain)
-                                if (plainLines.isNotEmpty()) LyricsResult(LyricsSyncType.UNSYNCED, plainLines, "LRCLIB") else null
-                            }
-                            if (candidate != null) {
-                                bestScore = score
-                                bestResult = candidate
-                            }
-                        }
-                    }
-                    if (bestResult != null && bestScore >= 12.0) {
-                        return bestResult
-                    }
-                }
-            } catch (e: Exception) {
-                Log.d(TAG, "LRCLIB /api/search error: ${e.message}")
-            } finally {
-                searchConn?.disconnect()
-            }
-        }
-
-        return null
-    }
-
-    private fun fetchFromSaavn(track: Track): List<LyricLine> {
-        val saavnSongId = URLEncoder.encode(track.id.removePrefix("saavn_").trim(), "UTF-8")
-        if (saavnSongId.isBlank()) return emptyList()
-        val urlStr = "https://www.jiosaavn.com/api.php?__call=lyrics.getLyrics&ctx=web6dot0&api_version=4&_format=json&_marker=0&lyrics_id=$saavnSongId"
-
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 6000
-                requestMethod = "GET"
-                setRequestProperty("Referer", "https://www.jiosaavn.com/")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-
-            if (conn.responseCode != 200) return emptyList()
-
-            val response = com.spotify.clone.core.data.NetworkSecurity.readBoundedText(conn.inputStream)
-            val json = JSONObject(response)
-            val rawLyrics = json.safeOptString("lyrics")
-            if (rawLyrics.isBlank()) return emptyList()
-
-            val cleanLyrics = Html.fromHtml(rawLyrics, Html.FROM_HTML_MODE_LEGACY).toString()
-            parsePlainLyrics(cleanLyrics)
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    /**
-     * Parses standard LRC format strings ([mm:ss.xx] words) into timestamped LyricLine objects.
-     * Supports multiple timestamp tags per line, millisecond precision, and ignores metadata headers.
-     */
-    fun parseLrc(lrcContent: String): List<LyricLine> {
-        val lines = mutableListOf<LyricLine>()
-        val rawLines = lrcContent.split("\n", "\r\n")
-
-        for (line in rawLines) {
-            val trimmed = line.trim()
-            if (trimmed.isBlank()) continue
-            // Skip ID3 tags like [ar:...], [ti:...], [al:...]
-            if (trimmed.matches(ID3_HEADER_REGEX)) continue
-
-            val timestamps = mutableListOf<Long>()
-            val matcher = lrcTagPattern.matcher(trimmed)
-            while (matcher.find()) {
-                val minStr = matcher.group(1) ?: continue
-                val secStr = matcher.group(2) ?: continue
-                val minutes = minStr.toLongOrNull() ?: 0L
-                val seconds = secStr.toDoubleOrNull() ?: 0.0
-                timestamps.add((minutes * 60L * 1000L) + kotlin.math.round(seconds * 1000.0).toLong())
-            }
-
-            if (timestamps.isNotEmpty()) {
-                val words = lrcTagPattern.matcher(trimmed).replaceAll("").trim()
-                if (words.isNotBlank()) {
-                    for (ts in timestamps) {
-                        lines.add(LyricLine(ts, words))
-                    }
-                }
-            }
-        }
-
-        return enrichDurations(lines.sortedBy { it.timestampMs })
-    }
-
-    /**
-     * Calculates authentic line duration in milliseconds from consecutive line timestamps.
-     * Essential for high-fidelity progressive karaoke sweep rendering.
-     */
+    /** Fills unknown line durations from the next timestamp (1.2 to 9.5 s). Display helper only. */
     fun enrichDurations(lines: List<LyricLine>): List<LyricLine> {
         if (lines.isEmpty()) return lines
         return lines.mapIndexed { index, line ->
@@ -332,49 +148,252 @@ object LyricsRepository {
                 line
             } else {
                 val nextTimestamp = if (index < lines.size - 1) lines[index + 1].timestampMs else (line.timestampMs + 4000L)
-                val duration = (nextTimestamp - line.timestampMs).coerceIn(1200L, 9500L)
-                line.copy(durationMs = duration)
+                line.copy(durationMs = (nextTimestamp - line.timestampMs).coerceIn(1200L, 9500L))
             }
         }
     }
 
-    /**
-     * Parses plain un-synchronized lyrics into LyricLine items with -1 timestamp.
-     */
-    fun parsePlainLyrics(plainLyrics: String): List<LyricLine> {
-        return plainLyrics.split("\n", "\r\n")
-            .map { it.trim() }
+    /** Plain lyrics: one line per text row, section headers like `[Chorus]` dropped, timestamp -1. */
+    fun parsePlainLyrics(plainLyrics: String): List<LyricLine> =
+        plainLyrics.split("\r\n", "\n", "\r")
+            .map { it.trim().trimStart('﻿') }
             .filter { it.isNotBlank() && !it.startsWith("[") }
             .map { LyricLine(-1L, it) }
-    }
 
     /**
-     * Translates lyric lines into [targetLanguage] via [LyricsTranslationService].
+     * Instrumental breaks between consecutive lines: map from line index (the line before the break) to the
+     * silent gap in ms. Gaps of at least [minGapMs]. The intro is not included; use [LyricsDoc.gapAfter] (-1).
      */
-    suspend fun translateLyrics(
-        track: Track,
-        lines: List<LyricLine>,
-        targetLanguage: LyricsTargetLanguage
-    ): Map<Int, String> = LyricsTranslationService.translateLines(track.id, lines, targetLanguage)
-
-    /**
-     * Identifies instrumental breaks (gaps >= [minGapMs] between consecutive lyric lines).
-     * Returns a map from line index (after which the break occurs) to break duration in ms.
-     */
-    fun findInstrumentalBreaks(
-        lines: List<LyricLine>,
-        minGapMs: Long = 5000L
-    ): Map<Int, Long> {
-        if (lines.size < 2) return emptyMap()
+    fun findInstrumentalBreaks(lines: List<LyricLine>, minGapMs: Long = 5000L): Map<Int, Long> {
+        if (lines.size < 2 || lines.first().timestampMs < 0L) return emptyMap()
         val breaks = mutableMapOf<Int, Long>()
         for (i in 0 until lines.lastIndex) {
-            val currentEnd = lines[i].timestampMs + lines[i].durationMs.coerceAtLeast(1500L)
-            val nextStart = lines[i + 1].timestampMs
-            val gap = nextStart - currentEnd
-            if (gap >= minGapMs) {
-                breaks[i] = gap
-            }
+            val start = lines[i].timestampMs
+            val next = lines[i + 1].timestampMs
+            val end = if (lines[i].durationMs > 0L) start + lines[i].durationMs
+            else LyricsTiming.estimateLineEnd(start, next, lines[i].words)
+            val gap = next - end
+            if (gap >= minGapMs) breaks[i] = gap
         }
         return breaks
+    }
+
+    // ------------------------------------------------------------------ resolution
+
+    private fun keyFor(track: Track): String = LyricsMatcher.trackKey(track.title, track.artistName, track.durationMs)
+
+    private suspend fun resolve(track: Track, durationMs: Long): LyricsDoc = withContext(Dispatchers.IO) {
+        val key = keyFor(track)
+        memory[key]?.let { return@withContext it }
+        disk?.read(key)?.let { memory[key] = it; return@withContext it }
+
+        var definitiveMiss = true
+        if (!isNegative(key)) {
+            for (provider in providers) {
+                val outcome = try {
+                    provider.fetch(track, durationMs)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ProviderOutcome.Failed(e.message ?: e.javaClass.simpleName)
+                }
+                when (outcome) {
+                    is ProviderOutcome.Found -> {
+                        val r = outcome.result
+                        val doc = LyricsDoc.build(key, r.provider, r.syncType, outcome.confidence, r.lines)
+                        if (!doc.isEmpty) {
+                            store(key, doc)
+                            Log.d(TAG, "Loaded ${doc.size} lines (${doc.syncType}) from ${doc.provider} for '${track.title}'")
+                            return@withContext doc
+                        }
+                    }
+                    ProviderOutcome.NotFound -> Unit
+                    is ProviderOutcome.Failed -> {
+                        definitiveMiss = false
+                        Log.d(TAG, "${provider.name} failed for '${track.title}': ${outcome.reason}")
+                    }
+                }
+            }
+        }
+
+        embeddedDoc(track, key)?.let { memory[key] = it; return@withContext it }
+
+        if (definitiveMiss) markNegative(key)
+        LyricsDoc.EMPTY
+    }
+
+    private fun embeddedDoc(track: Track, key: String): LyricsDoc? {
+        if (track.lyrics.isEmpty()) return null
+        val doc = LyricsDoc.build(key, "Embedded", track.lyricsSyncType, LyricsConfidence.APPROX, track.lyrics)
+        return doc.takeIf { !it.isEmpty }
+    }
+
+    private fun store(key: String, doc: LyricsDoc) {
+        memory[key] = doc
+        disk?.write(key, doc)
+    }
+
+    private fun isNegative(key: String): Boolean {
+        val until = negativeMemory[key]
+        if (until != null) {
+            if (System.currentTimeMillis() < until) return true
+            negativeMemory.remove(key)
+        }
+        if (disk?.isNegative(key) == true) {
+            negativeMemory[key] = System.currentTimeMillis() + NEGATIVE_TTL_MS
+            return true
+        }
+        return false
+    }
+
+    private fun markNegative(key: String) {
+        negativeMemory[key] = System.currentTimeMillis() + NEGATIVE_TTL_MS
+        disk?.writeNegative(key)
+    }
+
+    // ------------------------------------------------------------------ providers
+
+    private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val value = optString(key, fallback).trim()
+        return if (value.isEmpty() || value.equals("null", ignoreCase = true)) fallback else value
+    }
+
+    private fun searchTitle(title: String): String = title.replace(SEARCH_TITLE_NOISE, "").trim().ifEmpty { title.trim() }
+
+    private fun openGet(url: String, connectMs: Int, readMs: Int): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectMs
+            readTimeout = readMs
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private object LrclibProvider : LyricsProvider {
+        override val name = "LRCLIB"
+
+        override suspend fun fetch(track: Track, durationMs: Long): ProviderOutcome {
+            val title = searchTitle(track.title)
+            val artist = LyricsMatcher.primaryArtist(track.artistName)
+            if (title.isBlank()) return ProviderOutcome.NotFound
+            var failed = false
+
+            // A: exact lookup.
+            var conn: HttpURLConnection? = null
+            try {
+                val url = buildString {
+                    append("https://lrclib.net/api/get?track_name=").append(enc(title))
+                    append("&artist_name=").append(enc(artist))
+                    if (track.albumName.isNotBlank()) append("&album_name=").append(enc(track.albumName))
+                    if (durationMs >= LyricsMatcher.RELIABLE_DURATION_MS) append("&duration=").append(durationMs / 1000L)
+                }
+                conn = openGet(url, 5000, 6000)
+                when (conn.responseCode) {
+                    200 -> {
+                        val item = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
+                        toFound(track, durationMs, listOf(item))?.let { return it }
+                    }
+                    404 -> Unit
+                    else -> failed = true
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "LRCLIB /api/get error: ${e.message}")
+                failed = true
+            } finally {
+                conn?.disconnect()
+            }
+
+            // B: search, gated by the matcher. No title-only query: it only finds look-alikes.
+            val queries = listOf(
+                "track_name=${enc(title)}&artist_name=${enc(artist)}",
+                "q=${enc("$title $artist".trim())}"
+            ).distinct()
+            for (q in queries) {
+                var c: HttpURLConnection? = null
+                try {
+                    c = openGet("https://lrclib.net/api/search?$q", 6000, 7000)
+                    when (c.responseCode) {
+                        200 -> {
+                            val array = JSONArray(NetworkSecurity.readBoundedText(c.inputStream))
+                            val items = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                            toFound(track, durationMs, items)?.let { return it }
+                        }
+                        404 -> Unit
+                        else -> failed = true
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "LRCLIB /api/search error: ${e.message}")
+                    failed = true
+                } finally {
+                    c?.disconnect()
+                }
+            }
+            return if (failed) ProviderOutcome.Failed("LRCLIB request failed") else ProviderOutcome.NotFound
+        }
+
+        /** Picks the best matcher-approved item that actually has lyrics. */
+        private fun toFound(track: Track, durationMs: Long, items: List<JSONObject>): ProviderOutcome.Found? {
+            val usable = items.filter {
+                !it.optBoolean("instrumental", false) &&
+                    (it.safeOptString("syncedLyrics").isNotBlank() || it.safeOptString("plainLyrics").isNotBlank())
+            }
+            if (usable.isEmpty()) return null
+            val candidates = usable.map {
+                LyricsMatcher.Candidate(
+                    title = it.safeOptString("trackName"),
+                    artist = it.safeOptString("artistName"),
+                    durationSec = if (it.isNull("duration")) null else it.optDouble("duration", 0.0),
+                    hasSynced = it.safeOptString("syncedLyrics").isNotBlank(),
+                    album = it.safeOptString("albumName")
+                )
+            }
+            val (index, match) = LyricsMatcher.selectBest(track.title, track.artistName, durationMs, candidates) ?: return null
+            val item = usable[index]
+
+            val synced = item.safeOptString("syncedLyrics")
+            if (synced.isNotBlank()) {
+                val parsed = LrcParser.parse(synced)
+                if (parsed.lines.isNotEmpty()) {
+                    val type = if (parsed.hasWordTimings) LyricsSyncType.SYLLABLE_SYNCED else LyricsSyncType.LINE_SYNCED
+                    return ProviderOutcome.Found(LyricsResult(type, parsed.lines, "LRCLIB"), match.confidence)
+                }
+            }
+            val plain = parsePlainLyrics(item.safeOptString("plainLyrics"))
+            if (plain.isNotEmpty()) {
+                return ProviderOutcome.Found(LyricsResult(LyricsSyncType.UNSYNCED, plain, "LRCLIB"), LyricsConfidence.UNSYNCED)
+            }
+            return null
+        }
+    }
+
+    private object SaavnProvider : LyricsProvider {
+        override val name = "JioSaavn"
+
+        override suspend fun fetch(track: Track, durationMs: Long): ProviderOutcome {
+            if (!track.id.startsWith("saavn_")) return ProviderOutcome.NotFound
+            val songId = enc(track.id.removePrefix("saavn_").trim())
+            if (songId.isBlank()) return ProviderOutcome.NotFound
+            val url = "https://www.jiosaavn.com/api.php?__call=lyrics.getLyrics&ctx=web6dot0&api_version=4&_format=json&_marker=0&lyrics_id=$songId"
+            var conn: HttpURLConnection? = null
+            return try {
+                conn = openGet(url, 5000, 6000).apply {
+                    setRequestProperty("Referer", "https://www.jiosaavn.com/")
+                    setRequestProperty("User-Agent", SAAVN_USER_AGENT)
+                }
+                if (conn.responseCode != 200) return ProviderOutcome.Failed("HTTP ${conn.responseCode}")
+                val json = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
+                val raw = json.safeOptString("lyrics")
+                if (raw.isBlank()) return ProviderOutcome.NotFound
+                val lines = parsePlainLyrics(Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString())
+                if (lines.isEmpty()) ProviderOutcome.NotFound
+                else ProviderOutcome.Found(LyricsResult(LyricsSyncType.UNSYNCED, lines, "JioSaavn"), LyricsConfidence.UNSYNCED)
+            } catch (e: Exception) {
+                ProviderOutcome.Failed(e.message ?: "saavn error")
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 }

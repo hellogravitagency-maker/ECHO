@@ -1,7 +1,9 @@
 package com.spotify.clone.ui.shell
 
 import android.widget.Toast
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,41 +12,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -58,24 +45,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spotify.clone.core.data.AudioRepository
-import com.spotify.clone.core.designsystem.EchoFilterChip
-import com.spotify.clone.core.designsystem.EchoProfileButton
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.EchoAlert
+import com.spotify.clone.core.designsystem.EchoAvatar
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoSheet
+import com.spotify.clone.core.designsystem.EchoSheetDetent
+import com.spotify.clone.core.designsystem.EchoSpacing
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.profile.PrismAvatarOption
@@ -84,8 +69,6 @@ import com.spotify.clone.core.recommendation.TasteBlendEngine
 import com.spotify.clone.core.recommendation.TasteMatchResult
 import com.spotify.clone.core.settings.NavBarStyle
 import com.spotify.clone.ui.common.AmbientAnimationsGate
-import com.spotify.clone.ui.common.ExpressiveGroup
-import com.spotify.clone.ui.common.ExpressiveGroupRow
 import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.TasteBlendBottomSheet
 import com.spotify.clone.ui.home.HomeEvent
@@ -105,12 +88,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Apple-style 3-tab MainShell:
- * HorizontalPager over [Home, Search, Library] with lazy tab hydration,
- * floating Liquid Glass pill + detached '+' Create button, unified Create Sheet,
- * and plain-language Profile & Shortcuts sheet.
+ * 3-tab shell: a HorizontalPager over [Home, Search, Library] with lazy tab hydration, the tab bar hosted
+ * through the PlayerHost slot, the Create sheet and the profile sheet. The screen backdrop that the tab bar
+ * and mini-player blur is provided by AppNavHost.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainShell(
     homeViewModel: HomeViewModel,
@@ -136,13 +117,18 @@ fun MainShell(
     val tabs = MainTab.entries
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     val musicController = LocalMusicController.current
 
     var selectedTabIndex by remember { mutableIntStateOf(pagerState.currentPage) }
     var homeScrollTrigger by remember { mutableLongStateOf(0L) }
     var searchScrollTrigger by remember { mutableLongStateOf(0L) }
     var libraryScrollTrigger by remember { mutableLongStateOf(0L) }
+
+    /** Tab taps jump (no slide: tabs are used constantly) and the page fades in. Swiping still slides. */
+    val goToTab: (Int) -> Unit = { index ->
+        selectedTabIndex = index
+        scope.launch { pagerState.scrollToPage(index) }
+    }
 
     LaunchedEffect(requestedTabIndex) {
         val target = requestedTabIndex ?: return@LaunchedEffect
@@ -167,7 +153,7 @@ fun MainShell(
     var newAlbumName by remember { mutableStateOf("") }
     var newAlbumGenre by remember { mutableStateOf(MusicGenre.ALL) }
     var showBlendSheet by remember { mutableStateOf(false) }
-    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showCustomTimerDialog by remember { mutableStateOf(false) }
     var customDurationText by remember { mutableStateOf("") }
 
@@ -196,10 +182,16 @@ fun MainShell(
             val pageShown by remember(page) {
                 derivedStateOf { page == pagerState.currentPage || pagerState.isScrollInProgress }
             }
+            val pageAlpha by animateFloatAsState(
+                targetValue = if (pageShown) 1f else 0f,
+                animationSpec = tween(EchoMotion.Fade),
+                label = "tab_fade",
+            )
             AmbientAnimationsGate(visible = { pageShown }) {
                 PredictiveBackScreen(
+                    modifier = Modifier.graphicsLayer { alpha = pageAlpha },
                     enabled = isPageCurrent && tabs[page] != MainTab.HOME,
-                    onBack = { scope.launch { pagerState.animateScrollToPage(homeIndex) } },
+                    onBack = { goToTab(homeIndex) },
                 ) {
                     when (tabs[page]) {
                         MainTab.HOME -> HomeScreen(
@@ -207,10 +199,7 @@ fun MainShell(
                             onPlaylistClick = onOpenPlaylist,
                             onArtistClick = onOpenArtist,
                             onSettingsClick = { showProfileShortcuts = true },
-                            onOpenSearch = {
-                                selectedTabIndex = searchIndex
-                                scope.launch { pagerState.animateScrollToPage(searchIndex) }
-                            },
+                            onOpenSearch = { goToTab(searchIndex) },
                             onOpenDiscover = onOpenDiscover,
                             onNavigateToRoute = onNavigateToRoute,
                             scrollToTopTrigger = homeScrollTrigger,
@@ -219,7 +208,7 @@ fun MainShell(
                         )
                         MainTab.SEARCH -> SearchScreen(
                             viewModel = searchViewModel,
-                            onBack = { scope.launch { pagerState.animateScrollToPage(homeIndex) } },
+                            onBack = { goToTab(homeIndex) },
                             onArtistClick = onOpenArtist,
                             onPlaylistClick = onOpenPlaylist,
                             onOpenRecognition = onOpenRecognition,
@@ -243,36 +232,27 @@ fun MainShell(
         val bottomNavSlot = LocalBottomNavSlot.current
         val currentSelectedIndex by rememberUpdatedState(selectedTabIndex)
         val currentIsCurrent by rememberUpdatedState(isCurrent)
+        val currentCreateOpen by rememberUpdatedState(showCreateSheet)
+        val currentPagerPosition = remember(pagerState) {
+            { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+        }
 
+        // Tap = switch tab (the tab itself fires the Selection haptic). Re-tap = scroll to top / refresh.
         val onSelectTab by rememberUpdatedState { index: Int ->
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             when (tabs[index]) {
                 MainTab.HOME -> {
                     val returnedFromDetail = onReturnToHome()
                     if (returnedFromDetail || pagerState.currentPage != homeIndex) {
-                        selectedTabIndex = homeIndex
-                        scope.launch { pagerState.animateScrollToPage(homeIndex) }
+                        goToTab(homeIndex)
                     } else {
                         homeScrollTrigger = System.currentTimeMillis()
                         homeViewModel.dispatch(HomeEvent.Refresh)
                     }
                 }
-                MainTab.SEARCH -> {
-                    if (selectedTabIndex == searchIndex) {
-                        searchScrollTrigger = System.currentTimeMillis()
-                    } else {
-                        selectedTabIndex = searchIndex
-                        scope.launch { pagerState.animateScrollToPage(searchIndex) }
-                    }
-                }
-                MainTab.LIBRARY -> {
-                    if (selectedTabIndex == libraryIndex) {
-                        libraryScrollTrigger = System.currentTimeMillis()
-                    } else {
-                        selectedTabIndex = libraryIndex
-                        scope.launch { pagerState.animateScrollToPage(libraryIndex) }
-                    }
-                }
+                MainTab.SEARCH ->
+                    if (selectedTabIndex == searchIndex) searchScrollTrigger = System.currentTimeMillis() else goToTab(searchIndex)
+                MainTab.LIBRARY ->
+                    if (selectedTabIndex == libraryIndex) libraryScrollTrigger = System.currentTimeMillis() else goToTab(libraryIndex)
             }
             Unit
         }
@@ -292,46 +272,24 @@ fun MainShell(
                     ) {
                         val collapse = LocalChromeCollapse.current
                         val collapseProgress = collapse?.progress ?: { 0f }
-                        val edgeBg = MaterialTheme.colorScheme.background
-                        // Apple-style bottom scroll-edge feathering so scrolled text softens behind floating chrome
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(104.dp)
-                                .graphicsLayer {
-                                    alpha = (1f - collapseProgress() * 0.7f).coerceIn(0f, 1f)
-                                }
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.Transparent,
-                                            edgeBg.copy(alpha = 0.62f),
-                                            edgeBg.copy(alpha = 0.92f),
-                                        ),
-                                    ),
-                                ),
-                        )
-                        val barModifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .collapsingNavBar(collapseProgress)
-                        val pillModifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .collapsedNavPill(collapseProgress)
-                        val expand = { collapse?.expand(); Unit }
-
-                        FloatingNavBar(
+                        EchoTabBar(
                             tabs = tabs,
                             selectedIndex = currentSelectedIndex,
                             onSelect = onSelectTab,
                             navBarStyle = navBarStyle,
                             onOpenCreate = { showCreateSheet = true },
-                            modifier = barModifier,
+                            createSheetOpen = currentCreateOpen,
+                            pagerPosition = currentPagerPosition,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .collapsingNavBar(collapseProgress),
                         )
-                        FloatingNavPill(
+                        EchoTabPill(
                             tab = tabs[currentSelectedIndex],
-                            onClick = expand,
-                            modifier = pillModifier,
+                            onClick = { collapse?.expand() },
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .collapsedNavPill(collapseProgress),
                         )
                     }
                 }
@@ -340,155 +298,90 @@ fun MainShell(
         }
     }
 
-    // Unified '+' Create Sheet
     if (showCreateSheet) {
-        val createSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showCreateSheet = false },
-            sheetState = createSheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .navigationBarsPadding()
-                    .padding(bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "Create",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Start a playlist, custom mix, or group session",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { showCreateSheet = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
-                    }
-                }
-
-                ExpressiveGroup(rowCount = 5) { index, pos ->
-                    when (index) {
-                        0 -> ExpressiveGroupRow(
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            title = "New Playlist",
-                            subtitle = "Build a collection with your favorite songs",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.primaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            onClick = {
-                                showCreateSheet = false
-                                newPlaylistName = ""
-                                showNewPlaylistDialog = true
-                            },
-                        )
-                        1 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Album,
-                            title = "Add Album",
-                            subtitle = "Create a genre-synced album from your songs",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            onClick = {
-                                showCreateSheet = false
-                                newAlbumName = ""
-                                newAlbumGenre = MusicGenre.ALL
-                                showNewAlbumDialog = true
-                            },
-                        )
-                        2 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.AutoAwesome,
-                            title = "Auto Mix & Albums",
-                            subtitle = "Instantly generates synced mixes & albums for you",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            onClick = {
-                                showCreateSheet = false
-                                onOpenGenerator()
-                            },
-                        )
-                        3 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Group,
-                            title = "Taste Blend",
-                            subtitle = "Combine your music taste with a friend",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            onClick = {
-                                showCreateSheet = false
-                                showBlendSheet = true
-                            },
-                        )
-                        else -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.GraphicEq,
-                            title = "Listen Together (Jam)",
-                            subtitle = "Play music in sync with friends nearby or online",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            iconTint = MaterialTheme.colorScheme.onSurface,
-                            onClick = {
-                                showCreateSheet = false
-                                onOpenJam()
-                            },
-                        )
-                    }
+        EchoSheet(onDismiss = { showCreateSheet = false }, title = "Create", detents = setOf(EchoSheetDetent.Large)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                EchoGroupSection(footer = "Start a playlist, custom mix, or group session") {
+                    row(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        title = "New Playlist",
+                        subtitle = "Build a collection with your favorite songs",
+                        onClick = {
+                            showCreateSheet = false
+                            newPlaylistName = ""
+                            showNewPlaylistDialog = true
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Album,
+                        title = "Add Album",
+                        subtitle = "Create a genre-synced album from your songs",
+                        onClick = {
+                            showCreateSheet = false
+                            newAlbumName = ""
+                            newAlbumGenre = MusicGenre.ALL
+                            showNewAlbumDialog = true
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Auto Mix & Albums",
+                        subtitle = "Instantly generates synced mixes & albums for you",
+                        onClick = {
+                            showCreateSheet = false
+                            onOpenGenerator()
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Group,
+                        title = "Taste Blend",
+                        subtitle = "Combine your music taste with a friend",
+                        onClick = {
+                            showCreateSheet = false
+                            showBlendSheet = true
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Listen Together (Jam)",
+                        subtitle = "Play music in sync with friends nearby or online",
+                        onClick = {
+                            showCreateSheet = false
+                            onOpenJam()
+                        },
+                    )
                 }
             }
         }
     }
 
-    // Inline New Playlist Dialog from '+' Create
     if (showNewPlaylistDialog) {
-        AlertDialog(
-            onDismissRequest = { showNewPlaylistDialog = false },
-            title = { Text("New Playlist") },
-            text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    label = { Text("Playlist name") },
-                    placeholder = { Text("Late Night Favorites") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        EchoAlert(
+            onDismiss = { showNewPlaylistDialog = false },
+            title = "New Playlist",
+            confirmLabel = "Create",
+            onConfirm = {
+                val trimmed = newPlaylistName.trim()
+                if (trimmed.isNotEmpty()) {
+                    libraryViewModel.dispatch(LibraryEvent.CreatePlaylist(trimmed))
+                    showNewPlaylistDialog = false
+                    goToTab(libraryIndex)
+                    Toast.makeText(context, "Created \"$trimmed\"", Toast.LENGTH_SHORT).show()
+                }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = newPlaylistName.isNotBlank(),
-                    onClick = {
-                        val trimmed = newPlaylistName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            libraryViewModel.dispatch(LibraryEvent.CreatePlaylist(trimmed))
-                            showNewPlaylistDialog = false
-                            selectedTabIndex = libraryIndex
-                            scope.launch { pagerState.animateScrollToPage(libraryIndex) }
-                            Toast.makeText(context, "Created \"$trimmed\"", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewPlaylistDialog = false }) { Text("Cancel") }
-            },
-        )
+        ) {
+            OutlinedTextField(
+                value = newPlaylistName,
+                onValueChange = { newPlaylistName = it },
+                label = { Text("Playlist name") },
+                placeholder = { Text("Late Night Favorites") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
-    // Inline Add Album Dialog from '+' Create
     if (showNewAlbumDialog) {
         val quickGenres = remember {
             listOf(
@@ -501,64 +394,50 @@ fun MainShell(
                 MusicGenre.HIP_HOP,
             )
         }
-        AlertDialog(
-            onDismissRequest = { showNewAlbumDialog = false },
-            title = { Text("Add Album") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Songs inside every album follow your chosen genre & smooth flow sync.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = newAlbumName,
-                        onValueChange = { newAlbumName = it },
-                        label = { Text("Album name") },
-                        placeholder = { Text("Evening Soundtracks") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        quickGenres.forEach { genre ->
-                            EchoFilterChip(
-                                text = if (genre == MusicGenre.ALL) "Auto Genre" else genre.shortLabel,
-                                isSelected = newAlbumGenre == genre,
-                                onClick = { newAlbumGenre = genre },
-                            )
-                        }
-                    }
+        EchoAlert(
+            onDismiss = { showNewAlbumDialog = false },
+            title = "Add Album",
+            message = "Songs inside every album follow your chosen genre & smooth flow sync.",
+            confirmLabel = "Add Album",
+            onConfirm = {
+                val trimmed = newAlbumName.trim()
+                if (trimmed.isNotEmpty()) {
+                    libraryViewModel.dispatch(LibraryEvent.CreateAlbum(trimmed, newAlbumGenre))
+                    libraryViewModel.dispatch(LibraryEvent.SelectFilter("Albums"))
+                    showNewAlbumDialog = false
+                    goToTab(libraryIndex)
+                    Toast.makeText(context, "Added album \"$trimmed\"", Toast.LENGTH_SHORT).show()
                 }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = newAlbumName.isNotBlank(),
-                    onClick = {
-                        val trimmed = newAlbumName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            libraryViewModel.dispatch(LibraryEvent.CreateAlbum(trimmed, newAlbumGenre))
-                            libraryViewModel.dispatch(LibraryEvent.SelectFilter("Albums"))
-                            showNewAlbumDialog = false
-                            selectedTabIndex = libraryIndex
-                            scope.launch { pagerState.animateScrollToPage(libraryIndex) }
-                            Toast.makeText(context, "Added album \"$trimmed\"", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                ) { Text("Add Album") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewAlbumDialog = false }) { Text("Cancel") }
-            },
-        )
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(EchoSpacing.s3)) {
+                Spacer(Modifier.height(EchoSpacing.s1))
+                OutlinedTextField(
+                    value = newAlbumName,
+                    onValueChange = { newAlbumName = it },
+                    label = { Text("Album name") },
+                    placeholder = { Text("Evening Soundtracks") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(EchoSpacing.s2),
+                ) {
+                    quickGenres.forEach { genre ->
+                        EchoChip(
+                            text = if (genre == MusicGenre.ALL) "Auto Genre" else genre.shortLabel,
+                            selected = newAlbumGenre == genre,
+                            onClick = { newAlbumGenre = genre },
+                        )
+                    }
+                }
+            }
+        }
     }
 
-    // Inline Taste Blend Sheet from '+' Create
+    // Taste Blend sheet (opened from Create). Engine calls are unchanged.
     if (showBlendSheet) {
         val repository = remember(context) { AudioRepository(context) }
         var favoriteTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -623,220 +502,132 @@ fun MainShell(
         )
     }
 
-    // Profile & Shortcuts Sheet (replaces legacy Quick Actions)
     if (showProfileShortcuts) {
         val userName by UserProfileManager.userName.collectAsState()
         val avatarId by UserProfileManager.avatarId.collectAsState()
         val activeAvatar = PrismAvatarOption.fromId(avatarId)
-        val initial = remember(userName) {
-            userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E"
-        }
+        val initial = remember(userName) { userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E" }
 
-        val profileSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showProfileShortcuts = false },
-            sheetState = profileSheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .navigationBarsPadding()
-                    .padding(bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    EchoProfileButton(
+        EchoSheet(onDismiss = { showProfileShortcuts = false }, title = userName.ifBlank { "Listener" }, detents = setOf(EchoSheetDetent.Large)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    EchoAvatar(
                         initial = initial,
-                        gradientColors = listOf(activeAvatar.startColor, activeAvatar.endColor),
+                        gradient = listOf(activeAvatar.startColor, activeAvatar.endColor),
+                        size = EchoSpacing.artRowLarge,
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenSettings()
+                        },
+                        contentDescription = "Open settings",
+                    )
+                }
+                EchoGroupSection(footer = "Profile, Sound Capsule & shortcuts") {
+                    row(
+                        icon = Icons.Rounded.BarChart,
+                        title = "Your Sound Capsule",
+                        subtitle = "Listening time, top artists & streaks",
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenStatsDetail()
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Explore,
+                        title = "Discover & Podcasts",
+                        subtitle = "Curated mixes, moods, genres & shows",
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenDiscover()
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Mic,
+                        title = "Identify Song",
+                        subtitle = "Find out what's playing nearby",
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenRecognition()
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Bedtime,
+                        title = "Sleep Timer",
+                        subtitle = "Stop playback automatically",
+                        onClick = {
+                            showProfileShortcuts = false
+                            showSleepTimerSheet = true
+                        },
+                    )
+                    row(
+                        icon = Icons.Rounded.Settings,
+                        title = "Settings",
+                        subtitle = "Theme, playback, downloads & profile",
                         onClick = {
                             showProfileShortcuts = false
                             onOpenSettings()
                         },
                     )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = userName.ifBlank { "Listener" },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Profile, Sound Capsule & shortcuts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { showProfileShortcuts = false }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
-                    }
-                }
-
-                ExpressiveGroup(rowCount = 5) { index, pos ->
-                    when (index) {
-                        0 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.BarChart,
-                            title = "Your Sound Capsule",
-                            subtitle = "Listening time, top artists & streaks",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.primaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            onClick = {
-                                showProfileShortcuts = false
-                                onOpenStatsDetail()
-                            },
-                        )
-                        1 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Explore,
-                            title = "Discover & Podcasts",
-                            subtitle = "Curated mixes, moods, genres & shows",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.secondaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            onClick = {
-                                showProfileShortcuts = false
-                                onOpenDiscover()
-                            },
-                        )
-                        2 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Mic,
-                            title = "Identify Song",
-                            subtitle = "Find out what's playing nearby",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
-                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            onClick = {
-                                showProfileShortcuts = false
-                                onOpenRecognition()
-                            },
-                        )
-                        3 -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Bedtime,
-                            title = "Sleep Timer",
-                            subtitle = "Stop playback automatically",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = {
-                                showProfileShortcuts = false
-                                showSleepTimerDialog = true
-                            },
-                        )
-                        else -> ExpressiveGroupRow(
-                            icon = Icons.Rounded.Settings,
-                            title = "Settings",
-                            subtitle = "Theme, playback, downloads & profile",
-                            position = pos,
-                            iconContainer = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            iconTint = MaterialTheme.colorScheme.onSurface,
-                            onClick = {
-                                showProfileShortcuts = false
-                                onOpenSettings()
-                            },
-                        )
-                    }
                 }
             }
         }
     }
 
-    if (showSleepTimerDialog) {
+    if (showSleepTimerSheet) {
         val remainingSec by musicController.sleepTimerRemainingSeconds.collectAsState()
-        Dialog(onDismissRequest = { showSleepTimerDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Sleep Timer",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            remainingSec?.let { sec ->
-                                Text(
-                                    "${sec / 60}m ${sec % 60}s remaining",
-                                    style = MaterialTheme.typography.bodySmall.tabularFigures(),
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                showSleepTimerDialog = false
-                                customDurationText = ""
-                                showCustomTimerDialog = true
-                            },
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Custom timer")
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
+        EchoSheet(onDismiss = { showSleepTimerSheet = false }, title = "Sleep Timer", detents = setOf(EchoSheetDetent.Large)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                EchoGroupSection(footer = remainingSec?.let { "${it / 60}m ${it % 60}s remaining" }) {
                     listOf(0, 15, 30, 45, 60).forEach { minutes ->
-                        TextButton(
+                        row(
+                            title = if (minutes == 0) "Turn timer off" else "$minutes minutes",
                             onClick = {
-                                if (minutes == 0) musicController.cancelSleepTimer()
-                                else musicController.setSleepTimer(minutes)
-                                showSleepTimerDialog = false
+                                if (minutes == 0) musicController.cancelSleepTimer() else musicController.setSleepTimer(minutes)
+                                showSleepTimerSheet = false
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (minutes == 0) "Turn timer off" else "$minutes minutes",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        }
+                        )
                     }
-                    TextButton(
+                    row(
+                        title = "End of track",
                         onClick = {
                             musicController.setSleepTimerEndOfTrack()
-                            showSleepTimerDialog = false
+                            showSleepTimerSheet = false
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("End of track", style = MaterialTheme.typography.bodyLarge)
-                    }
+                    )
+                    row(
+                        title = "Custom...",
+                        onClick = {
+                            showSleepTimerSheet = false
+                            customDurationText = ""
+                            showCustomTimerDialog = true
+                        },
+                    )
                 }
             }
         }
     }
 
     if (showCustomTimerDialog) {
-        AlertDialog(
-            onDismissRequest = { showCustomTimerDialog = false },
-            title = { Text("Set Custom Timer") },
-            text = {
-                OutlinedTextField(
-                    value = customDurationText,
-                    onValueChange = { customDurationText = it.filter(Char::isDigit).take(4) },
-                    label = { Text("Duration (minutes)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        EchoAlert(
+            onDismiss = { showCustomTimerDialog = false },
+            title = "Set Custom Timer",
+            confirmLabel = "Set timer",
+            onConfirm = {
+                val mins = customDurationText.toIntOrNull() ?: 0
+                if (mins > 0) {
+                    musicController.setSleepTimer(mins)
+                    showCustomTimerDialog = false
+                }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = customDurationText.toIntOrNull()?.let { it > 0 } == true,
-                    onClick = {
-                        val mins = customDurationText.toIntOrNull() ?: 0
-                        if (mins > 0) musicController.setSleepTimer(mins)
-                        showCustomTimerDialog = false
-                    },
-                ) { Text("Set timer") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCustomTimerDialog = false }) { Text("Cancel") }
-            },
-        )
+        ) {
+            OutlinedTextField(
+                value = customDurationText,
+                onValueChange = { customDurationText = it.filter(Char::isDigit).take(4) },
+                label = { Text("Duration (minutes)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

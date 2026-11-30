@@ -55,7 +55,7 @@ class SearchHistoryRepository private constructor(context: Context) {
                 list.add(jsonArray.getString(i))
             }
             list
-        } catch (_: Exception) {
+        } catch (_: org.json.JSONException) {
             emptyList()
         }
     }
@@ -71,15 +71,11 @@ class SearchHistoryRepository private constructor(context: Context) {
         private const val KEY_HISTORY = "recent_queries"
         private const val MAX_HISTORY_ITEMS = 20
 
-        @Volatile
-        private var INSTANCE: SearchHistoryRepository? = null
+        private val holder = SingletonHolder<SearchHistoryRepository>()
 
         fun getInstance(context: Context): SearchHistoryRepository {
-            return INSTANCE ?: synchronized(this) {
-                val instance = SearchHistoryRepository(context.applicationContext)
-                INSTANCE = instance
-                instance
-            }
+            val appContext = context.applicationContext
+            return holder.get { SearchHistoryRepository(appContext) }
         }
     }
 }

@@ -1,19 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Apple-Inspired ECHO Brand Palette -->
-    <color name="echo_ivory">#F6F6FA</color>
-    <color name="echo_charcoal">#09090C</color>
-    <color name="echo_blue">#0A84FF</color>
-    <color name="echo_indigo">#5856D6</color>
-    <color name="echo_cyan">#38BDF8</color>
-    <color name="echo_rose">#FA2D48</color>
-    <color name="echo_coral">#FF5E3A</color>
-    <color name="echo_gray">#7D7D88</color>
-
-    <color name="spotify_black">#09090C</color>
-    <color name="spotify_dark_gray">#121217</color>
-    <color name="spotify_light_gray">#1C1C23</color>
-    <color name="spotify_green">#5856D6</color>
-    <color name="spotify_white">#FFFFFF</color>
-    <color name="spotify_text_secondary">#A8A8B3</color>
+    <!-- ECHO Calm palette (mirrors core/designsystem/EchoColors.kt; Kotlin tokens are the source of truth) -->
+    <color name="echo_bg_light">#FFFFFF</color>
+    <color name="echo_bg_dark">#000000</color>
+    <color name="echo_accent_light">#5B45E6</color>
+    <color name="echo_accent_dark">#9C8BFF</color>
+    <color name="echo_text_primary_light">#1D1D1F</color>
+    <color name="echo_text_primary_dark">#F5F5F7</color>
+    <color name="echo_text_secondary_light">#6E6E73</color>
+    <color name="echo_text_secondary_dark">#A1A1A6</color>
 </resources>

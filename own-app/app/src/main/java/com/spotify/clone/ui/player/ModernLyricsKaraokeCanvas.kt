@@ -1,152 +1,67 @@
 package com.spotify.clone.ui.player
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.spotify.clone.core.lyrics.LyricsSyncEngine
-import com.spotify.clone.core.model.LyricLine
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 
-data class WordTiming(
-    val word: String,
-    val startMs: Long,
-    val endMs: Long
-)
-
-private val KARAOKE_VOWEL_REGEX = Regex("[aeiouy]+", RegexOption.IGNORE_CASE)
-
-private fun estimateWordSyllables(word: String): Int {
-    val clean = word.lowercase().replace(Regex("[^a-z]"), "")
-    if (clean.isEmpty()) return word.length.coerceAtLeast(1)
-    val groups = KARAOKE_VOWEL_REGEX.findAll(clean).count()
-    return groups.coerceAtLeast(1)
+private class LayoutHolder {
+    var layout: TextLayoutResult? = null
 }
 
 /**
- * Distributes a [LyricLine]'s duration across its words proportionally to syllable weight
- * for smooth word-by-word karaoke highlighting.
+ * Syllable karaoke line (spec 4.7). The text is laid out twice at the same size: dim underneath, and on top
+ * in [activeColor] clipped to the sung part. [progress] returns 0..1 of the line and is read in the draw
+ * phase only, so the line never recomposes while it plays. Wrapped lines fill top to bottom, each line left
+ * to right (right to left when [rtl]). Only use it for lines that carry real word times.
  */
-fun computeWordTimings(line: LyricLine, useRomanized: Boolean = true): List<WordTiming> {
-    val text = if (useRomanized) LyricsSyncEngine.toEnglishText(line) else line.words
-    val rawWords = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (rawWords.isEmpty()) return emptyList()
-
-    val totalDuration = line.durationMs.coerceAtLeast(rawWords.size * 220L)
-    val weights = rawWords.map { word ->
-        estimateWordSyllables(word)
-    }
-    val totalWeight = weights.sum().coerceAtLeast(1)
-
-    val result = ArrayList<WordTiming>(rawWords.size)
-    var cursorMs = line.timestampMs.coerceAtLeast(0L)
-    for (i in rawWords.indices) {
-        val sliceMs = if (i == rawWords.lastIndex) {
-            (line.timestampMs + totalDuration) - cursorMs
-        } else {
-            (totalDuration * weights[i]) / totalWeight
-        }.coerceAtLeast(120L)
-
-        result.add(
-            WordTiming(
-                word = rawWords[i],
-                startMs = cursorMs,
-                endMs = cursorMs + sliceMs
-            )
-        )
-        cursorMs += sliceMs
-    }
-    return result
-}
-
-/**
- * Word-by-word syllable-aware karaoke lyric line renderer with optional translation subtitle.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModernLyricsKaraokeCanvas(
-    line: LyricLine,
-    currentPositionMs: Long,
-    isActive: Boolean,
+    text: String,
+    progress: () -> Float,
+    style: TextStyle,
     activeColor: Color,
     inactiveColor: Color,
     modifier: Modifier = Modifier,
-    fontSize: TextUnit = 24.sp,
-    useRomanized: Boolean = true,
-    translatedText: String? = null,
-    onClick: (() -> Unit)? = null
+    rtl: Boolean = false,
 ) {
-    val wordTimings = remember(line.timestampMs, line.words, line.romanized, line.durationMs, useRomanized) {
-        computeWordTimings(line, useRomanized = useRomanized)
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            wordTimings.forEach { wt ->
-                val wordProgress = when {
-                    !isActive -> if (currentPositionMs >= wt.endMs) 0.5f else 0f
-                    currentPositionMs <= wt.startMs -> 0f
-                    currentPositionMs >= wt.endMs -> 1f
-                    else -> ((currentPositionMs - wt.startMs).toFloat() /
-                        (wt.endMs - wt.startMs).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                }
-
-                val isCurrentWord = isActive && currentPositionMs in wt.startMs..wt.endMs
-                val color = if (isActive) {
-                    lerp(inactiveColor, activeColor, wordProgress)
-                } else {
-                    inactiveColor
-                }
-
-                Text(
-                    text = wt.word,
-                    color = color,
-                    fontSize = fontSize,
-                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
-                    lineHeight = fontSize * 1.28f,
-                    modifier = Modifier.graphicsLayer {
-                        if (isCurrentWord) {
-                            translationY = -2.5f * (1f - kotlin.math.abs(wordProgress - 0.5f) * 2f)
-                            scaleX = 1.04f
-                            scaleY = 1.04f
-                        }
+    val holder = remember { LayoutHolder() }
+    Box(modifier) {
+        Text(text = text, style = style, color = inactiveColor)
+        Text(
+            text = text,
+            style = style,
+            color = activeColor,
+            onTextLayout = { holder.layout = it },
+            modifier = Modifier.drawWithContent {
+                val layout = holder.layout
+                val frac = progress().coerceIn(0f, 1f)
+                when {
+                    layout == null || text.isEmpty() || frac <= 0f -> Unit
+                    frac >= 1f -> drawContent()
+                    else -> {
+                        val pos = frac * text.length
+                        val ci = pos.toInt().coerceIn(0, text.length - 1)
+                        val line = layout.getLineForOffset(ci)
+                        val top = layout.getLineTop(line)
+                        val bottom = layout.getLineBottom(line)
+                        val left = layout.getLineLeft(line)
+                        val right = layout.getLineRight(line)
+                        val x0 = layout.getHorizontalPosition(ci, true)
+                        val x1 = if (ci + 1 < layout.getLineEnd(line)) layout.getHorizontalPosition(ci + 1, true) else if (rtl) left else right
+                        val x = x0 + (x1 - x0) * (pos - ci)
+                        if (line > 0) clipRect(0f, 0f, size.width, top) { this@drawWithContent.drawContent() }
+                        if (rtl) clipRect(x, top, right, bottom) { this@drawWithContent.drawContent() }
+                        else clipRect(left, top, x, bottom) { this@drawWithContent.drawContent() }
                     }
-                )
-            }
-        }
-
-        if (!translatedText.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = translatedText,
-                color = activeColor.copy(alpha = if (isActive) 0.78f else 0.45f),
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            )
-        }
+                }
+            },
+        )
     }
 }

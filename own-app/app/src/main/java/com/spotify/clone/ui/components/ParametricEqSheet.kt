@@ -2,40 +2,21 @@ package com.spotify.clone.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,18 +27,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoActionPair
+import com.spotify.clone.core.designsystem.EchoButton
+import com.spotify.clone.core.designsystem.EchoButtonSize
+import com.spotify.clone.core.designsystem.EchoButtonStyle
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoSheet
+import com.spotify.clone.core.designsystem.tabular
 import com.spotify.clone.core.player.dsp.AutoEqManager
 import com.spotify.clone.core.player.dsp.FilterType
 import com.spotify.clone.core.player.dsp.ParametricBand
@@ -67,7 +52,6 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 @androidx.annotation.OptIn(UnstableApi::class)
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ParametricEqSheet(
     onDismiss: () -> Unit,
@@ -75,6 +59,7 @@ fun ParametricEqSheet(
     autoEqManager: AutoEqManager? = null
 ) {
     val context = LocalContext.current
+    val c = Echo.colors
     val eq = remember(parametricEqualizer) { parametricEqualizer ?: ParametricEqualizer() }
     val autoEq = remember(autoEqManager, eq) { autoEqManager ?: AutoEqManager(context, eq) }
 
@@ -85,165 +70,40 @@ fun ParametricEqSheet(
     val connectedDevice by autoEq.connectedDeviceName.collectAsState()
     val activeProfile by autoEq.activeProfile.collectAsState()
     val availableProfiles by autoEq.availableProfiles.collectAsState()
-    val currentTheme by ThemeManager.currentTheme.collectAsState()
-
-    val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var selectedBandIndex by remember { mutableIntStateOf(0) }
     val safeIndex = selectedBandIndex.coerceIn(0, (bands.size - 1).coerceAtLeast(0))
     val activeBand = bands.getOrNull(safeIndex)
 
-    val curveFrequencies = remember {
-        FloatArray(64) { idx ->
-            val t = idx / 63.0
-            (20.0 * 1000.0.pow(t)).toFloat()
-        }
-    }
-    val responseDb = remember(bands, preampDb) {
-        eq.computeFrequencyResponse(curveFrequencies)
-    }
+    val curveFrequencies = remember { FloatArray(64) { idx -> (20.0 * 1000.0.pow(idx / 63.0)).toFloat() } }
+    val responseDb = remember(bands, preampDb) { eq.computeFrequencyResponse(curveFrequencies) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = EchoRadius.xl, topEnd = EchoRadius.xl),
-        containerColor = colors.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 28.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Tune,
-                        contentDescription = "Parametric EQ",
-                        tint = if (isEnabled) currentTheme.primaryColor else colors.onSurfaceVariant,
-                        modifier = Modifier.size(25.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "Parametric EQ & Headphones",
-                            color = colors.onSurface,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Up to ${ParametricEqualizer.MAX_BANDS} custom tone filters",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { eq.resetBands() }) {
-                        Icon(
-                            imageVector = Icons.Filled.RestartAlt,
-                            contentDescription = "Reset Parametric EQ",
-                            tint = colors.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = isEnabled,
-                        onCheckedChange = { eq.setEnabled(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = currentTheme.primaryColor,
-                            uncheckedThumbColor = colors.onSurfaceVariant,
-                            uncheckedTrackColor = colors.surfaceContainerHigh
-                        )
-                    )
-                }
+    EchoSheet(onDismiss = onDismiss, title = "Parametric EQ") {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4)) {
+            EchoGroupSection(footer = "Up to ${ParametricEqualizer.MAX_BANDS} custom tone filters") {
+                switchRow(title = "Parametric EQ", checked = isEnabled, onCheckedChange = { eq.setEnabled(it) })
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Headphone AutoEQ Profile Section upfront (most useful for listeners)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceContainerHigh.copy(alpha = 0.7f))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Headphones,
-                            contentDescription = "Headphone Tuning",
-                            tint = currentTheme.primaryColor,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Headphone Auto-Tuning",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface
-                            )
-                            Text(
-                                text = "Output: $connectedDevice",
-                                fontSize = 11.5.sp,
-                                color = colors.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = autoEqEnabled,
-                        onCheckedChange = { autoEq.setEnabled(it) }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            EchoGroupSection(footer = "Output: $connectedDevice") {
+                switchRow(Icons.Filled.Headphones, "Headphone Auto-Tuning", checked = autoEqEnabled, onCheckedChange = { autoEq.setEnabled(it) })
+            }
+            if (availableProfiles.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
                     availableProfiles.forEach { profile ->
-                        val selected = activeProfile?.id == profile.id
-                        FilterChip(
-                            selected = selected,
-                            onClick = { autoEq.selectProfileForCurrentDevice(profile.id) },
-                            label = { Text(profile.name, fontSize = 11.5.sp) }
-                        )
+                        EchoChip(profile.name, activeProfile?.id == profile.id, { autoEq.selectProfileForCurrentDevice(profile.id) })
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val curveColor = if (isEnabled) currentTheme.primaryColor else colors.onSurfaceVariant
-            val gridColor = colors.outlineVariant.copy(alpha = 0.45f)
+            val curveColor = if (isEnabled) c.accent else c.textTertiary
+            val gridColor = c.separator
             Canvas(
-                modifier = Modifier
+                Modifier
                     .fillMaxWidth()
-                    .height(106.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceContainer)
-                    .padding(12.dp)
+                    .height(Echo.spacing.s10 + Echo.spacing.s7 + Echo.spacing.s3)
+                    .clip(Echo.shapes.squircle(Echo.radius.r16))
+                    .background(c.fill)
+                    .padding(Echo.spacing.s3)
             ) {
                 val midY = size.height / 2f
                 drawLine(gridColor, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.5f)
@@ -256,174 +116,62 @@ fun ParametricEqSheet(
                 drawPath(path, color = curveColor, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Preamp",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    modifier = Modifier.width(68.dp)
-                )
-                Slider(
-                    value = preampDb,
-                    onValueChange = { eq.setPreampDb(it) },
-                    valueRange = -12f..12f,
-                    enabled = isEnabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = currentTheme.primaryColor,
-                        activeTrackColor = currentTheme.primaryColor
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = String.format("%+.1f dB", preampDb),
-                    style = MaterialTheme.typography.labelMedium.tabularFigures(),
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.width(58.dp)
-                )
+            EchoGroupSection {
+                custom {
+                    ParamSliderRow("Preamp", String.format("%+.1f dB", preampDb), preampDb, -12f..12f, isEnabled, centered = true) { eq.setPreampDb(it) }
+                }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
                 bands.forEachIndexed { idx, band ->
-                    val selected = idx == safeIndex
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (selected) currentTheme.primaryColor else colors.surfaceContainerHigh
-                            )
-                            .clickable { selectedBandIndex = idx }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = "B${idx + 1} (${band.frequencyHz.toInt()}Hz)",
-                            color = if (selected) colors.onPrimary else colors.onSurface,
-                            style = MaterialTheme.typography.labelMedium.tabularFigures().copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        )
-                    }
+                    EchoChip("B${idx + 1} · ${band.frequencyHz.toInt()} Hz", idx == safeIndex, { selectedBandIndex = idx })
                 }
                 if (bands.size < ParametricEqualizer.MAX_BANDS) {
-                    IconButton(
-                        onClick = {
-                            if (eq.addBand(ParametricBand())) {
-                                selectedBandIndex = bands.size
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add Band", tint = currentTheme.primaryColor)
-                    }
+                    EchoIconButton(Icons.Filled.Add, "Add band", { if (eq.addBand(ParametricBand())) selectedBandIndex = bands.size }, tint = c.accent)
                 }
             }
 
             if (activeBand != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surfaceContainer)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Band ${safeIndex + 1} Settings",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurface
-                        )
-                        if (bands.size > 1) {
-                            IconButton(
-                                onClick = {
-                                    eq.removeBand(activeBand.id)
-                                    selectedBandIndex = (safeIndex - 1).coerceAtLeast(0)
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DeleteOutline,
-                                    contentDescription = "Remove Band",
-                                    tint = colors.error
-                                )
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
+                    FilterType.entries.forEach { type ->
+                        EchoChip(type.displayName, activeBand.type == type, { eq.updateBand(activeBand.copy(type = type)) })
+                    }
+                }
+
+                val logMin = ln(20.0)
+                val logMax = ln(20_000.0)
+                val freqNorm = ((ln(activeBand.frequencyHz.toDouble()) - logMin) / (logMax - logMin)).toFloat().coerceIn(0f, 1f)
+
+                EchoGroupSection(header = "Band ${safeIndex + 1} settings") {
+                    custom {
+                        ParamSliderRow("Freq", "${activeBand.frequencyHz.toInt()} Hz", freqNorm, 0f..1f, isEnabled) { norm ->
+                            eq.updateBand(activeBand.copy(frequencyHz = exp(logMin + norm * (logMax - logMin)).toFloat()))
+                        }
+                    }
+                    if (activeBand.type != FilterType.LOW_PASS && activeBand.type != FilterType.HIGH_PASS) {
+                        custom {
+                            ParamSliderRow("Gain", String.format("%+.1f dB", activeBand.gainDb), activeBand.gainDb, -12f..12f, isEnabled, centered = true) { gain ->
+                                eq.updateBand(activeBand.copy(gainDb = gain))
                             }
                         }
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterType.entries.forEach { type ->
-                            FilterChip(
-                                selected = activeBand.type == type,
-                                onClick = { eq.updateBand(activeBand.copy(type = type)) },
-                                label = { Text(type.displayName, fontSize = 11.5.sp) }
-                            )
+                    custom {
+                        ParamSliderRow("Width", String.format("%.2f", activeBand.q), activeBand.q, 0.1f..10f, isEnabled) { qVal ->
+                            eq.updateBand(activeBand.copy(q = qVal))
                         }
-                    }
-
-                    val logMin = ln(20.0)
-                    val logMax = ln(20_000.0)
-                    val freqNorm = ((ln(activeBand.frequencyHz.toDouble()) - logMin) / (logMax - logMin))
-                        .toFloat().coerceIn(0f, 1f)
-
-                    ParamSliderRow(
-                        label = "Freq",
-                        valueText = "${activeBand.frequencyHz.toInt()} Hz",
-                        value = freqNorm,
-                        range = 0f..1f,
-                        enabled = isEnabled,
-                        accent = currentTheme.primaryColor
-                    ) { norm ->
-                        val hz = exp(logMin + norm * (logMax - logMin)).toFloat()
-                        eq.updateBand(activeBand.copy(frequencyHz = hz))
-                    }
-
-                    if (activeBand.type != FilterType.LOW_PASS && activeBand.type != FilterType.HIGH_PASS) {
-                        ParamSliderRow(
-                            label = "Gain",
-                            valueText = String.format("%+.1f dB", activeBand.gainDb),
-                            value = activeBand.gainDb,
-                            range = -12f..12f,
-                            enabled = isEnabled,
-                            accent = currentTheme.primaryColor
-                        ) { gain ->
-                            eq.updateBand(activeBand.copy(gainDb = gain))
-                        }
-                    }
-
-                    ParamSliderRow(
-                        label = "Width",
-                        valueText = String.format("%.2f", activeBand.q),
-                        value = activeBand.q,
-                        range = 0.1f..10f,
-                        enabled = isEnabled,
-                        accent = currentTheme.primaryColor
-                    ) { qVal ->
-                        eq.updateBand(activeBand.copy(q = qVal))
                     }
                 }
             }
+
+            EchoActionPair(
+                EchoAction("Reset", { eq.resetBands() }),
+                EchoAction("Remove Band", {
+                    if (activeBand != null && bands.size > 1) {
+                        eq.removeBand(activeBand.id)
+                        selectedBandIndex = (safeIndex - 1).coerceAtLeast(0)
+                    }
+                }, Icons.Filled.DeleteOutline),
+            )
         }
     }
 }
@@ -435,37 +183,13 @@ private fun ParamSliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
-    accent: Color,
+    centered: Boolean = false,
     onValueChange: (Float) -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = colors.onSurface,
-            modifier = Modifier.width(48.dp)
-        )
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range,
-            enabled = enabled,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent
-            ),
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = valueText,
-            style = MaterialTheme.typography.labelMedium.tabularFigures(),
-            color = colors.onSurfaceVariant,
-            modifier = Modifier.width(66.dp)
-        )
+    val c = Echo.colors
+    Row(Modifier.fillMaxWidth().padding(horizontal = Echo.spacing.s4), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = Echo.type.subhead, color = c.textPrimary, maxLines = 1, modifier = Modifier.width(Echo.spacing.s9 + Echo.spacing.s2))
+        EchoSlider(value, onValueChange, range, Modifier.weight(1f), enabled = enabled, centered = centered)
+        Text(valueText, style = Echo.type.footnote.tabular(), color = c.textSecondary, maxLines = 1, modifier = Modifier.width(Echo.spacing.s10 + Echo.spacing.s2))
     }
 }

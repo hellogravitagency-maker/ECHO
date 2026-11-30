@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.spotify.clone.core.data.SingletonHolder
 import kotlinx.coroutines.flow.Flow
 
 enum class ScrobbleServiceType(val id: String) {
@@ -58,6 +59,9 @@ interface OfflineScrobbleDao {
     @Query("UPDATE offline_scrobbles SET attemptCount = attemptCount + 1, lastAttemptMs = :nowMs WHERE id = :id")
     suspend fun markAttemptFailed(id: Long, nowMs: Long = System.currentTimeMillis())
 
+    @Query("DELETE FROM offline_scrobbles WHERE attemptCount >= :maxAttempts")
+    suspend fun purgeExhausted(maxAttempts: Int): Int
+
     @Query("DELETE FROM offline_scrobbles")
     suspend fun clearAll()
 }
@@ -71,18 +75,16 @@ abstract class ScrobbleDatabase : RoomDatabase() {
     abstract fun offlineScrobbleDao(): OfflineScrobbleDao
 
     companion object {
-        @Volatile
-        private var INSTANCE: ScrobbleDatabase? = null
+        private val holder = SingletonHolder<ScrobbleDatabase>()
 
         fun getDatabase(context: Context): ScrobbleDatabase {
-            return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
+            val appContext = context.applicationContext
+            return holder.get {
+                Room.databaseBuilder(
+                    appContext,
                     ScrobbleDatabase::class.java,
                     "echo_scrobble_queue.db"
                 ).build()
-                INSTANCE = instance
-                instance
             }
         }
     }
@@ -121,9 +123,20 @@ class OfflineScrobbleQueue(context: Context) {
 
     suspend fun remove(id: Long) = dao.deleteById(id)
 
-    suspend fun markFailed(id: Long) = dao.markAttemptFailed(id)
+    /**
+     * Records a failed delivery. Rows that keep failing are dropped after [MAX_ATTEMPTS] so a poison
+     * scrobble cannot occupy the head of the oldest-first batch forever.
+     */
+    suspend fun markFailed(id: Long) {
+        dao.markAttemptFailed(id)
+        dao.purgeExhausted(MAX_ATTEMPTS)
+    }
 
     suspend fun count(): Int = dao.getPendingCount()
 
     suspend fun clear() = dao.clearAll()
+
+    companion object {
+        const val MAX_ATTEMPTS = 25
+    }
 }

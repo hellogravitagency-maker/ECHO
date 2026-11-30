@@ -1,14 +1,8 @@
 package com.spotify.clone.ui.player
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -19,8 +13,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.dp
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.LocalReducedMotion
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -41,12 +36,13 @@ fun generateWaveformAmplitudes(seedKey: String, barCount: Int = 64): List<Float>
 }
 
 /**
- * Interactive audio-amplitude waveform seekbar composable.
+ * Waveform seekbar drawing (spec 4.6 alternate style). Pure draw: [progress] is read inside the draw
+ * phase so playback never recomposes it, and gestures live in the caller. Bars grow while [isScrubbing].
+ * No thumb and no looping animation.
  */
 @Composable
 fun WaveformSlider(
-    progress: Float,
-    isPlaying: Boolean,
+    progress: () -> Float,
     isScrubbing: Boolean,
     activeColor: Color,
     inactiveColor: Color,
@@ -54,94 +50,32 @@ fun WaveformSlider(
     seedKey: String = "echo_wave",
     amplitudes: List<Float>? = null,
     barCount: Int = 64,
-    onScrubStart: (Float) -> Unit = {},
-    onScrubMove: (Float) -> Unit = {},
-    onScrubEnd: (Float) -> Unit = {}
 ) {
     val bars = remember(seedKey, amplitudes, barCount) {
         amplitudes?.takeIf { it.isNotEmpty() } ?: generateWaveformAmplitudes(seedKey, barCount)
     }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform_pulse")
-    val pulsePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "waveform_phase"
+    val grow by animateFloatAsState(
+        targetValue = if (isScrubbing) 1f else 0.8f,
+        animationSpec = if (LocalReducedMotion.current) snap() else EchoMotion.Snappy,
+        label = "waveform_grow",
     )
+    val minBar = Echo.spacing.s1
 
-    val clampedProgress = progress.coerceIn(0f, 1f)
-
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(40.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onScrubStart(ratio)
-                    onScrubEnd(ratio)
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onScrubStart(ratio)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onScrubMove(ratio)
-                    },
-                    onDragEnd = {
-                        onScrubEnd(clampedProgress)
-                    },
-                    onDragCancel = {
-                        onScrubEnd(clampedProgress)
-                    }
-                )
-            }
-    ) {
+    Canvas(modifier.fillMaxWidth().height(Echo.spacing.s9)) {
         val count = bars.size
-        val step = size.width / count.toFloat()
-        val barWidth = (step * 0.56f).coerceAtLeast(2.dp.toPx())
+        val step = size.width / count
+        val barWidth = (step * 0.56f).coerceAtLeast(2f)
         val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val maxH = size.height * 0.88f
-        val minH = size.height * 0.16f
-        val centerY = size.height / 2f
-
+        val maxH = size.height * grow
+        val p = progress().coerceIn(0f, 1f)
         for (i in 0 until count) {
-            val barProgress = i.toFloat() / count.toFloat()
-            val isActive = barProgress <= clampedProgress
-            val dynamicMod = if (isPlaying && isActive && !isScrubbing) {
-                1f + 0.08f * sin(pulsePhase + i * 0.4f)
-            } else {
-                1f
-            }
-            val barHeight = (bars[i] * maxH * dynamicMod).coerceIn(minH, maxH)
-            val left = i * step + (step - barWidth) / 2f
-            val top = centerY - barHeight / 2f
-
+            val h = (bars[i] * maxH).coerceAtLeast(minBar.toPx())
             drawRoundRect(
-                color = if (isActive) activeColor else inactiveColor,
-                topLeft = Offset(left, top),
-                size = Size(barWidth, barHeight),
-                cornerRadius = corner
+                color = if (i.toFloat() / count <= p) activeColor else inactiveColor,
+                topLeft = Offset(i * step + (step - barWidth) / 2f, (size.height - h) / 2f),
+                size = Size(barWidth, h),
+                cornerRadius = corner,
             )
         }
-
-        // Playhead indicator
-        val playheadX = (clampedProgress * size.width).coerceIn(0f, size.width)
-        val headWidth = if (isScrubbing) 3.5.dp.toPx() else 2.dp.toPx()
-        drawRoundRect(
-            color = activeColor,
-            topLeft = Offset((playheadX - headWidth / 2f).coerceIn(0f, size.width - headWidth), 2.dp.toPx()),
-            size = Size(headWidth, size.height - 4.dp.toPx()),
-            cornerRadius = CornerRadius(headWidth / 2f, headWidth / 2f)
-        )
     }
 }

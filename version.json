@@ -1,11 +1,11 @@
 {
-  "versionCode": 11,
-  "versionName": "2.5.0",
-  "releaseTitle": "echo v2.5.0 - Full Music Videos, Player Controls & UI Polish",
-  "releaseNotes": "• Added full-length music video resolution alongside multi-storefront iTunes clips so nearly every track plays with video\n• Added interactive inline & fullscreen video player controls (double-tap seek, Fit/Fill framing, Sync Offset adjust, and candidate switcher)\n• Upgraded Now Playing UI with Art/Video toggle, dynamic widescreen framing, audio signal path badge, and frosted lyrics preview card\n• Verified synced music audio alongside video playback without duplicate tracks",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.5.0/echo.apk",
-  "apkSize": 9109160,
-  "sha256": "45831c3971eb2ff283aba147e1c27d11679a924e44f10d0de73f985bac669888",
+  "versionCode": 12,
+  "versionName": "2.6.0",
+  "releaseTitle": "echo v2.6.0 - Calm UI Redesign, Smart Engine & Synced Lyrics",
+  "releaseNotes": "• Redesigned UI with unified Echo Indigo design system, collapsing large titles, translucent materials, Inter typography, and full light/dark parity\n• Integrated lyrics directly into Now Playing with improved LRCLIB matching, disk caching, and romanization\n• Upgraded on-device recommendation & listening signal engine (DB v3 migration, off-main-thread ranking, faster queue pre-resolution)\n• Improved stream matching accuracy, removed legacy Spotify client-credentials flow, and fixed squircle/regex/count edge cases",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.0/echo.apk",
+  "apkSize": 6346295,
+  "sha256": "bd3875d6002c65adb283eec655c737c07be48a8eac3264c2e15f9672f23a59cd",
   "mandatory": false,
-  "publishedAt": "2026-11-29T17:15:00Z"
+  "publishedAt": "2026-11-30T09:03:03Z"
 }

@@ -41,7 +41,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -81,184 +84,179 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.spotify.clone.ui.common.rememberAmbientAnimationsAllowed
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+// ---- Deprecated wrappers (WP13 deletes these). New code uses the Echo* primitives. ----
 
-/**
- * Material 3 Expressive morphing scalloped polygon loading indicator.
- * Smoothly rotates and breathes between a rounded 6-lobe flower and 4-lobe clover.
- */
+@Deprecated("Use CircularProgressIndicator(strokeWidth = 2.dp) (spec 4.13)")
 @Composable
 fun ExpressiveLoadingIndicator(
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
-    color: Color = MaterialTheme.colorScheme.primary,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer
+    size: Dp = 20.dp,
+    color: Color = Color.Unspecified,
+    containerColor: Color = Color.Unspecified,
 ) {
-    val isReducedMotion = LocalReducedMotion.current
-    val staticAngle = remember { mutableFloatStateOf(0f) }
-    val staticMorph = remember { mutableFloatStateOf(0.5f) }
-
-    val angleState: State<Float>
-    val morphState: State<Float>
-    if (!isReducedMotion) {
-        val transition = rememberInfiniteTransition(label = "m3_expressive_loader")
-        angleState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2800, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "loader_rot"
-        )
-        morphState = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "loader_morph"
-        )
-    } else {
-        angleState = staticAngle
-        morphState = staticMorph
-    }
-
-    val shapePath = remember { Path() }
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(containerColor.copy(alpha = 0.55f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(size * 0.68f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val baseR = minOf(w, h) * 0.42f
-            val morph = morphState.value
-            val lobes = 6
-            val steps = 72
-
-            shapePath.reset()
-            for (i in 0..steps) {
-                val theta = (i.toFloat() / steps) * (2f * PI.toFloat())
-                val wave1 = cos(lobes * theta) * (0.14f + 0.08f * morph)
-                val wave2 = cos((lobes - 2) * theta) * (0.06f * (1f - morph))
-                val r = baseR * (1f + wave1 + wave2)
-                val x = cx + r * cos(theta)
-                val y = cy + r * sin(theta)
-                if (i == 0) shapePath.moveTo(x, y) else shapePath.lineTo(x, y)
-            }
-            shapePath.close()
-
-            rotate(degrees = angleState.value, pivot = Offset(cx, cy)) {
-                drawPath(path = shapePath, color = color)
-            }
-        }
-    }
+    CircularProgressIndicator(
+        modifier = modifier.size(size),
+        color = if (color.isSpecified) color else Echo.colors.textSecondary,
+        strokeWidth = 2.dp,
+        trackColor = Color.Transparent,
+    )
 }
 
-/**
- * Material 3 Expressive continuous wavy progress bar for downloads, updates, and live streams.
- */
+@Deprecated("Use LinearProgressIndicator (4 dp, r2)")
 @Composable
 fun ExpressiveWavyProgressIndicator(
     progress: Float,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.primary,
-    trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    color: Color = Color.Unspecified,
+    trackColor: Color = Color.Unspecified,
     strokeWidth: Dp = 4.dp,
     waveAmplitude: Dp = 2.6.dp,
     wavelength: Dp = 22.dp,
-    animateWave: Boolean = true
+    animateWave: Boolean = true,
 ) {
-    val isReducedMotion = LocalReducedMotion.current
-    val staticZero = remember { mutableFloatStateOf(0f) }
-    val wavePhaseState: State<Float> = if (animateWave && !isReducedMotion) {
-        val transition = rememberInfiniteTransition(label = "m3_wavy_progress")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1300, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "m3_wavy_phase"
-        )
-    } else {
-        staticZero
-    }
-
-    val wavePath = remember { Path() }
-    val clamped = progress.coerceIn(0f, 1f)
-
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(14.dp)
-    ) {
-        val w = size.width
-        val cy = size.height / 2f
-        val strokePx = strokeWidth.toPx()
-        val ampPx = if (isReducedMotion) 0f else waveAmplitude.toPx()
-        val lambdaPx = wavelength.toPx().coerceAtLeast(10f)
-        val activeEnd = (w * clamped).coerceIn(0f, w)
-        val stopGap = strokePx * 1.3f
-
-        // Inactive rounded track segment + Material 3 Expressive end-stop dot
-        if (activeEnd + stopGap < w) {
-            drawLine(
-                color = trackColor,
-                start = Offset((activeEnd + stopGap).coerceAtMost(w), cy),
-                end = Offset(w, cy),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round
-            )
-            drawCircle(
-                color = color,
-                radius = strokePx * 0.55f,
-                center = Offset(w - strokePx * 0.6f, cy)
-            )
-        }
-
-        if (activeEnd > 1f) {
-            if (ampPx < 0.3f) {
-                drawLine(
-                    color = color,
-                    start = Offset(0f, cy),
-                    end = Offset(activeEnd, cy),
-                    strokeWidth = strokePx,
-                    cap = StrokeCap.Round
-                )
-            } else {
-                wavePath.reset()
-                val step = 3.dp.toPx().coerceAtLeast(2f)
-                var x = 0f
-                wavePath.moveTo(0f, cy)
-                while (x <= activeEnd) {
-                    val edgeFade = ((x / 16f).coerceIn(0f, 1f)) * (((activeEnd - x) / 12f).coerceIn(0f, 1f))
-                    val y = cy + sin((x / lambdaPx) * 2f * PI.toFloat() - wavePhaseState.value) * ampPx * edgeFade
-                    wavePath.lineTo(x, y)
-                    x += step
-                }
-                wavePath.lineTo(activeEnd, cy)
-                drawPath(
-                    path = wavePath,
-                    color = color,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-        }
-    }
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = modifier.height(4.dp),
+        color = if (color.isSpecified) color else Echo.colors.accent,
+        trackColor = if (trackColor.isSpecified) trackColor else Echo.colors.fill,
+        strokeCap = StrokeCap.Round,
+        gapSize = 0.dp,
+        drawStopIndicator = {},
+    )
 }
+
+@Deprecated("Use EchoIconButton")
+@Composable
+fun EchoIconCircleButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    floatingGlass: Boolean = false,
+    size: Dp = 44.dp,
+    containerColor: Color? = null,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .size(maxOf(size, Echo.spacing.minHitArea))
+            .echoPress(onClick = onClick)
+            .clip(CircleShape)
+            .background(containerColor ?: Echo.colors.fill),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+@Deprecated("Use EchoChip", ReplaceWith("EchoChip(text, isSelected, onClick, modifier)"))
+@Composable
+fun EchoFilterChip(
+    text: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) = EchoChip(text, isSelected, onClick, modifier)
+
+@Deprecated("Use EchoShelfHeader")
+@Composable
+fun EchoSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+) = EchoShelfHeader(title, onClick = onActionClick, modifier = modifier)
+
+@Deprecated("Use EchoGroupSection")
+@Composable
+fun EchoInsetCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = Color.Unspecified,
+    shape: Shape = Echo.shapes.card,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(if (containerColor.isSpecified) containerColor else Echo.colors.surface),
+        content = content,
+    )
+}
+
+@Deprecated("Use EchoActionPair")
+@Composable
+fun EchoConnectedButtonGroup(
+    primaryLabel: String,
+    primaryIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onPrimaryClick: () -> Unit,
+    secondaryLabel: String,
+    secondaryIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    onSecondaryClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primaryContainer: Color = Color.Unspecified,
+    onPrimaryContainer: Color = Color.Unspecified,
+    secondaryContainer: Color = Color.Unspecified,
+    onSecondaryContainer: Color = Color.Unspecified,
+) = EchoActionPair(
+    EchoAction(primaryLabel, onPrimaryClick, primaryIcon),
+    EchoAction(secondaryLabel, onSecondaryClick, secondaryIcon),
+    modifier,
+)
+
+@Deprecated("Use EchoAvatar")
+@Composable
+fun EchoProfileButton(
+    initial: String,
+    gradientColors: List<Color>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    visualSize: Dp = 40.dp,
+) = EchoAvatar(initial, gradientColors, visualSize, onClick, modifier)
+
+@Deprecated("Use the icon tile of EchoGroupSection rows")
+@Composable
+fun EchoTonalIconBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    containerColor: Color = Color.Unspecified,
+    iconTint: Color = Color.Unspecified,
+    size: Dp = 38.dp,
+    iconSize: Dp = 20.dp,
+) = EchoIconTile(icon, modifier, size = size)
+
+@Deprecated("Use EchoSegmented")
+@Composable
+fun <T> EchoSegmentedControl(
+    options: List<T>,
+    selectedOption: T,
+    labelFor: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) = EchoSegmented(options, selectedOption, labelFor, onSelect, modifier)
+
+@Deprecated("Use EchoShelfHeader")
+@Composable
+fun AppleSectionHeader(
+    title: String,
+    subtitle: String? = null,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) = EchoShelfHeader(title, onClick = onActionClick, modifier = modifier)
+
+@Deprecated("Use EchoEmptyState")
+@Composable
+fun AppleEmptyState(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) = EchoEmptyState(
+    icon, title, subtitle,
+    action = if (actionLabel != null && onAction != null) EchoAction(actionLabel, onAction) else null,
+    modifier = modifier,
+)
 
 /**
  * GPU-accelerated live equalizer bars using scaleY on graphicsLayer.
@@ -275,6 +273,7 @@ fun LivingEqualizer(
     minHeight: Dp = 3.dp
 ) {
     val isReducedMotion = LocalReducedMotion.current
+    val allowAmbient = rememberAmbientAnimationsAllowed()
     val pausedFraction = (minHeight / maxHeight).coerceIn(0.18f, 0.35f)
     val playMixState = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
@@ -288,7 +287,7 @@ fun LivingEqualizer(
             mutableFloatStateOf(0.45f)
         )
     }
-    val fractionStates: List<State<Float>> = if (!isReducedMotion && isPlaying) {
+    val fractionStates: List<State<Float>> = if (allowAmbient && isPlaying) {
         val infiniteTransition = rememberInfiniteTransition(label = "living_eq")
         val p0 = infiniteTransition.animateFloat(
             initialValue = 0.28f,
@@ -393,43 +392,6 @@ fun Modifier.echoGlassSurface(
 }
 
 /**
- * Standard >= 48dp Material 3 Expressive tonal icon button with spring press physics.
- */
-@Composable
-fun EchoIconCircleButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    floatingGlass: Boolean = false,
-    size: Dp = 44.dp,
-    containerColor: Color? = null,
-    content: @Composable () -> Unit
-) {
-    val fill = containerColor ?: MaterialTheme.colorScheme.surfaceContainerHigh
-    val shape = CircleShape
-
-    Box(
-        modifier = modifier
-            .size(size)
-            .then(
-                if (floatingGlass) {
-                    Modifier
-                        .shadow(6.dp, shape, spotColor = Color.Black.copy(alpha = 0.18f))
-                        .clip(shape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                } else {
-                    Modifier
-                        .clip(shape)
-                        .background(fill)
-                }
-            )
-            .echoPressable(scaleOnPress = 0.90f, hapticOnClick = true, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        content()
-    }
-}
-
-/**
  * Material 3 Expressive shape-morphing Play/Pause FAB:
  * Morphs smoothly between a bold rounded-squircle (18.dp) when paused and a full circle when playing,
  * paired with a soft ambient aura.
@@ -444,6 +406,7 @@ fun EchoPlayFab(
     contentColor: Color = MaterialTheme.colorScheme.onPrimary
 ) {
     val isReducedMotion = LocalReducedMotion.current
+    val allowAmbient = rememberAmbientAnimationsAllowed()
     val cornerRadius by animateDpAsState(
         targetValue = if (isPlaying) size / 2 else 18.dp,
         animationSpec = if (isReducedMotion) tween(120) else EchoMotion.spatialDefault(),
@@ -452,7 +415,7 @@ fun EchoPlayFab(
     val shape = RoundedCornerShape(cornerRadius)
 
     val staticOne = remember { mutableFloatStateOf(1.0f) }
-    val pulseScaleState: State<Float> = if (isPlaying && !isReducedMotion) {
+    val pulseScaleState: State<Float> = if (isPlaying && allowAmbient) {
         val infiniteTransition = rememberInfiniteTransition(label = "fab_pulse")
         infiniteTransition.animateFloat(
             initialValue = 1.0f,
@@ -501,7 +464,7 @@ fun EchoPlayFab(
                 )
                 .clip(shape)
                 .background(containerColor)
-                .echoPressable(scaleOnPress = 0.91f, hapticOnClick = true, onClick = onToggle),
+                .echoPress(pressedScale = 0.91f, haptic = EchoHapticType.Light, onClick = onToggle),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
@@ -531,8 +494,9 @@ fun EchoHeartButton(
     modifier: Modifier = Modifier,
     iconSize: Dp = 24.dp
 ) {
+    val c = Echo.colors
     val isReducedMotion = LocalReducedMotion.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberEchoHaptics()
     var showPulse by remember { mutableStateOf(false) }
 
     LaunchedEffect(isFavorite) {
@@ -545,49 +509,44 @@ fun EchoHeartButton(
         }
     }
 
-    val activeHeartColor = MaterialTheme.colorScheme.tertiary
+    val activeHeartColor = c.love
     val tint by animateColorAsState(
-        targetValue = if (isFavorite) activeHeartColor else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(180, easing = EchoMotion.EaseOutStrong),
+        targetValue = if (isFavorite) activeHeartColor else c.textSecondary,
+        animationSpec = EchoMotion.effectsFast(),
         label = "heart_tint"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (isFavorite) {
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-        },
-        animationSpec = tween(180),
+        targetValue = if (isFavorite) activeHeartColor.copy(alpha = 0.16f) else c.fill,
+        animationSpec = EchoMotion.effectsFast(),
         label = "heart_bg"
     )
     val scale by animateFloatAsState(
         targetValue = when {
             isReducedMotion -> 1.0f
-            showPulse -> 1.26f
-            isFavorite -> 1.06f
+            showPulse -> 1.28f
+            isFavorite -> 1.05f
             else -> 1.0f
         },
-        animationSpec = EchoMotion.SpatialFast,
+        animationSpec = EchoMotion.Pop,
         label = "heart_scale"
     )
     val ringScale by animateFloatAsState(
-        targetValue = if (showPulse) 1.48f else 0.9f,
-        animationSpec = tween(260, easing = EchoMotion.EaseOutStrong),
+        targetValue = if (showPulse) 1.56f else 0.88f,
+        animationSpec = tween(280, easing = EchoMotion.PressEase),
         label = "heart_ring_scale"
     )
     val ringAlpha by animateFloatAsState(
-        targetValue = if (showPulse) 0.42f else 0f,
-        animationSpec = tween(240),
+        targetValue = if (showPulse) 0.48f else 0f,
+        animationSpec = tween(260),
         label = "heart_ring_alpha"
     )
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(Echo.spacing.minHitArea)
             .clip(CircleShape)
             .background(bgColor)
-            .echoPressable(scaleOnPress = 0.88f) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            .echoPress(pressedScale = 0.88f, haptic = EchoHapticType.Confirm) {
                 onToggle()
             },
         contentAlignment = Alignment.Center
@@ -615,259 +574,6 @@ fun EchoHeartButton(
                     scaleY = scale
                 }
         )
-    }
-}
-
-/**
- * Material 3 Expressive Shape-Morphing Filter Chip:
- * Unselected: soft rounded square (14.dp) on tonal `surfaceContainerHigh`.
- * Selected: full capsule pill (999.dp) on `primaryContainer` with vibrant leading checkmark!
- */
-@Composable
-fun EchoFilterChip(
-    text: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isReducedMotion = LocalReducedMotion.current
-    val cornerDp by animateDpAsState(
-        targetValue = if (isSelected) 24.dp else 14.dp,
-        animationSpec = if (isReducedMotion) tween(120) else EchoMotion.spatialFast(),
-        label = "m3_chip_shape"
-    )
-    val bg by animateColorAsState(
-        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = tween(180, easing = EchoMotion.EaseOutStrong),
-        label = "chip_bg"
-    )
-    val fg by animateColorAsState(
-        targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(180, easing = EchoMotion.EaseOutStrong),
-        label = "chip_fg"
-    )
-
-    val chipShape = RoundedCornerShape(cornerDp)
-    Row(
-        modifier = modifier
-            .clip(chipShape)
-            .background(bg)
-            .echoPressable(scaleOnPress = 0.95f, hapticOnClick = true, onClick = onClick)
-            .padding(horizontal = if (isSelected) 16.dp else 15.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        if (isSelected) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .size(15.dp)
-            )
-        }
-        Text(
-            text = text,
-            color = fg,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
-            )
-        )
-    }
-}
-
-/**
- * Material 3 Expressive Section Header with tonal secondary-container action pill.
- */
-@Composable
-fun EchoSectionHeader(
-    title: String,
-    modifier: Modifier = Modifier,
-    actionLabel: String? = null,
-    onActionClick: (() -> Unit)? = null
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = EchoSpacing.screenHorizontalMargin, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        if (onActionClick != null) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .echoPressable(scaleOnPress = 0.94f, hapticOnClick = true, onClick = onActionClick)
-                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (actionLabel != null) {
-                    Text(
-                        text = actionLabel,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Material 3 Expressive borderless tonal container card using `surfaceContainerLow` / `surfaceContainer`.
- */
-@Composable
-fun EchoInsetCard(
-    modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    shape: Shape = RoundedCornerShape(EchoRadius.lg),
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = shape,
-        color = containerColor,
-        tonalElevation = 1.dp,
-        content = {
-            Column(content = content)
-        }
-    )
-}
-
-/**
- * Material 3 Expressive Connected Pill Action Button Pair (asymmetric inner 6.dp / outer 999.dp corners).
- */
-@Composable
-fun EchoConnectedButtonGroup(
-    primaryLabel: String,
-    primaryIcon: androidx.compose.ui.graphics.vector.ImageVector,
-    onPrimaryClick: () -> Unit,
-    secondaryLabel: String,
-    secondaryIcon: androidx.compose.ui.graphics.vector.ImageVector,
-    onSecondaryClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    primaryContainer: Color = MaterialTheme.colorScheme.primary,
-    onPrimaryContainer: Color = MaterialTheme.colorScheme.onPrimary,
-    secondaryContainer: Color = MaterialTheme.colorScheme.secondaryContainer,
-    onSecondaryContainer: Color = MaterialTheme.colorScheme.onSecondaryContainer
-) {
-    val leftShape = RoundedCornerShape(
-        topStart = 28.dp,
-        bottomStart = 28.dp,
-        topEnd = 8.dp,
-        bottomEnd = 8.dp
-    )
-    val rightShape = RoundedCornerShape(
-        topStart = 8.dp,
-        bottomStart = 8.dp,
-        topEnd = 28.dp,
-        bottomEnd = 28.dp
-    )
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(50.dp)
-                .clip(leftShape)
-                .background(primaryContainer)
-                .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onPrimaryClick),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = primaryIcon,
-                contentDescription = primaryLabel,
-                tint = onPrimaryContainer,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = primaryLabel,
-                color = onPrimaryContainer,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(50.dp)
-                .clip(rightShape)
-                .background(secondaryContainer)
-                .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onSecondaryClick),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = secondaryIcon,
-                contentDescription = secondaryLabel,
-                tint = onSecondaryContainer,
-                modifier = Modifier.size(19.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = secondaryLabel,
-                color = onSecondaryContainer,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-    }
-}
-
-/**
- * Consistent 48dp circular profile avatar button used across top-level tabs
- * to open Profile & Settings.
- */
-@Composable
-fun EchoProfileButton(
-    initial: String,
-    gradientColors: List<Color>,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    visualSize: Dp = 40.dp
-) {
-    val avatarBrush = remember(gradientColors) { Brush.linearGradient(gradientColors) }
-
-    Box(
-        modifier = modifier
-            .size(EchoSpacing.minTouchTarget)
-            .clip(CircleShape)
-            .echoPressable(scaleOnPress = 0.92f, hapticOnClick = true, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(visualSize)
-                .clip(CircleShape)
-                .background(avatarBrush),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initial.ifBlank { "E" },
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = if (visualSize < 40.dp) 14.sp else 16.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            )
-        }
     }
 }
 
@@ -997,226 +703,6 @@ fun EchoArtworkImage(
                 onError = { loadFailed = true },
                 modifier = Modifier.matchParentSize()
             )
-        }
-    }
-}
-
-/**
- * Material 3 Expressive rounded tonal icon container used in Settings and structured lists.
- */
-@Composable
-fun EchoTonalIconBadge(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    iconTint: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    size: Dp = 38.dp,
-    iconSize: Dp = 20.dp
-) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(12.dp))
-            .background(containerColor),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize)
-        )
-    }
-}
-
-/**
- * Clean Apple HIG + Material 3 Expressive pill segmented control.
- */
-@Composable
-fun <T> EchoSegmentedControl(
-    options: List<T>,
-    selectedOption: T,
-    labelFor: (T) -> String,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        options.forEach { option ->
-            val selected = option == selectedOption
-            val bg by animateColorAsState(
-                targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                animationSpec = tween(EchoMotion.DurationMicro, easing = EchoMotion.EaseOutStrong),
-                label = "seg_bg"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                animationSpec = tween(EchoMotion.DurationMicro),
-                label = "seg_fg"
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .then(
-                        if (selected) {
-                            Modifier.shadow(2.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.12f))
-                        } else Modifier
-                    )
-                    .background(bg)
-                    .echoPressable(scaleOnPress = 0.97f, hapticOnClick = true) { onSelect(option) }
-                    .padding(vertical = 9.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = labelFor(option),
-                    color = fg,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-/**
- * Apple-style optical Section Header with crisp negative-tracked headline, optional plain-language
- * subtitle, and an unobtrusive trailing action with chevron.
- */
-@Composable
-fun AppleSectionHeader(
-    title: String,
-    subtitle: String? = null,
-    actionLabel: String? = null,
-    onActionClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = EchoSpacing.screenHorizontalMargin, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (onActionClick != null) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .echoPressable(scaleOnPress = 0.95f, hapticOnClick = true, onClick = onActionClick)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (!actionLabel.isNullOrBlank()) {
-                    Text(
-                        text = actionLabel,
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = actionLabel ?: "See more",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Warm, beginner-friendly Apple-style Empty State with soft tonal icon badge,
- * clear plain-language guidance, and an optional primary pill action button.
- */
-@Composable
-fun AppleEmptyState(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
-        )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onAction)
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = actionLabel,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
         }
     }
 }

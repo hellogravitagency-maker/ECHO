@@ -9,6 +9,11 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.util.DebugLogger
+import com.spotify.clone.core.lyrics.LyricsRepository
+import com.spotify.clone.core.signals.SignalStoreProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 
 class SpotifyCloneApp : Application(), ImageLoaderFactory {
@@ -16,6 +21,9 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        LyricsRepository.init(applicationContext)
+        // Open the signal DB off Main so the first play event does not pay for it.
+        CoroutineScope(Dispatchers.IO).launch { SignalStoreProvider.get(this@SpotifyCloneApp) }
     }
 
     override fun newImageLoader(): ImageLoader {

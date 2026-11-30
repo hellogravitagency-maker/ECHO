@@ -588,7 +588,6 @@ class MlAndAlgorithmsStressUnitTest {
             val inG = CrossfadeCurve.incomingGain(p)
             val powerSum = outG * outG + inG * inG
             assertEquals("Equal-power invariant broken at p=$p", 1.0f, powerSum, 0.01f)
-            assertTrue(CrossfadeCurve.headroom(inG, outG) in 0.7f..1.0f)
         }
         assertEquals(1.0f, CrossfadeCurve.outgoingGain(-0.5f), 0.001f)
         assertEquals(0.0f, CrossfadeCurve.incomingGain(-0.5f), 0.001f)

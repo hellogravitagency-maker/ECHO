@@ -15,6 +15,9 @@ import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
 import com.spotify.clone.core.recommendation.PromptPlaylistEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AutoVibePreset(val label: String, val queryHint: String) {
@@ -67,6 +71,7 @@ sealed interface GenerateEffect : UiEffect {
 class GenerateViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AudioRepository(application)
     private val musicController = MusicController.getInstance(application)
+    private var generateJob: Job? = null
 
     private val _uiState = MutableStateFlow(GenerateState())
     val uiState: StateFlow<GenerateState> = _uiState.asStateFlow()
@@ -112,13 +117,17 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is GenerateEvent.PlayAutoAlbum -> {
-                val synced = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(event.album, reorderByFlow = true)
-                val albumGenre = EchoRecommendationEngine.dominantGenreOf(synced.tracks, synced.name)
-                if (albumGenre != MusicGenre.ALL) {
-                    musicController.setGenreLock(albumGenre)
-                }
-                if (synced.tracks.isNotEmpty()) {
-                    musicController.playTrack(synced.tracks.first(), synced.tracks)
+                viewModelScope.launch {
+                    val (synced, albumGenre) = withContext(Dispatchers.Default) {
+                        val aligned = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(event.album, reorderByFlow = true)
+                        aligned to EchoRecommendationEngine.dominantGenreOf(aligned.tracks, aligned.name)
+                    }
+                    if (albumGenre != MusicGenre.ALL) {
+                        musicController.setGenreLock(albumGenre)
+                    }
+                    if (synced.tracks.isNotEmpty()) {
+                        musicController.playTrack(synced.tracks.first(), synced.tracks)
+                    }
                 }
             }
             is GenerateEvent.AddAutoAlbumToLibrary -> saveAutoAlbumToLibrary(event.album)
@@ -129,18 +138,19 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
 
     private fun autoGenerate(preset: AutoVibePreset, customPrompt: String) {
         _uiState.update { it.copy(isGenerating = true) }
-        viewModelScope.launch {
+        generateJob?.cancel()
+        generateJob = viewModelScope.launch {
             val activeVibe = customPrompt.trim().ifBlank { preset.queryHint }
-            val recent = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-            val favorites = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
-            val persisted = runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
+            val recent = orEmpty { repository.getRecentlyPlayedTracks().first() }
+            val favorites = orEmpty { repository.getFavoriteTracks().first() }
+            val persisted = orEmpty { repository.getAllPersistedTracks() }
 
             val (dailyTop, bestNew, querySearchTracks) = coroutineScope {
-                val topDef = async { runCatching { withTimeoutOrNull(2000) { repository.getDailyTop100() } }.getOrNull().orEmpty() }
-                val newDef = async { runCatching { withTimeoutOrNull(2000) { repository.getBestNewSongs() } }.getOrNull().orEmpty() }
+                val topDef = async { orEmpty { withTimeoutOrNull(2000) { repository.getDailyTop100() } ?: emptyList() } }
+                val newDef = async { orEmpty { withTimeoutOrNull(2000) { repository.getBestNewSongs() } ?: emptyList() } }
                 val searchDef = async {
                     if (activeVibe.isNotBlank()) {
-                        runCatching { withTimeoutOrNull(2200) { repository.search(activeVibe.take(44)) } }.getOrNull().orEmpty()
+                        orEmpty { withTimeoutOrNull(2200) { repository.search(activeVibe.take(44)) } ?: emptyList() }
                     } else {
                         emptyList()
                     }
@@ -152,76 +162,96 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
                 ?: recent.firstOrNull()
                 ?: favorites.firstOrNull()
 
-            val pool = (favorites + recent + querySearchTracks + persisted + dailyTop + bestNew + SampleCatalog.sampleTracks)
-                .distinctBy { it.id }
+            // Ranking, harmonizing and genre inference are CPU bound: keep them off the main thread.
+            val mix = withContext(Dispatchers.Default) {
+                val pool = (favorites + recent + querySearchTracks + persisted + dailyTop + bestNew + SampleCatalog.sampleTracks)
+                    .distinctBy { it.id }
 
-            val (title, subtitle, rawTracks) = if (activeVibe.isNotBlank()) {
-                val (plan, tracks) = PromptPlaylistEngine.buildPromptedPlaylist(
-                    prompt = activeVibe,
-                    candidatePool = pool,
-                    favorites = favorites,
-                    recentlyPlayed = recent,
-                    limit = 24,
-                    harmonizeOrder = true
-                )
-                Triple(
-                    if (customPrompt.isNotBlank()) plan.cleanTitle else "${preset.label} Auto Mix",
-                    plan.summary,
-                    tracks
-                )
-            } else {
-                val bucket = EchoRecommendationEngine.getTimeOfDayBucket()
-                val ranked = EchoTasteMlModel.rankCandidatesWithMl(
-                    candidates = pool,
-                    favorites = favorites,
-                    recentlyPlayed = recent,
-                    timeBucket = bucket,
-                    limit = 24,
-                    lambdaMmr = 0.68f
-                ).map { it.track }.ifEmpty { pool.take(24) }
-                val harmonized = EchoRecommendationEngine.harmonizeTracks(
-                    EchoRecommendationEngine.spotifyArtistInterleave(ranked)
-                ).first
-                val seedHint = seedTrack?.let { "Based on ${it.artistName} & recent plays" }
-                    ?: "Automatically tailored to your listening taste"
-                Triple("${bucket.label} Auto Mix", seedHint, harmonized)
-            }
-
-            val dominantGenre = EchoRecommendationEngine.dominantGenreOf(rawTracks, title)
-            val genreSyncedTracks = rawTracks.map { tr ->
-                val g = MusicGenre.inferGenre(tr)
-                val label = when {
-                    !tr.genre.isNullOrBlank() && !tr.genre.equals("All", ignoreCase = true) -> tr.genre
-                    g != MusicGenre.ALL -> g.shortLabel
-                    dominantGenre != MusicGenre.ALL -> dominantGenre.shortLabel
-                    else -> "Music"
+                val (title, subtitle, rawTracks) = if (activeVibe.isNotBlank()) {
+                    val (plan, tracks) = PromptPlaylistEngine.buildPromptedPlaylistAsync(
+                        prompt = activeVibe,
+                        candidatePool = pool,
+                        favorites = favorites,
+                        recentlyPlayed = recent,
+                        limit = 24
+                    )
+                    Triple(
+                        if (customPrompt.isNotBlank()) plan.cleanTitle else "${preset.label} Auto Mix",
+                        plan.summary,
+                        tracks
+                    )
+                } else {
+                    val bucket = EchoRecommendationEngine.getTimeOfDayBucket()
+                    val ranked = EchoTasteMlModel.rankCandidatesWithMl(
+                        candidates = pool,
+                        favorites = favorites,
+                        recentlyPlayed = recent,
+                        timeBucket = bucket,
+                        limit = 24,
+                        lambdaMmr = 0.68f
+                    ).map { it.track }.ifEmpty { pool.take(24) }
+                    val harmonized = EchoRecommendationEngine.harmonizeTracks(
+                        EchoRecommendationEngine.spotifyArtistInterleave(ranked)
+                    ).first
+                    val seedHint = seedTrack?.let { "Based on ${it.artistName} & recent plays" }
+                        ?: "Automatically tailored to your listening taste"
+                    Triple("${bucket.label} Auto Mix", seedHint, harmonized)
                 }
-                if (tr.genre == label) tr else tr.copy(genre = label)
-            }
 
-            val autoAlbums = EchoRecommendationEngine.generateAutoSyncedAlbums(
-                recentlyPlayed = recent,
-                favorites = favorites,
-                catalogPool = pool,
-                limit = 6
-            )
-            AudioRepository.registerGeneratedPlaylists(autoAlbums)
+                val dominantGenre = EchoRecommendationEngine.dominantGenreOf(rawTracks, title)
+                val genreSyncedTracks = rawTracks.map { tr ->
+                    val g = MusicGenre.inferGenre(tr)
+                    val label = when {
+                        !tr.genre.isNullOrBlank() && !tr.genre.equals("All", ignoreCase = true) -> tr.genre
+                        g != MusicGenre.ALL -> g.shortLabel
+                        dominantGenre != MusicGenre.ALL -> dominantGenre.shortLabel
+                        else -> "Music"
+                    }
+                    if (tr.genre == label) tr else tr.copy(genre = label)
+                }
+                val autoAlbums = EchoRecommendationEngine.generateAutoSyncedAlbums(
+                    recentlyPlayed = recent,
+                    favorites = favorites,
+                    catalogPool = pool,
+                    limit = 6
+                )
+                AudioRepository.registerGeneratedPlaylists(autoAlbums)
+                GeneratedMix(title, subtitle, dominantGenre, genreSyncedTracks, autoAlbums)
+            }
 
             _uiState.update { current ->
                 current.copy(
                     isGenerating = false,
-                    generatedTitle = title,
+                    generatedTitle = mix.title,
                     generatedSubtitle = buildString {
-                        if (dominantGenre != MusicGenre.ALL) append("${dominantGenre.shortLabel} • ")
-                        append(subtitle)
+                        if (mix.dominantGenre != MusicGenre.ALL) append("${mix.dominantGenre.shortLabel} • ")
+                        append(mix.subtitle)
                     },
-                    dominantGenre = dominantGenre,
-                    generatedTracks = genreSyncedTracks,
-                    autoAlbums = autoAlbums
+                    dominantGenre = mix.dominantGenre,
+                    generatedTracks = mix.tracks,
+                    autoAlbums = mix.autoAlbums
                 )
             }
         }
     }
+
+    private class GeneratedMix(
+        val title: String,
+        val subtitle: String,
+        val dominantGenre: MusicGenre,
+        val tracks: List<Track>,
+        val autoAlbums: List<Playlist>,
+    )
+
+    /** Fetch with an empty fallback; cancellation still propagates. */
+    private suspend fun <T> orEmpty(block: suspend () -> List<T>): List<T> =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
 
     private fun saveAutoAlbumToLibrary(album: Playlist) {
         viewModelScope.launch {

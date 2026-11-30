@@ -1,68 +1,41 @@
+@file:Suppress("DEPRECATION")
+
 package com.spotify.clone.ui.common
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.LocalReducedMotion
+import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.echoPressScale
 
-/** Shared, Apple-calibrated critically-damped motion language. */
+/**
+ * Legacy motion helpers. The single motion system is [EchoMotion]; this object now delegates to it
+ * (same stiffness values as before) and will be deleted in the cleanup package.
+ */
+@Deprecated("Use EchoMotion")
 object ExpressiveMotion {
     const val Quick = 160
     const val Standard = 280
     const val Emphasized = 400
 
-    fun <T> spatialFast() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 520f,
-    )
-
-    fun <T> spatialDefault() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 380f,
-    )
-
-    fun <T> spatialSlow() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 240f,
-    )
-
-    fun <T> spatialMomentum() = spring<T>(
-        dampingRatio = 0.80f,
-        stiffness = 340f,
-    )
-
-    fun <T> spatialSpring() = spatialDefault<T>()
-
-    fun <T> effectsFast() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 650f,
-    )
-
-    fun <T> effectsDefault() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 420f,
-    )
-
-    fun <T> effectsSlow() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 260f,
-    )
-
-    fun <T> smoothSpring() = effectsDefault<T>()
+    fun <T> spatialFast(): SpringSpec<T> = EchoMotion.snappy()
+    fun <T> spatialDefault(): SpringSpec<T> = EchoMotion.smooth()
+    fun <T> spatialSlow(): SpringSpec<T> = EchoMotion.gentle()
+    fun <T> spatialMomentum(): SpringSpec<T> = EchoMotion.momentum()
+    fun <T> spatialSpring(): SpringSpec<T> = EchoMotion.smooth()
+    fun <T> effectsFast(): SpringSpec<T> = EchoMotion.effectsFast()
+    fun <T> effectsDefault(): SpringSpec<T> = EchoMotion.effectsDefault()
+    fun <T> effectsSlow(): SpringSpec<T> = EchoMotion.gentle()
+    fun <T> smoothSpring(): SpringSpec<T> = EchoMotion.effectsDefault()
 
     fun forwardEnter(): EnterTransition = slideInHorizontally(effectsDefault()) { it }
     fun forwardExit(): ExitTransition = slideOutHorizontally(effectsDefault()) { -it / 4 }
@@ -70,48 +43,32 @@ object ExpressiveMotion {
     fun backExit(): ExitTransition = slideOutHorizontally(effectsDefault()) { it }
 }
 
+@Deprecated("Use echoPressScale", ReplaceWith("echoPressScale(interactionSource, targetScale)"))
 @Composable
 fun Modifier.expressivePressScale(
     interactionSource: MutableInteractionSource,
     targetScale: Float = 0.97f,
-): Modifier {
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) targetScale else 1f,
-        animationSpec = if (isPressed) {
-            androidx.compose.animation.core.tween(durationMillis = 90)
-        } else {
-            ExpressiveMotion.effectsFast()
-        },
-        label = "expressivePressScale",
-    )
-    return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+): Modifier = echoPressScale(interactionSource, targetScale)
 
+@Deprecated("Use echoPress (no ripple; one press style)", ReplaceWith("echoPress(enabled = enabled, pressedScale = targetScale, onClick = onClick)"))
 @Composable
 fun Modifier.expressiveBounceClickable(
     enabled: Boolean = true,
     targetScale: Float = 0.97f,
     onClick: () -> Unit,
-): Modifier {
-    val interactionSource = remember { MutableInteractionSource() }
-    return this
-        .expressivePressScale(interactionSource, targetScale)
-        .clickable(
-            interactionSource = interactionSource,
-            indication = ripple(),
-            enabled = enabled,
-            onClick = onClick,
-        )
-}
+): Modifier = echoPress(enabled = enabled, pressedScale = targetScale, onClick = onClick)
 
 /**
  * Allows pausing infinite ambient animations on off-screen pager pages or covered routes.
+ * Every `infiniteRepeatable` must be gated by this AND [LocalReducedMotion]
+ * (use [rememberAmbientAnimationsAllowed]).
  */
 val LocalAmbientAnimationsEnabled = staticCompositionLocalOf { true }
+
+/** True when ambient (infinite) animations may run: visible host and motion not reduced. */
+@Composable
+fun rememberAmbientAnimationsAllowed(): Boolean =
+    LocalAmbientAnimationsEnabled.current && !LocalReducedMotion.current
 
 @Composable
 fun AmbientAnimationsGate(

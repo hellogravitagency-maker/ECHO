@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Avoids a white flash before Compose draws when the system is dark (in-app choice follows system until set). -->
+    <style name="Theme.SpotifyClone" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@color/echo_bg_dark</item>
+        <item name="android:navigationBarColor">@color/echo_bg_dark</item>
+        <item name="android:windowBackground">@color/echo_bg_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.Echo" parent="Theme.SpotifyClone" />
+
+    <style name="Theme.Echo.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/echo_bg_dark</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_echo_splash_icon</item>
+        <item name="postSplashScreenTheme">@style/Theme.Echo</item>
+    </style>
+</resources>

@@ -4,6 +4,10 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.recommendation.model.ArtistSpread
+import com.spotify.clone.core.recommendation.model.TrackKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -32,9 +36,10 @@ data class TasteMatchResult(
 )
 
 /**
- * Taste Match & Blend Engine modeled after Spotify's TasteMatchCard (/blend/taste-match).
- * Computes cosine similarity between the listener's 12D EchoTasteMlModel vector and
- * either shareable Echo Taste Codes ("echo://blend/...") or curated listener archetypes.
+ * Taste Match and Blend. Cosine similarity between the sum of the listener's favourite and recent genre-prior
+ * vectors (12 numbers, a metadata prior, not audio) and a shareable taste code ("echo://blend/...") or a
+ * preset archetype. [TasteMatchResult.matchPercent] is that cosine times 100, nothing more.
+ * [TasteMatchResult.sharedArtists] are the artists in the blended list.
  */
 object TasteBlendEngine {
 
@@ -73,9 +78,22 @@ object TasteBlendEngine {
 
     fun parseTasteCode(code: String): FloatArray? {
         val raw = code.trim().removePrefix("echo://blend/").removePrefix("echo:blend:")
-        val parts = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        val parts = raw.split(",").mapNotNull { it.trim().toFloatOrNull()?.takeIf(Float::isFinite) }
         if (parts.size != EchoTasteMlModel.EMBEDDING_DIM) return null
         return normalize(parts.toFloatArray())
+    }
+
+    private val NON_ALNUM = Regex("[^a-z0-9]")
+
+    /** Same as [computeBlend], off the main thread. */
+    suspend fun computeBlendAsync(
+        partnerName: String,
+        partnerVector: FloatArray,
+        favorites: List<Track>,
+        recentlyPlayed: List<Track>,
+        catalogPool: List<Track>
+    ): TasteMatchResult = withContext(Dispatchers.Default) {
+        computeBlend(partnerName, partnerVector, favorites, recentlyPlayed, catalogPool)
     }
 
     fun computeBlend(
@@ -87,7 +105,7 @@ object TasteBlendEngine {
     ): TasteMatchResult {
         val userVec = buildUserVector(favorites, recentlyPlayed)
         val cos = EchoTasteMlModel.cosineSimilarity(userVec, normalize(partnerVector))
-        val matchPercent = ((cos + 1f) * 0.5f * 99f).roundToInt().coerceIn(32, 99)
+        val matchPercent = (cos.coerceIn(0f, 1f) * 100f).roundToInt()
         val tier = when {
             matchPercent >= 88 -> TasteMatchTier.VERY_HIGH
             matchPercent >= 74 -> TasteMatchTier.HIGH
@@ -115,7 +133,8 @@ object TasteBlendEngine {
             track to (simMid * 0.65f + balance * 0.35f)
         }.sortedByDescending { it.second }.take(18).map { it.first }
 
-        val interleaved = EchoRecommendationEngine.spotifyArtistInterleave(rankedBlend)
+        val groups = HashMap<String, Int>()
+        val interleaved = ArtistSpread.spread(rankedBlend) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
         val sharedArtists = interleaved.map { EchoRecommendationEngine.primaryArtistOf(it.artistName) }
             .distinct()
             .take(5)
@@ -125,7 +144,7 @@ object TasteBlendEngine {
             .take(3)
 
         val playlist = Playlist(
-            id = "blend_${partnerName.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "_")}",
+            id = "blend_${partnerName.lowercase(Locale.ROOT).replace(NON_ALNUM, "_")}",
             name = "Blend: You + $partnerName",
             description = "$matchPercent% Taste Match (${tier.label}) • ${sharedArtists.take(3).joinToString(", ")}",
             coverArtUrl = interleaved.firstOrNull()?.coverArtUrl.orEmpty(),

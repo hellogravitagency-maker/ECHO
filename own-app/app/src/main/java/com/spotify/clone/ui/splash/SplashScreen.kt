@@ -69,7 +69,7 @@ private const val SPLASH_PREPARE_TIMEOUT_MS = 8000L
 private const val SPLASH_PLAYBACK_TIMEOUT_MS = 4000L
 private const val SPLASH_FAST_DISMISS_MS = 180L
 private val SplashLightBgColor = Color(0xFFFFFFFF)
-private val SplashDarkBgColor = Color(0xFF09080D)
+private val SplashDarkBgColor = Color(0xFF000000)
 
 /**
  * Animated ECHO Splash Screen with sound:
@@ -98,7 +98,7 @@ fun EchoSplashOverlay(
     ) {
         val splashDarkMode = remember { isDarkMode }
         val bgColor = if (splashDarkMode) SplashDarkBgColor else SplashLightBgColor
-        val shutterColorInt = if (splashDarkMode) 0xFF09080D.toInt() else 0xFFFFFFFF.toInt()
+        val shutterColorInt = if (splashDarkMode) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
         val interactionSource = remember { MutableInteractionSource() }
 
         if (fastDismiss || isReducedMotion || isInspection) {

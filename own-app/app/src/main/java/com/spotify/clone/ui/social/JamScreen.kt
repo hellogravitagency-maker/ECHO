@@ -5,47 +5,34 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -53,24 +40,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAvatar
 import com.spotify.clone.core.designsystem.EchoArtworkImage
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoTonalIconBadge
-import com.spotify.clone.core.designsystem.echoPressable
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.EchoButton
+import com.spotify.clone.core.designsystem.EchoButtonSize
+import com.spotify.clone.core.designsystem.EchoButtonStyle
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoNavBar
+import com.spotify.clone.core.designsystem.EchoRow
+import com.spotify.clone.core.designsystem.EchoShelfHeader
+import com.spotify.clone.core.designsystem.tabular
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.social.jam.JamConnectionStatus
 import com.spotify.clone.core.social.jam.JamRepository
-import com.spotify.clone.ui.common.AppleGlassHeader
-import com.spotify.clone.ui.common.GlassHeaderLayout
+import com.spotify.clone.ui.components.EchoTextField
+
+private val CollapseDistance = 52.dp
 
 @Composable
 fun JamScreen(
@@ -78,7 +71,7 @@ fun JamScreen(
     onNavigateBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val c = Echo.colors
     val jamRepository = remember { JamRepository.getInstance(context) }
     val state by jamRepository.roomState.collectAsState()
 
@@ -88,425 +81,260 @@ fun JamScreen(
     var showAdvancedServer by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
 
-    GlassHeaderLayout(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background),
-        header = { modifier ->
-            AppleGlassHeader(
-                title = "Listen Together",
-                subtitle = "Jam with friends in real time",
-                onBack = onNavigateBack,
-                modifier = modifier
-            )
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Echo.insets.navBarHeight
+    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
+    val collapsePx = with(LocalDensity.current) { CollapseDistance.toPx() }
+    val inRoom = state.roomCode.isNotBlank()
+    val progress = remember(inRoom, scrollState, listState, collapsePx) {
+        {
+            if (!inRoom) (scrollState.value / collapsePx).coerceIn(0f, 1f)
+            else if (listState.firstVisibleItemIndex == 0) (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f)
+            else 1f
         }
-    ) { topInset ->
-        if (state.roomCode.isBlank()) {
+    }
+
+    Box(Modifier.fillMaxSize().background(c.bgGrouped)) {
+        if (!inRoom) {
             Column(
-                modifier = Modifier
+                Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = topInset + 12.dp, start = 20.dp, end = 20.dp, bottom = 12.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .verticalScroll(scrollState)
+                    .padding(top = topInset, bottom = Echo.spacing.s4)
+                    .navigationBarsPadding()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(Echo.spacing.s5)
             ) {
-                // Start a Jam card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(EchoRadius.xl))
-                        .background(colors.surfaceContainerLow)
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        EchoTonalIconBadge(
-                            icon = Icons.Rounded.Group,
-                            size = 44.dp,
-                            iconSize = 22.dp
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Start a Jam",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = colors.onSurface
-                            )
-                            Text(
-                                text = "Invite friends with a room code and listen together.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = displayNameInput,
-                        onValueChange = { displayNameInput = it },
-                        label = { Text("Your display name") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(EchoRadius.md),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = {
-                            jamRepository.createRoom(
-                                serverUrl = serverUrlInput,
-                                hostName = displayNameInput,
-                                initialTrack = currentTrack
-                            )
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Start a Jam", fontWeight = FontWeight.SemiBold)
-                    }
+                Column(Modifier.padding(horizontal = Echo.spacing.screenMargin)) {
+                    Text("Listen Together", style = Echo.type.largeTitle, color = c.textPrimary)
+                    Text("Jam with friends in real time", style = Echo.type.callout, color = c.textSecondary)
                 }
 
-                // Join by Code card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(EchoRadius.xl))
-                        .background(colors.surfaceContainerLow)
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Join a Friend's Jam",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = colors.onSurface
-                    )
-                    Text(
-                        text = "Enter the 6-character code from your friend.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = joinCodeInput,
-                        onValueChange = { joinCodeInput = it.uppercase().take(8) },
-                        label = { Text("Room code") },
-                        placeholder = { Text("e.g. X9K2M4") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(EchoRadius.md),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            jamRepository.joinRoom(
-                                roomCode = joinCodeInput,
-                                serverUrl = serverUrlInput,
-                                userName = displayNameInput
-                            )
-                        },
-                        enabled = joinCodeInput.trim().length >= 4,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Text("Join Jam", fontWeight = FontWeight.SemiBold)
+                EchoGroupSection(header = "Start a Jam", footer = "Invite friends with a room code and listen together.") {
+                    custom {
+                        EchoTextField(
+                            displayNameInput,
+                            { displayNameInput = it },
+                            "Your display name",
+                            Modifier.padding(Echo.spacing.s3),
+                        )
                     }
                 }
-
-                // Progressive disclosure: hide technical WebSocket URL unless user needs custom server
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(EchoRadius.lg))
-                        .background(colors.surfaceContainerLow)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .echoPressable(scaleOnPress = 0.99f) { showAdvancedServer = !showAdvancedServer }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Advanced Server Settings",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = colors.onSurfaceVariant
+                EchoButton(
+                    "Start a Jam",
+                    {
+                        jamRepository.createRoom(
+                            serverUrl = serverUrlInput,
+                            hostName = displayNameInput,
+                            initialTrack = currentTrack
                         )
-                        Icon(
-                            imageVector = if (showAdvancedServer) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = colors.onSurfaceVariant
+                    },
+                    leadingIcon = Icons.Rounded.Group,
+                    modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin).fillMaxWidth(),
+                )
+
+                EchoGroupSection(header = "Join a Friend's Jam", footer = "Enter the 6-character code from your friend.") {
+                    custom {
+                        EchoTextField(
+                            joinCodeInput,
+                            { joinCodeInput = it.uppercase().take(8) },
+                            "Room code, e.g. X9K2M4",
+                            Modifier.padding(Echo.spacing.s3),
                         )
                     }
-                    AnimatedVisibility(visible = showAdvancedServer) {
-                        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                            OutlinedTextField(
-                                value = serverUrlInput,
-                                onValueChange = { serverUrlInput = it },
-                                label = { Text("Jam server address") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(EchoRadius.md),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                }
+                EchoButton(
+                    "Join Jam",
+                    {
+                        jamRepository.joinRoom(
+                            roomCode = joinCodeInput,
+                            serverUrl = serverUrlInput,
+                            userName = displayNameInput
+                        )
+                    },
+                    style = EchoButtonStyle.Tinted,
+                    enabled = joinCodeInput.trim().length >= 4,
+                    modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin).fillMaxWidth(),
+                )
+
+                EchoGroupSection {
+                    row(
+                        title = "Advanced Server Settings",
+                        value = if (showAdvancedServer) "Hide" else "Show",
+                        onClick = { showAdvancedServer = !showAdvancedServer },
+                    )
+                    if (showAdvancedServer) {
+                        custom {
+                            EchoTextField(serverUrlInput, { serverUrlInput = it }, "Jam server address", Modifier.padding(Echo.spacing.s3))
                         }
                     }
                 }
 
                 state.errorMessage?.let { err ->
-                    Text(
-                        text = err,
-                        color = colors.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
+                    Text(err, style = Echo.type.footnote, color = c.danger, modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin))
                 }
             }
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topInset + 10.dp, start = 16.dp, end = 16.dp)
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                // Invite & Status Hero Banner
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(EchoRadius.xl))
-                        .background(colors.primaryContainer)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            val displayedTrack = state.currentTrack ?: currentTrack
+            Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(top = topInset, bottom = Echo.spacing.s3),
+                    verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    item(key = "jam_title") {
+                        Text(
+                            "Listen Together",
+                            style = Echo.type.largeTitle,
+                            color = c.textPrimary,
+                            modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+                        )
+                    }
+
+                    item(key = "jam_invite") {
+                        Column(
+                            Modifier
+                                .padding(horizontal = Echo.spacing.screenMargin)
+                                .fillMaxWidth()
+                                .clip(Echo.shapes.squircle(Echo.radius.r12))
+                                .background(c.fill)
+                                .padding(Echo.spacing.s4),
+                            verticalArrangement = Arrangement.spacedBy(Echo.spacing.s1)
+                        ) {
+                            Text("INVITE CODE", style = Echo.type.caption1, color = c.accent)
+                            Text(state.roomCode, style = Echo.type.title1.tabular(), color = c.textPrimary)
                             Text(
-                                text = "INVITE CODE",
-                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
-                                color = colors.onPrimaryContainer.copy(alpha = 0.72f)
-                            )
-                            Text(
-                                text = state.roomCode,
-                                style = MaterialTheme.typography.headlineMedium.tabularFigures().copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 2.sp
-                                ),
-                                color = colors.onPrimaryContainer
-                            )
-                            Text(
-                                text = when (state.status) {
+                                when (state.status) {
                                     JamConnectionStatus.CONNECTED -> "Live · ${state.participants.size} listening"
                                     JamConnectionStatus.CONNECTING -> "Connecting…"
                                     JamConnectionStatus.ERROR -> state.errorMessage ?: "Connection issue"
                                     JamConnectionStatus.DISCONNECTED -> "Offline"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onPrimaryContainer.copy(alpha = 0.82f)
+                                style = Echo.type.footnote,
+                                color = c.textSecondary,
                             )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IconButton(
-                                onClick = { copyJamCode(context, state.roomCode) },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.onPrimaryContainer.copy(alpha = 0.10f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy code",
-                                    tint = colors.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s1)) {
+                                EchoButton("Copy", { copyJamCode(context, state.roomCode) }, style = EchoButtonStyle.Plain, size = EchoButtonSize.Compact, leadingIcon = Icons.Rounded.ContentCopy)
+                                EchoButton("Share", { shareJamInvite(context, state.roomCode) }, style = EchoButtonStyle.Plain, size = EchoButtonSize.Compact, leadingIcon = Icons.Rounded.Share)
                             }
-                            IconButton(
-                                onClick = { shareJamInvite(context, state.roomCode) },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.onPrimaryContainer.copy(alpha = 0.10f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Share,
-                                    contentDescription = "Share invite",
-                                    tint = colors.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { jamRepository.leaveRoom() },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Text("Leave", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.participants) { participant ->
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.secondaryContainer
-                        ) {
-                            Text(
-                                text = if (participant.isHost) "${participant.displayName} · Host" else participant.displayName,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSecondaryContainer
+                            EchoButton(
+                                "Leave",
+                                { jamRepository.leaveRoom() },
+                                style = EchoButtonStyle.Destructive,
+                                size = EchoButtonSize.Compact,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
-                }
 
-                Spacer(Modifier.height(12.dp))
-
-                val displayedTrack = state.currentTrack ?: currentTrack
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(EchoRadius.lg))
-                        .background(colors.surfaceContainerHigh)
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    EchoArtworkImage(
-                        imageUrl = displayedTrack?.coverArtUrl.orEmpty(),
-                        contentDescription = displayedTrack?.title ?: "Now playing",
-                        seedKey = "${displayedTrack?.title}_${displayedTrack?.artistName}",
-                        iconSize = 22.dp,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = displayedTrack?.title ?: "Nothing playing yet",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = displayedTrack?.artistName ?: "Tap Sync to share your song",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    item(key = "jam_now_playing") {
+                        EchoRow(
+                            leading = {
+                                EchoArtworkImage(
+                                    imageUrl = displayedTrack?.coverArtUrl.orEmpty(),
+                                    contentDescription = null,
+                                    seedKey = "${displayedTrack?.title}_${displayedTrack?.artistName}",
+                                    iconSize = Echo.spacing.iconDefault,
+                                    modifier = Modifier.size(Echo.spacing.artRow).clip(Echo.shapes.thumb),
+                                )
+                            },
+                            title = displayedTrack?.title ?: "Nothing playing yet",
+                            subtitle = displayedTrack?.artistName ?: "Tap Sync to share your song",
+                            showSeparator = false,
+                            trailing = {
+                                Row {
+                                    EchoIconButton(
+                                        if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        "Play or pause room",
+                                        {
+                                            jamRepository.syncPlayback(
+                                                track = displayedTrack,
+                                                positionMs = state.positionMs,
+                                                isPlaying = !state.isPlaying
+                                            )
+                                        },
+                                    )
+                                    EchoIconButton(
+                                        Icons.Rounded.Sync,
+                                        "Sync my song",
+                                        {
+                                            jamRepository.syncPlayback(
+                                                track = currentTrack ?: state.currentTrack,
+                                                positionMs = state.positionMs,
+                                                isPlaying = state.isPlaying
+                                            )
+                                        },
+                                        tint = c.accent,
+                                    )
+                                }
+                            },
                         )
                     }
-                    IconButton(onClick = {
-                        jamRepository.syncPlayback(
-                            track = displayedTrack,
-                            positionMs = state.positionMs,
-                            isPlaying = !state.isPlaying
-                        )
-                    }) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play or pause room",
-                            tint = colors.onSurface
-                        )
-                    }
-                    IconButton(onClick = {
-                        jamRepository.syncPlayback(
-                            track = currentTrack ?: state.currentTrack,
-                            positionMs = state.positionMs,
-                            isPlaying = state.isPlaying
-                        )
-                    }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = "Sync my song",
-                            tint = colors.primary
-                        )
-                    }
-                }
 
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    listOf("🔥", "❤️", "🎧", "✨", "👏").forEach { emoji ->
-                        FilledTonalButton(
-                            onClick = { jamRepository.sendReaction(emoji) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            shape = CircleShape
+                    item(key = "jam_reactions") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = Echo.spacing.screenMargin),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(emoji)
+                            listOf("🔥", "❤️", "🎧", "✨", "👏").forEach { emoji ->
+                                EchoChip(emoji, false, { jamRepository.sendReaction(emoji) })
+                            }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    item(key = "jam_participants_header") { EchoShelfHeader("Participants") }
+                    items(state.participants, key = { "p_${it.displayName}_${it.isHost}" }) { participant ->
+                        EchoRow(
+                            leading = { EchoAvatar(participant.displayName.take(1).ifBlank { "E" }, size = Echo.spacing.avatarMedium) },
+                            title = participant.displayName,
+                            subtitle = if (participant.isHost) "Host" else null,
+                        )
+                    }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(state.chatMessages, key = { it.id }) { msg ->
-                        Surface(
-                            shape = RoundedCornerShape(EchoRadius.md),
-                            color = colors.surfaceContainerLow
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                    if (state.chatMessages.isNotEmpty()) {
+                        item(key = "jam_chat_header") { EchoShelfHeader("Chat") }
+                        items(state.chatMessages, key = { it.id }) { msg ->
+                            Column(Modifier.fillMaxWidth().padding(horizontal = Echo.spacing.screenMargin)) {
+                                Text(msg.senderName, style = Echo.type.footnote, color = c.textSecondary)
                                 Text(
-                                    text = if (msg.isReaction) "${msg.senderName} reacted ${msg.text}" else "${msg.senderName}: ${msg.text}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onSurface
+                                    if (msg.isReaction) "Reacted ${msg.text}" else msg.text,
+                                    style = Echo.type.callout,
+                                    color = c.textPrimary,
                                 )
                             }
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = chatInput,
-                        onValueChange = { chatInput = it },
-                        placeholder = { Text("Say something…") },
-                        singleLine = true,
-                        shape = CircleShape,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconButton(
-                        onClick = {
+                EchoTextField(
+                    value = chatInput,
+                    onValueChange = { chatInput = it },
+                    placeholder = "Say something…",
+                    onImeAction = {
+                        if (chatInput.isNotBlank()) {
                             jamRepository.sendChatMessage(chatInput)
                             chatInput = ""
-                        },
-                        enabled = chatInput.isNotBlank()
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
-                    }
-                }
+                        }
+                    },
+                    trailing = {
+                        EchoIconButton(
+                            Icons.AutoMirrored.Rounded.Send,
+                            "Send",
+                            {
+                                jamRepository.sendChatMessage(chatInput)
+                                chatInput = ""
+                            },
+                            tint = c.accent,
+                            enabled = chatInput.isNotBlank(),
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin, vertical = Echo.spacing.s2),
+                )
             }
         }
+
+        EchoNavBar(title = "Listen Together", onBack = onNavigateBack, progress = progress)
     }
 }
 

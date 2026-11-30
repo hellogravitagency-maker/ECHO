@@ -4,20 +4,9 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MotionPhotosOn
-import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,13 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -49,11 +34,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.spotify.clone.core.data.canvas.CanvasProvider
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.model.Track
 
 /**
  * Looping Canvas video background rendered behind Now Playing album art,
- * with a gradient blur scrim ONLY when video is actively rendering (preserving Light Mode clarity).
+ * with a dark scrim only while the video is actually rendering.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -62,7 +49,6 @@ fun CanvasVideoPlayer(
     isPlaying: Boolean,
     dominantColor: Color,
     modifier: Modifier = Modifier,
-    isDarkMode: Boolean = true,
     allowOnCellular: Boolean = false,
     onCellularToggle: ((Boolean) -> Unit)? = null,
     onVideoActiveChange: ((Boolean) -> Unit)? = null,
@@ -150,7 +136,7 @@ fun CanvasVideoPlayer(
 
     val videoAlpha by animateFloatAsState(
         targetValue = if (isVideoActive) 1f else 0f,
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = tween(durationMillis = FADE_IN_MS),
         label = "canvas_video_alpha"
     )
 
@@ -174,35 +160,21 @@ fun CanvasVideoPlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(videoAlpha)
-                    .blur(12.dp)
+                    .blur(CanvasBlur)
             )
         }
 
-        // Only draw dark video scrim when Canvas video is actually rendering (or in dark mode with video).
-        // In Light Mode without active video, leave the background untouched so dark text maintains >7:1 contrast!
+        // The scrim only exists while a Canvas video is on screen; the static backdrop is untouched otherwise.
         if (isVideoActive) {
             Box(
-                modifier = Modifier
+                Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                dominantColor.copy(alpha = 0.45f),
-                                Color.Black.copy(alpha = 0.55f),
-                                Color(0xE60B0B10)
-                            )
-                        )
-                    )
-            )
-        } else if (isDarkMode && !canvasUrl.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                dominantColor.copy(alpha = 0.28f),
-                                Color.Transparent
+                                dominantColor.copy(alpha = SCRIM_TOP_ALPHA),
+                                Color.Black.copy(alpha = SCRIM_MID_ALPHA),
+                                Color.Black.copy(alpha = SCRIM_BOTTOM_ALPHA),
                             )
                         )
                     )
@@ -215,42 +187,29 @@ fun CanvasVideoPlayer(
             CanvasCellularToggleChip(
                 allowOnCellular = allowOnCellular,
                 onToggle = { onCellularToggle(!allowOnCellular) },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp)
+                modifier = Modifier.align(Alignment.TopEnd).padding(Echo.spacing.s3)
             )
         }
     }
 }
 
+private const val FADE_IN_MS = 320
+private const val SCRIM_TOP_ALPHA = 0.45f
+private const val SCRIM_MID_ALPHA = 0.55f
+private const val SCRIM_BOTTOM_ALPHA = 0.9f
+private val CanvasBlur = Echo.spacing.s3
+
+/** Cellular opt-in for the Canvas video: on means it also plays over mobile data. */
 @Composable
 fun CanvasCellularToggleChip(
     allowOnCellular: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            imageVector = if (allowOnCellular) Icons.Rounded.MotionPhotosOn else Icons.Rounded.SignalCellularAlt,
-            contentDescription = "Canvas cellular toggle",
-            tint = Color.White,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = if (allowOnCellular) "Canvas On (Cellular)" else "Canvas Paused (Cellular)",
-            color = Color.White,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
-        )
-    }
+    EchoChip(
+        text = if (allowOnCellular) "Canvas on over cellular" else "Canvas paused on cellular",
+        selected = allowOnCellular,
+        onClick = onToggle,
+        modifier = modifier,
+    )
 }

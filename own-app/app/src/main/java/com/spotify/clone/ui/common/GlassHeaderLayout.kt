@@ -6,12 +6,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 
 /**
- * Apple-style overlay header layout using [SubcomposeLayout] so [topInset] is measured
- * accurately on the very first frame (zero 0dp header-clipping flash on initial render).
- * Scrolling lists glide smoothly underneath translucent glass headers with progressive fade.
+ * Overlay header layout using [SubcomposeLayout] so [topInset] (the full measured header height) is
+ * correct on the very first frame (no header-clipping flash). Lists scroll underneath the header.
+ * Used internally by `EchoLargeTitleScaffold`.
  */
 @Composable
 fun GlassHeaderLayout(
@@ -25,10 +24,7 @@ fun GlassHeaderLayout(
         }.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
 
         val headerHeightPx = headerPlaceables.maxOfOrNull { it.height } ?: 0
-        // Subtract the 14dp progressive scroll-fade skirt so content sits right at the crisp header edge
-        val fadeSkirtPx = 14.dp.roundToPx()
-        val insetPx = (headerHeightPx - fadeSkirtPx).coerceAtLeast(0)
-        val topInset = insetPx.toDp()
+        val topInset = headerHeightPx.toDp()
 
         val contentPlaceables = subcompose("content") {
             Box(Modifier.fillMaxSize()) {

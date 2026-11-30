@@ -2,7 +2,6 @@ package com.spotify.clone.core.data.import
 
 import android.content.Context
 import android.util.Log
-import com.spotify.clone.BuildConfig
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
@@ -11,8 +10,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
-import java.util.Base64
 
 data class SpotifyImportResult(
     val playlist: Playlist,
@@ -22,7 +19,7 @@ data class SpotifyImportResult(
 
 /**
  * Imports playlists from Spotify URLs/URIs (https://open.spotify.com/playlist/{id} or spotify:playlist:{id}).
- * Uses Spotify Web API (Client Credentials) when configured, with public oEmbed/embed JSON fallback.
+ * Uses the public Spotify embed JSON (no API credentials are shipped in the app).
  */
 class SpotifyPlaylistImporter(
     private val context: Context,
@@ -49,12 +46,7 @@ class SpotifyPlaylistImporter(
             ?: return@withContext Result.failure(IllegalArgumentException("Invalid Spotify playlist URL or URI"))
 
         try {
-            val token = fetchClientCredentialsToken()
-            val (name, description, coverUrl, rawTracks) = if (!token.isNullOrBlank()) {
-                fetchViaSpotifyApi(playlistId, token)
-            } else {
-                fetchViaPublicEmbed(playlistId)
-            }
+            val (name, description, coverUrl, rawTracks) = fetchViaPublicEmbed(playlistId)
 
             if (rawTracks.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("No tracks found in Spotify playlist"))
@@ -110,83 +102,6 @@ class SpotifyPlaylistImporter(
         val coverUrl: String,
         val tracks: List<Track>
     )
-
-    private fun fetchClientCredentialsToken(): String? {
-        val clientId = BuildConfig.SPOTIFY_CLIENT_ID
-        val clientSecret = BuildConfig.SPOTIFY_CLIENT_SECRET
-        if (clientId.isBlank() || clientSecret.isBlank()) return null
-
-        return runCatching {
-            val conn = (URL("https://accounts.spotify.com/api/token").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                val basic = Base64.getEncoder().encodeToString("$clientId:$clientSecret".toByteArray())
-                setRequestProperty("Authorization", "Basic $basic")
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            }
-            conn.outputStream.use { it.write("grant_type=client_credentials".toByteArray()) }
-            if (conn.responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader().readText()
-                JSONObject(body).optString("access_token").takeIf { it.isNotBlank() }
-            } else null
-        }.getOrNull()
-    }
-
-    private fun fetchViaSpotifyApi(playlistId: String, token: String): FetchedSpotifyPlaylist {
-        val url = "https://api.spotify.com/v1/playlists/${URLEncoder.encode(playlistId, "UTF-8")}?market=US"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("Authorization", "Bearer $token")
-        }
-        val body = conn.inputStream.bufferedReader().readText()
-        conn.disconnect()
-
-        val json = JSONObject(body)
-        val name = json.optString("name", "Spotify Playlist")
-        val description = json.optString("description", "")
-        val coverUrl = json.optJSONArray("images")?.optJSONObject(0)?.optString("url", "") ?: ""
-
-        val tracksObj = json.optJSONObject("tracks")
-        val items = tracksObj?.optJSONArray("items") ?: return FetchedSpotifyPlaylist(name, description, coverUrl, emptyList())
-        val tracks = mutableListOf<Track>()
-
-        for (i in 0 until items.length()) {
-            val trackObj = items.optJSONObject(i)?.optJSONObject("track") ?: continue
-            val id = trackObj.optString("id", "sp_${playlistId}_$i")
-            val title = trackObj.optString("name", "").takeIf { it.isNotBlank() } ?: continue
-            val artistsArr = trackObj.optJSONArray("artists")
-            val artistName = buildString {
-                if (artistsArr != null) {
-                    for (a in 0 until artistsArr.length()) {
-                        if (a > 0) append(", ")
-                        append(artistsArr.optJSONObject(a)?.optString("name", "") ?: "")
-                    }
-                }
-            }.ifBlank { "Unknown Artist" }
-            val albumObj = trackObj.optJSONObject("album")
-            val albumName = albumObj?.optString("name", "Unknown Album") ?: "Unknown Album"
-            val artUrl = albumObj?.optJSONArray("images")?.optJSONObject(0)?.optString("url", coverUrl) ?: coverUrl
-            val durationMs = trackObj.optLong("duration_ms", 0L)
-            val explicit = trackObj.optBoolean("explicit", false)
-
-            tracks.add(
-                Track(
-                    id = "spotify_$id",
-                    title = title,
-                    artistName = artistName,
-                    albumName = albumName,
-                    coverArtUrl = artUrl,
-                    durationMs = durationMs,
-                    mediaUri = "spotify:track:$id",
-                    isExplicit = explicit
-                )
-            )
-        }
-        return FetchedSpotifyPlaylist(name, description, coverUrl, tracks)
-    }
 
     private fun fetchViaPublicEmbed(playlistId: String): FetchedSpotifyPlaylist {
         val embedUrl = "https://open.spotify.com/embed/playlist/$playlistId"

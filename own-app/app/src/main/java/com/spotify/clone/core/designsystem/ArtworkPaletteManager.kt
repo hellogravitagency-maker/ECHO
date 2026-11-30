@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,12 +22,11 @@ import coil.request.SuccessResult
 import com.spotify.clone.core.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 /**
- * Dynamic Artwork Palette & Atmosphere Manager
- * Extracts rich, vibrant dominant colors from album covers to give the entire
- * application atmospheric living light and dynamic color harmony.
+ * On-device artwork palette (no server): a vibrant swatch and tones derived from it.
+ * The Now Playing backdrop and lyrics ink come from [immersiveBackground] and [lyricsActive], which keep
+ * white-on-background contrast above the accessibility floor.
  */
 data class ArtworkColors(
     val dominant: Color,
@@ -38,298 +36,173 @@ data class ArtworkColors(
     val backgroundMid: Color,
     val backgroundBottom: Color
 ) {
-    /**
-     * Returns true when the extracted vibrant accent is light enough that dark ink reads safely on top.
-     */
+    /** True when the vibrant accent is light enough that dark ink reads safely on top. */
     fun isLightSurfaceSafe(): Boolean = vibrantAccent.luminance() > 0.45f
 
-    /**
-     * Luminous pastel-tinted top backdrop for Light Mode Now Playing / Lyrics.
-     * Guarantees >= 7:1 contrast for dark ink even when the album art itself is dark.
-     */
-    fun safeLightBackdropTop(baseLight: Color = Color(0xFFFAF9FC)): Color =
-        lerp(baseLight, vibrantAccent, 0.18f)
+    fun safeLightBackdropTop(baseLight: Color = Color.White): Color = lerp(baseLight, vibrantAccent, 0.18f)
 
-    /**
-     * Softly tinted mid backdrop for Light Mode Now Playing / Lyrics.
-     */
-    fun safeLightBackdropMid(baseLight: Color = Color(0xFFF5F4FA)): Color =
-        lerp(baseLight, vibrantAccent, 0.08f)
+    fun safeLightBackdropMid(baseLight: Color = Color.White): Color = lerp(baseLight, vibrantAccent, 0.08f)
 
-    /**
-     * Primary foreground ink color that always contrasts cleanly with the resolved backdrop.
-     */
-    fun contentOnBackground(isDarkMode: Boolean): Color =
-        if (isDarkMode) Color(0xFFF8F8FC) else Color(0xFF141418)
+    fun contentOnBackground(isDarkMode: Boolean): Color = if (isDarkMode) Color.White else Color.Black
 
-    /**
-     * Secondary foreground ink color that remains crisp on both light and dark ambient canvases.
-     */
     fun secondaryContentOnBackground(isDarkMode: Boolean): Color =
-        if (isDarkMode) Color(0xFFC8C5D6) else Color(0xFF525060)
+        if (isDarkMode) Color.White.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.64f)
+
+    /** Dominant colour mixed toward black until luminance <= 0.12 (white text passes 4.5:1 on it). */
+    fun immersiveBackground(): Color = echoImmersiveBackground(dominant)
+
+    /** Top-to-bottom stops of the Now Playing backdrop: tinted, darker, black. */
+    fun immersiveStops(): List<Color> {
+        val top = immersiveBackground()
+        return listOf(top, lerp(top, Color.Black, 0.55f), Color.Black)
+    }
+
+    /**
+     * Colour of the active lyric line: the vibrant accent lightened until it reaches [minContrast]:1
+     * against [immersiveBackground] (white is the ceiling, and white itself clears 6:1).
+     */
+    fun lyricsActive(minContrast: Float = LYRICS_MIN_CONTRAST): Color {
+        val bg = immersiveBackground()
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(vibrantAccent.toArgbInt(), hsv)
+        var value = hsv[2].coerceAtLeast(0.7f)
+        var sat = hsv[1].coerceAtMost(0.55f)
+        repeat(12) {
+            val c = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], sat, value)))
+            if (contrast(c, bg) >= minContrast) return c
+            value = (value + 0.05f).coerceAtMost(1f)
+            sat = (sat - 0.06f).coerceAtLeast(0f)
+        }
+        return Color.White
+    }
 
     companion object {
-        val Default = ArtworkColors(
-            dominant = EchoPrismLavender,
-            vibrantAccent = EchoPrismSky,
-            ambientGlow = EchoPrismRose,
-            backgroundTop = Color(0xFF221C35),
-            backgroundMid = Color(0xFF151524),
-            backgroundBottom = Color(0xFF09090E)
+        const val LYRICS_MIN_CONTRAST = 4.5f
+
+        val Default = fromTint(EchoTints.Indigo)
+
+        fun fromTint(tint: Color): ArtworkColors = ArtworkColors(
+            dominant = tint,
+            vibrantAccent = tint,
+            ambientGlow = tint.copy(alpha = 0.85f),
+            backgroundTop = lerp(tint, Color.Black, 0.62f),
+            backgroundMid = lerp(tint, Color.Black, 0.84f),
+            backgroundBottom = Color.Black
         )
+
+        /** WCAG contrast ratio between two opaque colours. */
+        fun contrast(a: Color, b: Color): Float {
+            val la = a.luminance()
+            val lb = b.luminance()
+            return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+        }
     }
 }
+
+private fun Color.toArgbInt(): Int =
+    android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
 
 object ArtworkPaletteManager {
     private val cache = LruCache<String, ArtworkColors>(128)
 
-    /**
-     * Instantly resolves an atmospheric color palette for a track,
-     * using memory cache, intelligent aesthetic heuristics, and asynchronous bitmap extraction.
-     */
+    /** Memory cache, then a bitmap read at 48 px; falls back to a stable tint derived from the track. */
     suspend fun resolvePalette(context: Context, track: Track?): ArtworkColors {
         if (track == null) return ArtworkColors.Default
 
         val cacheKey = track.coverArtUrl.ifBlank { track.id }
         cache.get(cacheKey)?.let { return it }
 
-        // Fast fallback heuristic while image is being fetched
         val heuristic = deriveHeuristicPalette(track)
-
         if (track.coverArtUrl.isBlank()) {
             cache.put(cacheKey, heuristic)
             return heuristic
         }
 
         return withContext(Dispatchers.IO) {
-            try {
-                val loader = context.imageLoader
+            val resolved = try {
                 val request = ImageRequest.Builder(context)
                     .data(track.coverArtUrl)
                     .allowHardware(false)
                     .size(48, 48)
                     .build()
-
-                val result = (loader.execute(request) as? SuccessResult)?.drawable?.toBitmap()
-                if (result != null) {
-                    val extracted = extractFromBitmap(result)
-                    cache.put(cacheKey, extracted)
-                    extracted
-                } else {
-                    cache.put(cacheKey, heuristic)
-                    heuristic
-                }
+                val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.drawable?.toBitmap()
+                if (bitmap != null) extractFromBitmap(bitmap) else heuristic
             } catch (_: Exception) {
-                cache.put(cacheKey, heuristic)
                 heuristic
             }
+            cache.put(cacheKey, resolved)
+            resolved
         }
     }
 
     private fun extractFromBitmap(bitmap: Bitmap): ArtworkColors {
         val scaled = Bitmap.createScaledBitmap(bitmap, 24, 24, false)
         val hsv = FloatArray(3)
-        var maxSat = 0f
-        var bestVibrantR = 127
-        var bestVibrantG = 82
-        var bestVibrantB = 255
-
-        var domR = 0L
-        var domG = 0L
-        var domB = 0L
-        var sampleCount = 0
-
+        var bestScore = 0f
+        var best = 0
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
+        var n = 0
         try {
-            for (x in 0 until scaled.width) {
-                for (y in 0 until scaled.height) {
-                    val pixel = scaled.getPixel(x, y)
-                    val r = android.graphics.Color.red(pixel)
-                    val g = android.graphics.Color.green(pixel)
-                    val b = android.graphics.Color.blue(pixel)
-
-                    android.graphics.Color.RGBToHSV(r, g, b, hsv)
-                    val sat = hsv[1]
-                    val value = hsv[2]
-
-                    // Discard pitch black, pure white, and pure greys for vibrant selection
-                    if (value in 0.18f..0.92f && sat > 0.22f) {
-                        val vibrancyScore = sat * 0.7f + value * 0.3f
-                        if (vibrancyScore > maxSat) {
-                            maxSat = vibrancyScore
-                            bestVibrantR = r
-                            bestVibrantG = g
-                            bestVibrantB = b
-                        }
+            for (x in 0 until scaled.width) for (y in 0 until scaled.height) {
+                val pixel = scaled.getPixel(x, y)
+                val r = android.graphics.Color.red(pixel)
+                val g = android.graphics.Color.green(pixel)
+                val b = android.graphics.Color.blue(pixel)
+                android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                // Skip near-black, near-white and grey pixels when choosing the vibrant swatch.
+                if (hsv[2] in 0.18f..0.92f && hsv[1] > 0.22f) {
+                    val score = hsv[1] * 0.7f + hsv[2] * 0.3f
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = pixel
                     }
-
-                    domR += r
-                    domG += g
-                    domB += b
-                    sampleCount++
                 }
+                sumR += r
+                sumG += g
+                sumB += b
+                n++
             }
         } finally {
-            if (scaled != bitmap) {
-                scaled.recycle()
-            }
+            if (scaled != bitmap) scaled.recycle()
         }
-
-        if (maxSat == 0f && sampleCount > 0) {
-            bestVibrantR = (domR / sampleCount).toInt().coerceIn(30, 220)
-            bestVibrantG = (domG / sampleCount).toInt().coerceIn(30, 220)
-            bestVibrantB = (domB / sampleCount).toInt().coerceIn(30, 220)
+        val tint = if (bestScore > 0f) {
+            Color(best or 0xFF000000.toInt())
+        } else if (n > 0) {
+            Color((sumR / n).toInt().coerceIn(30, 220), (sumG / n).toInt().coerceIn(30, 220), (sumB / n).toInt().coerceIn(30, 220))
+        } else {
+            EchoTints.Indigo
         }
-
-        val vibrantAccent = Color(bestVibrantR, bestVibrantG, bestVibrantB)
-
-        // Generate harmonious background and glow tones
-        val ambientGlow = Color(
-            (bestVibrantR * 0.85f).toInt().coerceIn(0, 255),
-            (bestVibrantG * 0.85f).toInt().coerceIn(0, 255),
-            (bestVibrantB * 0.85f).toInt().coerceIn(0, 255)
-        )
-
-        val bgTop = Color(
-            red = (bestVibrantR / 255f * 0.38f + 0.04f).coerceIn(0f, 1f),
-            green = (bestVibrantG / 255f * 0.38f + 0.04f).coerceIn(0f, 1f),
-            blue = (bestVibrantB / 255f * 0.38f + 0.04f).coerceIn(0f, 1f),
-            alpha = 1.0f
-        )
-
-        val bgMid = Color(
-            red = (bestVibrantR / 255f * 0.16f + 0.06f).coerceIn(0f, 1f),
-            green = (bestVibrantG / 255f * 0.16f + 0.06f).coerceIn(0f, 1f),
-            blue = (bestVibrantB / 255f * 0.16f + 0.06f).coerceIn(0f, 1f),
-            alpha = 1.0f
-        )
-
-        return ArtworkColors(
-            dominant = vibrantAccent,
-            vibrantAccent = vibrantAccent,
-            ambientGlow = ambientGlow,
-            backgroundTop = bgTop,
-            backgroundMid = bgMid,
-            backgroundBottom = Color(0xFF0C0B10)
-        )
+        return ArtworkColors.fromTint(tint)
     }
 
-    /**
-     * Curated acoustic & thematic color mapping for instant zero-latency styling.
-     */
-    fun deriveHeuristicPalette(track: Track): ArtworkColors {
-        val text = "${track.title} ${track.albumName} ${track.artistName}".lowercase()
-
-        return when {
-            text.contains("devara") || text.contains("fear") || text.contains("ayudha") || text.contains("daavudi") -> {
-                // Fiery molten embers & amber gold
-                createPalette(Color(0xFFFF5722), Color(0xFFFF9800), Color(0xFF381508))
-            }
-            text.contains("vaikunthapurramuloo") || text.contains("samajavaragamana") || text.contains("sid sriram") || text.contains("nijame") -> {
-                // Warm acoustic sunflower gold & honey
-                createPalette(Color(0xFFFFB300), Color(0xFFFFD54F), Color(0xFF362808))
-            }
-            text.contains("pushpa") || text.contains("jaalam") || text.contains("mass") -> {
-                // Electric red & vermilion
-                createPalette(Color(0xFFE53935), Color(0xFFFF6E40), Color(0xFF380E10))
-            }
-            text.contains("kalki") || text.contains("prabhas") || text.contains("bhairava") -> {
-                // Cyberpunk teal & galactic cyan
-                createPalette(Color(0xFF00E5FF), Color(0xFF00B0FF), Color(0xFF07242E))
-            }
-            text.contains("sita ramam") || text.contains("lo-fi") || text.contains("reverie") || text.contains("inaye") -> {
-                // Dreamy romantic lavender & violet
-                createPalette(Color(0xFF9C27B0), Color(0xFFCE93D8), Color(0xFF26102E))
-            }
-            text.contains("anirudh") || text.contains("rock") || text.contains("bass") -> {
-                // Neon electric purple
-                createPalette(Color(0xFF7F52FF), Color(0xFFA882FF), Color(0xFF20153D))
-            }
-            else -> {
-                // Hash-seeded harmonic color
-                val hash = abs(track.title.hashCode())
-                val hues = listOf(
-                    Color(0xFF7F52FF) to Color(0xFF20153D),
-                    Color(0xFF00B0FF) to Color(0xFF07242E),
-                    Color(0xFFFF7043) to Color(0xFF35170C),
-                    Color(0xFF00E676) to Color(0xFF072B15),
-                    Color(0xFFE91E63) to Color(0xFF32091A),
-                    Color(0xFFFFB300) to Color(0xFF332608)
-                )
-                val pair = hues[hash % hues.size]
-                createPalette(pair.first, pair.first, pair.second)
-            }
-        }
-    }
-
-    private fun createPalette(dominant: Color, accent: Color, topBg: Color): ArtworkColors {
-        return ArtworkColors(
-            dominant = dominant,
-            vibrantAccent = accent,
-            ambientGlow = dominant.copy(alpha = 0.85f),
-            backgroundTop = topBg,
-            backgroundMid = Color(0xFF14121E),
-            backgroundBottom = Color(0xFF0C0B10)
-        )
-    }
+    /** Instant, stable fallback while artwork loads (or when none exists): one [EchoTints] pair per track. */
+    fun deriveHeuristicPalette(track: Track): ArtworkColors =
+        ArtworkColors.fromTint(EchoTints.forKey("${track.title}|${track.artistName}"))
 }
 
-/**
- * Reactive Compose hook that extracts and smoothly animates dynamic artwork atmosphere.
- */
+private const val PALETTE_FADE_MS = 600
+
+/** Extracts the palette for [track] and cross-fades between albums over 600 ms. */
 @Composable
 fun rememberAnimatedArtworkColors(track: Track?): ArtworkColors {
     val context = LocalContext.current
-    var currentPalette by remember(track?.id) {
-        mutableStateOf(
-            if (track != null) ArtworkPaletteManager.deriveHeuristicPalette(track)
-            else ArtworkColors.Default
-        )
+    var palette by remember(track?.id) {
+        mutableStateOf(if (track != null) ArtworkPaletteManager.deriveHeuristicPalette(track) else ArtworkColors.Default)
     }
-
     LaunchedEffect(track?.id, track?.coverArtUrl) {
-        if (track != null) {
-            val resolved = ArtworkPaletteManager.resolvePalette(context, track)
-            currentPalette = resolved
-        } else {
-            currentPalette = ArtworkColors.Default
-        }
+        palette = ArtworkPaletteManager.resolvePalette(context, track)
     }
 
-    // Smooth 600ms cross-fade between album transitions
-    val animDom by animateColorAsState(
-        targetValue = currentPalette.dominant,
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "anim_dom"
-    )
-    val animAccent by animateColorAsState(
-        targetValue = currentPalette.vibrantAccent,
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "anim_accent"
-    )
-    val animGlow by animateColorAsState(
-        targetValue = currentPalette.ambientGlow,
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "anim_glow"
-    )
-    val animTop by animateColorAsState(
-        targetValue = currentPalette.backgroundTop,
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "anim_top"
-    )
-    val animMid by animateColorAsState(
-        targetValue = currentPalette.backgroundMid,
-        animationSpec = tween(600, easing = FastOutSlowInEasing),
-        label = "anim_mid"
-    )
+    val spec = tween<Color>(PALETTE_FADE_MS, easing = EchoMotion.EaseOutStrong)
+    val dominant by animateColorAsState(palette.dominant, spec, label = "art_dom")
+    val accent by animateColorAsState(palette.vibrantAccent, spec, label = "art_accent")
+    val glow by animateColorAsState(palette.ambientGlow, spec, label = "art_glow")
+    val top by animateColorAsState(palette.backgroundTop, spec, label = "art_top")
+    val mid by animateColorAsState(palette.backgroundMid, spec, label = "art_mid")
 
-    return remember(animDom, animAccent, animGlow, animTop, animMid) {
-        ArtworkColors(
-            dominant = animDom,
-            vibrantAccent = animAccent,
-            ambientGlow = animGlow,
-            backgroundTop = animTop,
-            backgroundMid = animMid,
-            backgroundBottom = Color(0xFF0C0B10)
-        )
+    return remember(dominant, accent, glow, top, mid) {
+        ArtworkColors(dominant, accent, glow, top, mid, Color.Black)
     }
 }

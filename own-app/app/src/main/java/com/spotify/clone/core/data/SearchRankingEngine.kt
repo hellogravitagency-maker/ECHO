@@ -1,14 +1,13 @@
 package com.spotify.clone.core.data
 
-import com.spotify.clone.core.lyrics.LyricsCatalog
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import java.util.Locale
+import kotlin.math.ln
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Spotify Search Entity Highlights (Entity.highlightType_ -> BEST_MATCH / NEW_RELEASE / RECENT_SEARCH)
@@ -17,7 +16,7 @@ import kotlin.math.min
 enum class SearchHighlightType(val badgeLabel: String) {
     NONE(""),
     BEST_MATCH("BEST MATCH"),
-    NEW_RELEASE("2026 RELEASE"),
+    NEW_RELEASE("NEW RELEASE"),
     RECENT_SEARCH("RECENT"),
     LYRICS_MATCH("LYRICS MATCH"),
     TRENDING("MOST PLAYED")
@@ -43,20 +42,31 @@ data class RelatedSearchMix(
 )
 
 /**
- * Spotify-grade Fuzzy Search, Movie/Release-Year & Trending Ranking Engine.
+ * Search ranking: text match quality blended with popularity and user affinity.
  *
- * Combines:
- * 1. Exact & Prefix Title/Artist/Album/Movie Soundtrack Boosts
- * 2. Token-Overlap Coverage Scoring
- * 3. Normalized Levenshtein Edit Similarity (typo tolerance)
- * 4. Release Year (e.g. 2026) & Most Played / Trending Popularity Boost
- * 5. Personal Taste Affinity Boost
- * 6. Lyrics Transcript Search & Related Mix Recommendations (searchview/v3)
+ *  1. Text quality (dominant): phrase exact/prefix/word-boundary boosts on title and artist, then
+ *     token-level coverage across title/artist/album. Matching is case- and accent-insensitive,
+ *     tolerant of romanisation drift (`Zindagi`/`Jindagi`, `Chuttamalle`/`Chutamalle`) and typos
+ *     (optimal-string-alignment distance, so transpositions count as one edit).
+ *  2. Popularity, favourite, freshness and personal affinity are added only in proportion to how
+ *     relevant the text match is, so a popular but unrelated track can never outrank a real match.
+ *  3. Lyrics transcript search and related-mix building are separate entry points below.
+ *
+ * Affinity comes from [affinityProvider]; the default asks [EchoRecommendationEngine] once per
+ * artist per call. Pass `{ 0f }` for a pure text ranking or inject another provider.
  */
 object SearchRankingEngine {
 
-    private val WHITESPACE_SPLIT_REGEX = Regex("\\s+")
+    private const val POPULARITY_CAP = 14.0
+    private const val AFFINITY_WEIGHT = 18.0
+    /** Text score at which popularity/affinity are applied in full. */
+    private const val FULL_RELEVANCE_TEXT_SCORE = 40.0
+
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]")
+
+    val defaultAffinityProvider: (Track) -> Float = { track ->
+        EchoRecommendationEngine.getArtistAffinity(track.artistName)
+    }
 
     fun levenshteinDistance(a: String, b: String): Int {
         if (a == b) return 0
@@ -70,10 +80,7 @@ object SearchRankingEngine {
             curr[0] = i
             for (j in 1..b.length) {
                 val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                curr[j] = min(
-                    min(curr[j - 1] + 1, prev[j] + 1),
-                    prev[j - 1] + cost
-                )
+                curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
             }
             val tmp = prev
             prev = curr
@@ -82,135 +89,201 @@ object SearchRankingEngine {
         return prev[b.length]
     }
 
+    /** Case/accent-insensitive edit similarity in 0..1. */
     fun normalizedSimilarity(a: String, b: String): Double {
-        val s1 = a.trim().lowercase(Locale.ROOT)
-        val s2 = b.trim().lowercase(Locale.ROOT)
+        val s1 = MatchText.fold(a)
+        val s2 = MatchText.fold(b)
         if (s1.isEmpty() || s2.isEmpty()) return 0.0
         val maxLen = max(s1.length, s2.length)
         val dist = levenshteinDistance(s1, s2)
         return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
     }
 
-    fun scoreTrackMatch(query: String, track: Track): Double {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return 0.0
+    // --- Text quality ------------------------------------------------------------------------
 
-        val title = track.title.trim().lowercase(Locale.ROOT)
-        val artist = track.artistName.trim().lowercase(Locale.ROOT)
-        val album = track.albumName.trim().lowercase(Locale.ROOT)
-        val qTokens = q.split(WHITESPACE_SPLIT_REGEX).filter { it.isNotBlank() }
+    private class FoldedQuery(raw: String) {
+        val text: String = MatchText.fold(raw)
+        val tokens: List<String> = if (text.isEmpty()) emptyList() else text.split(' ')
+    }
+
+    private fun boundaryContains(haystack: String, needle: String): Boolean =
+        " $haystack ".contains(" $needle ")
+
+    /** 0 when the track does not match the query at all; roughly 0..220 otherwise. */
+    private fun textScore(q: FoldedQuery, track: Track): Double {
+        if (q.text.isEmpty()) return 0.0
+
+        val titleFull = MatchText.fold(MatchText.decodeHtml(track.title))
+        val titleCore = MatchText.fold(MatchText.coreTitle(track.title))
+        val artistAll = MatchText.fold(MatchText.decodeHtml(track.artistName))
+        val artistPrimary = MatchText.fold(EchoRecommendationEngine.primaryArtistOf(MatchText.decodeHtml(track.artistName)))
+        val album = MatchText.fold(MatchText.decodeHtml(track.albumName))
 
         var score = 0.0
 
-        // 1. Exact / Prefix / Substring match on title & artist
-        when {
-            title == q -> score += 120.0
-            title.startsWith(q) -> score += 80.0
-            title.contains(q) -> score += 45.0
+        // 1. Phrase boosts. Prefix without a word boundary is a typed-so-far match ("starb").
+        score += when {
+            titleFull == q.text || titleCore == q.text -> 120.0
+            titleFull.startsWith("${q.text} ") || titleCore.startsWith("${q.text} ") -> 80.0
+            titleFull.startsWith(q.text) -> 68.0
+            boundaryContains(titleFull, q.text) -> 45.0
+            titleFull.contains(q.text) && q.text.length >= 4 -> 20.0
+            else -> 0.0
         }
-        when {
-            artist == q -> score += 90.0
-            artist.startsWith(q) -> score += 55.0
-            artist.contains(q) -> score += 35.0
+        score += when {
+            artistPrimary == q.text || artistAll == q.text -> 90.0
+            artistPrimary.startsWith(q.text) -> 55.0
+            boundaryContains(artistAll, q.text) -> 35.0
+            else -> 0.0
         }
-        if (album.contains(q)) score += 18.0
+        if (boundaryContains(album, q.text)) score += 18.0
 
-        // 2. Token coverage across title + artist + album
-        if (qTokens.isNotEmpty()) {
-            val haystack = "$title $artist $album"
-            val matchedTokens = qTokens.count { tok -> haystack.contains(tok) }
-            score += (matchedTokens.toDouble() / qTokens.size.toDouble()) * 42.0
+        // 2. Token coverage: each query token takes its best match across fields.
+        val titleTokens = titleFull.split(' ').filter { it.isNotEmpty() }
+        val artistTokens = artistAll.split(' ').filter { it.isNotEmpty() }
+        val albumTokens = album.split(' ').filter { it.isNotEmpty() }
+        var coverage = 0.0
+        for (qt in q.tokens) {
+            val best = max(
+                max(tokenMatch(qt, titleTokens), tokenMatch(qt, artistTokens) * 0.85),
+                tokenMatch(qt, albumTokens) * 0.4
+            )
+            coverage += best
         }
+        score += coverage / q.tokens.size * 60.0
 
-        // 3. Fuzzy Levenshtein similarity (captures misspellings like "chutamale" -> "Chuttamalle")
-        val titleSim = normalizedSimilarity(q, title)
-        val artistSim = normalizedSimilarity(q, EchoRecommendationEngine.primaryArtistOf(artist))
-        score += max(titleSim, artistSim) * 38.0
-
-        // 4. Personal taste & liked boost
-        score += EchoRecommendationEngine.getArtistAffinity(track.artistName) * 18.0
-        if (track.isFavorite) score += 8.0
-        // 5. Release freshness & Trending / Most Played popularity boost (2026 / recent drops)
-        if (track.releaseYear == "2026") score += 16.0
-        else if (track.releaseYear == "2025") score += 8.0
-        if (track.playCountHint > 0L) {
-            score += kotlin.math.ln((track.playCountHint + 1).toDouble()).coerceAtMost(14.0)
-        }
-        if (EchoRecommendationEngine.isJunkTitle(track.title)) score -= 25.0
+        // 3. Whole-string fuzzy similarity (typos across the full title or primary artist).
+        val fuzzy = max(MatchText.similarity(q.text, titleCore), MatchText.similarity(q.text, artistPrimary))
+        if (fuzzy >= 0.6) score += fuzzy * 30.0
 
         return score
     }
 
-    fun rankTracks(query: String, tracks: List<Track>): List<Track> {
+    /** Best 0..1 match of query token [qt] against a field's tokens. */
+    private fun tokenMatch(qt: String, fieldTokens: List<String>): Double {
+        var best = 0.0
+        for (ft in fieldTokens) {
+            val s = when {
+                ft == qt -> 1.0
+                qt.length >= 2 && ft.startsWith(qt) -> 0.85
+                else -> MatchText.tokenSimilarity(qt, ft) * 0.9
+            }
+            if (s > best) best = s
+            if (best >= 1.0) break
+        }
+        return best
+    }
+
+    private fun freshnessBoost(track: Track, currentYear: Int): Double {
+        val year = track.releaseYear.toIntOrNull() ?: return 0.0
+        return when (year) {
+            currentYear -> 16.0
+            currentYear - 1 -> 8.0
+            else -> 0.0
+        }
+    }
+
+    private class Scored(val track: Track, val text: Double, val score: Double)
+
+    private fun scoreAll(
+        query: String,
+        tracks: List<Track>,
+        affinityProvider: (Track) -> Float,
+        currentYear: Int,
+        trendingIds: Set<String> = emptySet()
+    ): List<Scored> {
+        val q = FoldedQuery(query)
+        val affinityByArtist = HashMap<String, Float>()
+        return tracks.map { track ->
+            val text = textScore(q, track)
+            val relevance = (text / FULL_RELEVANCE_TEXT_SCORE).coerceIn(0.0, 1.0)
+            var extras = 0.0
+            if (relevance > 0.0) {
+                val artistKey = track.artistName.trim().lowercase(Locale.ROOT)
+                val affinity = affinityByArtist.getOrPut(artistKey) { affinityProvider(track) }
+                extras += affinity.coerceIn(0f, 1f) * AFFINITY_WEIGHT
+                if (track.isFavorite) extras += 8.0
+                extras += freshnessBoost(track, currentYear)
+                if (track.playCountHint > 0L) extras += ln((track.playCountHint + 1).toDouble()).coerceAtMost(POPULARITY_CAP)
+                if (track.id in trendingIds) extras += 12.0
+            }
+            var total = text + extras * relevance
+            if (EchoRecommendationEngine.isJunkTitle(track.title)) total -= 25.0
+            Scored(track, text, total)
+        }
+    }
+
+    fun scoreTrackMatch(
+        query: String,
+        track: Track,
+        affinityProvider: (Track) -> Float = defaultAffinityProvider,
+        currentYear: Int = CatalogYear.current
+    ): Double {
+        if (query.isBlank()) return 0.0
+        return scoreAll(query, listOf(track), affinityProvider, currentYear).first().score
+    }
+
+    fun rankTracks(
+        query: String,
+        tracks: List<Track>,
+        affinityProvider: (Track) -> Float = defaultAffinityProvider,
+        currentYear: Int = CatalogYear.current
+    ): List<Track> {
         if (query.isBlank() || tracks.size <= 1) return tracks
-        return tracks
-            .map { it to scoreTrackMatch(query, it) }
-            .sortedByDescending { it.second }
-            .map { it.first }
+        return scoreAll(query, tracks, affinityProvider, currentYear)
+            .sortedByDescending { it.score } // stable: equal scores keep provider order
+            .map { it.track }
     }
 
     fun rankTracksDetailed(
         query: String,
         tracks: List<Track>,
         recentQueries: List<String> = emptyList(),
-        trendingIds: Set<String> = emptySet()
+        trendingIds: Set<String> = emptySet(),
+        affinityProvider: (Track) -> Float = defaultAffinityProvider,
+        currentYear: Int = CatalogYear.current
     ): List<RankedSearchHit> {
         if (query.isBlank()) return emptyList()
-        val recentLower = recentQueries.map { it.trim().lowercase(Locale.ROOT) }.toSet()
-        val scored = tracks
-            .map { track ->
-                val baseScore = scoreTrackMatch(query, track)
-                val trendBoost = if (track.id in trendingIds) 12.0 else 0.0
-                track to (baseScore + trendBoost)
-            }
-            .sortedByDescending { it.second }
+        val recentLower = recentQueries.map { MatchText.fold(it) }.toSet()
+        val scored = scoreAll(query, tracks, affinityProvider, currentYear, trendingIds)
+            .sortedByDescending { it.score }
 
-        return scored.mapIndexed { idx, (track, score) ->
-            val titleLower = track.title.trim().lowercase(Locale.ROOT)
+        return scored.mapIndexed { idx, hit ->
+            val track = hit.track
+            val titleFolded = MatchText.fold(track.title)
+            val relevant = hit.text > 0.0
             val highlight = when {
-                idx == 0 && score >= 55.0 -> SearchHighlightType.BEST_MATCH
-                track.releaseYear == "2026" -> SearchHighlightType.NEW_RELEASE
-                track.id in trendingIds -> SearchHighlightType.TRENDING
-                titleLower in recentLower -> SearchHighlightType.RECENT_SEARCH
+                idx == 0 && hit.score >= 55.0 -> SearchHighlightType.BEST_MATCH
+                relevant && track.releaseYear == currentYear.toString() -> SearchHighlightType.NEW_RELEASE
+                relevant && track.id in trendingIds -> SearchHighlightType.TRENDING
+                titleFolded in recentLower -> SearchHighlightType.RECENT_SEARCH
                 else -> SearchHighlightType.NONE
             }
-            RankedSearchHit(track = track, score = score, highlightType = highlight)
+            RankedSearchHit(track = track, score = hit.score, highlightType = highlight)
         }
     }
 
     /**
      * Transcript / Lyrics Search (Spotify transcript-search-api/v1/search equivalent):
-     * Matches query phrases inside LyricsCatalog & track lyrics lines and returns snippet highlights.
+     * matches the query phrase inside the tracks' own lyric lines (accent/case-insensitive, whole
+     * words) and returns snippet highlights. No lyric text is bundled with the app.
      */
     fun searchLyricsMatches(query: String, candidateTracks: List<Track>): List<RankedSearchHit> {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.length < 2) return emptyList()
-        val catalogByKey = mapOf(
-            "chuttamalle" to LyricsCatalog.lyricsChuttamalle,
-            "fear song" to LyricsCatalog.lyricsFearSong,
-            "daavudi" to LyricsCatalog.lyricsDaavudi,
-            "ayudha pooja" to LyricsCatalog.lyricsAyudhaPooja,
-            "pushpa pushpa" to LyricsCatalog.lyricsPushpaPushpa
-        )
+        val q = MatchText.fold(query)
+        if (q.length < 3) return emptyList()
         val results = mutableListOf<RankedSearchHit>()
         for (track in candidateTracks.distinctBy { it.id }) {
-            val lines = track.lyrics.ifEmpty {
-                val tLow = track.title.lowercase(Locale.ROOT)
-                catalogByKey.entries.firstOrNull { tLow.contains(it.key) }?.value.orEmpty()
-            }
-            val matchedLine = lines.firstOrNull { line ->
-                line.words.lowercase(Locale.ROOT).contains(q) ||
-                    (line.romanized?.lowercase(Locale.ROOT)?.contains(q) == true)
-            }
-            if (matchedLine != null) {
-                val snippet = matchedLine.romanized?.takeIf { it.isNotBlank() } ?: matchedLine.words
-                results += RankedSearchHit(
-                    track = track,
-                    score = 72.0,
-                    highlightType = SearchHighlightType.LYRICS_MATCH,
-                    lyricsSnippet = "\"$snippet\""
-                )
-            }
+            val matchedLine = track.lyrics.firstOrNull { line ->
+                boundaryContains(MatchText.fold(line.words), q) ||
+                    (line.romanized?.let { boundaryContains(MatchText.fold(it), q) } == true)
+            } ?: continue
+            val snippet = matchedLine.romanized?.takeIf { it.isNotBlank() } ?: matchedLine.words
+            results += RankedSearchHit(
+                track = track,
+                score = 72.0,
+                highlightType = SearchHighlightType.LYRICS_MATCH,
+                lyricsSnippet = "\"$snippet\""
+            )
         }
         return results
     }
@@ -330,7 +403,7 @@ object SearchRankingEngine {
         val topArtist = tracks.firstOrNull()?.let { EchoRecommendationEngine.primaryArtistOf(it.artistName) }
         val topAlbum = albums.firstOrNull()?.name ?: tracks.firstOrNull()?.albumName?.takeIf { !it.equals("Single", ignoreCase = true) }
         return buildList {
-            add("$q 2026 movie songs")
+            add("$q ${CatalogYear.current} movie songs")
             add("$q soundtrack ost")
             if (!topArtist.isNullOrBlank()) add("$topArtist top hits")
             if (!topAlbum.isNullOrBlank() && !topAlbum.equals(q, ignoreCase = true)) add("$topAlbum full album")

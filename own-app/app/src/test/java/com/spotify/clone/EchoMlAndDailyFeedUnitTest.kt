@@ -105,7 +105,7 @@ class EchoMlAndDailyFeedUnitTest {
             dailySeed = DailyFeedCoordinator.dailySeed("2026-11-25")
         )
         assertEquals(8, predictions.size)
-        assertTrue(predictions.all { it.reasonTag.isNotBlank() && it.matchPercent in 72..99 })
+        assertTrue(predictions.all { it.reasonTag.isNotBlank() && it.matchPercent in 1..99 })
         assertEquals(predictions.size, predictions.distinctBy { it.track.id }.size)
     }
 

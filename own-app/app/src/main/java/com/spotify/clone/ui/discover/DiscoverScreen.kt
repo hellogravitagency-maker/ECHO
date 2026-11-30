@@ -2,21 +2,16 @@ package com.spotify.clone.ui.discover
 
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
@@ -27,9 +22,6 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,45 +29,46 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import com.spotify.clone.core.data.AudioRepository
-import com.spotify.clone.core.designsystem.AppleSectionHeader
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoSpacing
-import com.spotify.clone.core.designsystem.LocalAppTheme
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.resolvedBackground
-import com.spotify.clone.core.designsystem.resolvedBorder
-import com.spotify.clone.core.designsystem.resolvedCard
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoNavBar
+import com.spotify.clone.core.designsystem.EchoShelfHeader
+import com.spotify.clone.core.designsystem.EchoTrackRow
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.AiDjState
+import com.spotify.clone.core.recommendation.DjPersona
 import com.spotify.clone.core.recommendation.EchoAiDjEngine
 import com.spotify.clone.core.recommendation.TasteBlendEngine
 import com.spotify.clone.core.recommendation.TasteMatchResult
-import com.spotify.clone.ui.common.AppleGlassHeader
 import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.AiDjBottomSheet
 import com.spotify.clone.ui.components.TasteBlendBottomSheet
-import com.spotify.clone.ui.components.TrackRowItem
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-private data class DiscoverShortcut(
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector,
-    val onClick: () -> Unit
-)
+private suspend fun <T> orDefault(default: T, block: suspend () -> T): T =
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        default
+    }
 
 @Composable
 fun DiscoverScreen(
@@ -90,16 +83,11 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val repository = remember { AudioRepository(context) }
     val musicController = remember { MusicController.getInstance(context) }
     val playbackState by musicController.playbackState.collectAsState()
-    val activeTheme = LocalAppTheme.current
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val bgColor = activeTheme.resolvedBackground(isDarkMode)
-    val cardColor = activeTheme.resolvedCard(isDarkMode)
-    val borderColor = activeTheme.resolvedBorder(isDarkMode)
-    val navBottomPadding = safeDrawingBottomPadding()
-    val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
+    val s = Echo.spacing
 
     var freshTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var mostPlayedTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -109,144 +97,121 @@ fun DiscoverScreen(
     var showBlendSheet by remember { mutableStateOf(false) }
     var aiDjState by remember { mutableStateOf(AiDjState()) }
     var activeBlend by remember { mutableStateOf<TasteMatchResult?>(null) }
+    var engineJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         EchoAiDjEngine.initTts(context)
-        freshTracks = runCatching { repository.getBestNewSongs() }.getOrDefault(emptyList()).take(10)
-        mostPlayedTracks = runCatching { repository.getMostPlayedChart(limit = 10) }.getOrDefault(emptyList())
-        favoriteTracks = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
-        recentTracks = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-        val defaultPreset = TasteBlendEngine.partnerPresets.firstOrNull()
-        val combinedPool = (freshTracks + mostPlayedTracks + favoriteTracks + recentTracks).distinctBy { it.id }
-        if (defaultPreset != null && combinedPool.isNotEmpty()) {
-            activeBlend = TasteBlendEngine.computeBlend(
-                partnerName = defaultPreset.name,
-                partnerVector = defaultPreset.tasteVector,
-                favorites = favoriteTracks,
-                recentlyPlayed = recentTracks,
-                catalogPool = combinedPool
-            )
-        }
-        aiDjState = aiDjState.copy(
-            segments = EchoAiDjEngine.buildDjSession(
-                persona = aiDjState.selectedPersona,
-                userName = UserProfileManager.userName.value,
-                favorites = favoriteTracks,
-                recentlyPlayed = recentTracks,
-                catalogPool = combinedPool
-            )
-        )
+        freshTracks = orDefault(emptyList()) { repository.getBestNewSongs() }.take(10)
+        mostPlayedTracks = orDefault(emptyList()) { repository.getMostPlayedChart(limit = 10) }
+        favoriteTracks = orDefault(emptyList()) { repository.getFavoriteTracks().first() }
+        recentTracks = orDefault(emptyList()) { repository.getRecentlyPlayedTracks().first() }
     }
 
     val combinedPool = remember(freshTracks, mostPlayedTracks, favoriteTracks, recentTracks) {
         (freshTracks + mostPlayedTracks + favoriteTracks + recentTracks).distinctBy { it.id }
     }
 
-    val shortcuts = remember(
-        onNavigateToGenerate,
-        onNavigateToGenres,
-        onNavigateToMoods,
-        onNavigateToPodcasts,
-        onNavigateToStats,
-        onNavigateToHomeSections,
-        onNavigateToRecognition
-    ) {
-        listOf(
-            DiscoverShortcut("AI Playlist Maker", "Describe a mood or mix", Icons.Rounded.AutoAwesome, onNavigateToGenerate),
-            DiscoverShortcut("AI DJ", "Your personal radio host", Icons.Rounded.RecordVoiceOver) { showAiDjSheet = true },
-            DiscoverShortcut("Taste Blend", "Shared playlist with a friend", Icons.Rounded.Group) { showBlendSheet = true },
-            DiscoverShortcut("Identify Song", "Listen to music nearby", Icons.Rounded.GraphicEq, onNavigateToRecognition),
-            DiscoverShortcut("Genres", "Explore by sound", Icons.Rounded.Category, onNavigateToGenres),
-            DiscoverShortcut("Moods", "Vibes & activities", Icons.Rounded.Mood, onNavigateToMoods),
-            DiscoverShortcut("Podcasts", "Shows & episodes", Icons.Rounded.Podcasts, onNavigateToPodcasts),
-            DiscoverShortcut("Sound Capsule", "Your top artists & listening time", Icons.Rounded.BarChart, onNavigateToStats),
-            DiscoverShortcut("Customize Home", "Reorder home sections", Icons.Rounded.DashboardCustomize, onNavigateToHomeSections)
-        )
+    // The engines run only when their sheet asks for a result, off the main thread, newest request wins.
+    fun rebuildDj(persona: DjPersona, prompt: String, speakFirst: Boolean = false) {
+        engineJob?.cancel()
+        engineJob = scope.launch {
+            val segments = EchoAiDjEngine.buildDjSessionAsync(
+                persona = persona,
+                userName = UserProfileManager.userName.value,
+                favorites = favoriteTracks,
+                recentlyPlayed = recentTracks,
+                catalogPool = combinedPool,
+                customPrompt = prompt
+            )
+            aiDjState = aiDjState.copy(selectedPersona = persona, lastPrompt = prompt, activeSegmentIndex = 0, segments = segments)
+            if (speakFirst && aiDjState.voiceEnabled) {
+                segments.firstOrNull()?.let { EchoAiDjEngine.speakCommentary(it.commentary, persona) }
+            }
+        }
+    }
+
+    fun computeBlend(partnerName: String, vector: FloatArray) {
+        engineJob?.cancel()
+        engineJob = scope.launch {
+            activeBlend = TasteBlendEngine.computeBlendAsync(
+                partnerName = partnerName,
+                partnerVector = vector,
+                favorites = favoriteTracks,
+                recentlyPlayed = recentTracks,
+                catalogPool = combinedPool
+            )
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val collapsePx = with(LocalDensity.current) { Echo.insets.navBarHeight.toPx() }
+    val navProgress = remember(listState, collapsePx) {
+        { if (listState.firstVisibleItemIndex == 0) (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f) else 1f }
     }
 
     GlassHeaderLayout(
         modifier = modifier
             .fillMaxSize()
-            .background(bgColor),
+            .background(Echo.colors.bgGrouped),
         header = { headerModifier ->
-            AppleGlassHeader(
-                title = "Discover",
-                subtitle = "Explore sounds, podcasts & tools",
-                onBack = onBack,
-                modifier = headerModifier,
-            )
+            EchoNavBar(title = "Discover", onBack = onBack, progress = navProgress, modifier = headerModifier)
         },
     ) { topInset ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = topInset + 10.dp,
-                bottom = miniPlayerClearance + navBottomPadding + 24.dp,
+                top = topInset,
+                bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + s.s6,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(s.sectionGap)
         ) {
-            item(key = "disc_hub_header") {
-                AppleSectionHeader(title = "Explore")
+            item(key = "disc_title") {
+                Text(
+                    text = "Discover",
+                    style = Echo.type.largeTitle,
+                    color = Echo.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = s.screenMargin)
+                        .semantics { heading() },
+                )
             }
 
-            item(key = "disc_hub_grid") {
-                Column(
-                    modifier = Modifier.padding(horizontal = EchoSpacing.screenHorizontalMargin),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    shortcuts.chunked(2).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { item ->
-                                Surface(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(EchoRadius.lg))
-                                        .clickable(onClick = item.onClick),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = RoundedCornerShape(EchoRadius.lg)
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = item.title,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = item.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
+            item(key = "disc_hub") {
+                EchoGroupSection(header = "Explore") {
+                    row(Icons.Rounded.AutoAwesome, "AI Playlist Maker", subtitle = "Describe a mood or mix", onClick = onNavigateToGenerate)
+                    row(Icons.Rounded.RecordVoiceOver, "AI DJ", subtitle = "Your personal radio host", onClick = {
+                        showAiDjSheet = true
+                        if (aiDjState.segments.isEmpty()) rebuildDj(aiDjState.selectedPersona, aiDjState.lastPrompt)
+                    })
+                    row(Icons.Rounded.Group, "Taste Blend", subtitle = "Shared playlist with a friend", onClick = {
+                        showBlendSheet = true
+                        val preset = TasteBlendEngine.partnerPresets.firstOrNull()
+                        if (activeBlend == null && preset != null) computeBlend(preset.name, preset.tasteVector)
+                    })
+                    row(Icons.Rounded.GraphicEq, "Identify Song", subtitle = "Listen to music nearby", onClick = onNavigateToRecognition)
+                    row(Icons.Rounded.Category, "Genres", subtitle = "Explore by sound", onClick = onNavigateToGenres)
+                    row(Icons.Rounded.Mood, "Moods", subtitle = "Vibes and activities", onClick = onNavigateToMoods)
+                    row(Icons.Rounded.Podcasts, "Podcasts", subtitle = "Shows and episodes", onClick = onNavigateToPodcasts)
+                    row(Icons.Rounded.BarChart, "Sound Capsule", subtitle = "Your top artists and listening time", onClick = onNavigateToStats)
+                    row(Icons.Rounded.DashboardCustomize, "Customize Home", subtitle = "Reorder home sections", onClick = onNavigateToHomeSections)
                 }
             }
 
             if (mostPlayedTracks.isNotEmpty()) {
-                item(key = "disc_most_played_header") {
-                    AppleSectionHeader(title = "Most Played Charts")
+                item(key = "disc_most_played") {
+                    EchoShelfHeader(title = "Most Played")
+                    Spacer(Modifier.height(s.sectionHeaderGap))
                 }
                 items(mostPlayedTracks, key = { "disc_top_${it.id}" }) { track ->
-                    TrackRowItem(
+                    EchoTrackRow(
                         track = track,
                         isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
                         onClick = { musicController.playTrack(track, mostPlayedTracks) },
-                        onMoreClick = { musicController.playNext(track) },
+                        onMore = { musicController.playNext(track) },
                         onSwipeQueue = { musicController.playNext(track) },
                         onSwipeFavorite = { musicController.toggleFavorite(track) }
                     )
@@ -254,15 +219,16 @@ fun DiscoverScreen(
             }
 
             if (freshTracks.isNotEmpty()) {
-                item(key = "disc_fresh_header") {
-                    AppleSectionHeader(title = "Fresh Releases")
+                item(key = "disc_fresh") {
+                    EchoShelfHeader(title = "Fresh Releases")
+                    Spacer(Modifier.height(s.sectionHeaderGap))
                 }
                 items(freshTracks, key = { "disc_${it.id}" }) { track ->
-                    TrackRowItem(
+                    EchoTrackRow(
                         track = track,
                         isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
                         onClick = { musicController.playTrack(track, freshTracks) },
-                        onMoreClick = { musicController.playNext(track) },
+                        onMore = { musicController.playNext(track) },
                         onSwipeQueue = { musicController.playNext(track) },
                         onSwipeFavorite = { musicController.toggleFavorite(track) }
                     )
@@ -274,17 +240,7 @@ fun DiscoverScreen(
     if (showAiDjSheet) {
         AiDjBottomSheet(
             state = aiDjState,
-            onSelectPersona = { persona ->
-                val segs = EchoAiDjEngine.buildDjSession(
-                    persona = persona,
-                    userName = UserProfileManager.userName.value,
-                    favorites = favoriteTracks,
-                    recentlyPlayed = recentTracks,
-                    catalogPool = combinedPool,
-                    customPrompt = aiDjState.lastPrompt
-                )
-                aiDjState = aiDjState.copy(selectedPersona = persona, activeSegmentIndex = 0, segments = segs)
-            },
+            onSelectPersona = { persona -> rebuildDj(persona, aiDjState.lastPrompt) },
             onToggleVoice = {
                 val nextVoice = !aiDjState.voiceEnabled
                 aiDjState = aiDjState.copy(voiceEnabled = nextVoice)
@@ -296,20 +252,7 @@ fun DiscoverScreen(
                     }
                 }
             },
-            onSubmitPrompt = { prompt ->
-                val segs = EchoAiDjEngine.buildDjSession(
-                    persona = aiDjState.selectedPersona,
-                    userName = UserProfileManager.userName.value,
-                    favorites = favoriteTracks,
-                    recentlyPlayed = recentTracks,
-                    catalogPool = combinedPool,
-                    customPrompt = prompt
-                )
-                aiDjState = aiDjState.copy(lastPrompt = prompt, activeSegmentIndex = 0, segments = segs)
-                if (aiDjState.voiceEnabled) {
-                    segs.firstOrNull()?.let { EchoAiDjEngine.speakCommentary(it.commentary, aiDjState.selectedPersona) }
-                }
-            },
+            onSubmitPrompt = { prompt -> rebuildDj(aiDjState.selectedPersona, prompt, speakFirst = true) },
             onNextSegment = {
                 val segs = aiDjState.segments
                 if (segs.isNotEmpty()) {
@@ -338,27 +281,13 @@ fun DiscoverScreen(
         TasteBlendBottomSheet(
             userTasteCode = tasteCode,
             activeResult = activeBlend,
-            onSelectPreset = { partnerName, vector ->
-                activeBlend = TasteBlendEngine.computeBlend(
-                    partnerName = partnerName,
-                    partnerVector = vector,
-                    favorites = favoriteTracks,
-                    recentlyPlayed = recentTracks,
-                    catalogPool = combinedPool
-                )
-            },
+            onSelectPreset = { partnerName, vector -> computeBlend(partnerName, vector) },
             onApplyCustomCode = { rawCode ->
                 val parsed = TasteBlendEngine.parseTasteCode(rawCode)
                 if (parsed == null) {
                     Toast.makeText(context, "Invalid Echo Blend code format", Toast.LENGTH_SHORT).show()
                 } else {
-                    activeBlend = TasteBlendEngine.computeBlend(
-                        partnerName = "Friend Match",
-                        partnerVector = parsed,
-                        favorites = favoriteTracks,
-                        recentlyPlayed = recentTracks,
-                        catalogPool = combinedPool
-                    )
+                    computeBlend("Friend Match", parsed)
                 }
             },
             onPlayBlend = { playlist ->

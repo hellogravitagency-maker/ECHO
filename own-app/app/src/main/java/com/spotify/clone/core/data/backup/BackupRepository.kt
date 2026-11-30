@@ -8,10 +8,19 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import com.spotify.clone.core.database.AppDatabase
+import com.spotify.clone.core.database.ArtistStatEntity
+import com.spotify.clone.core.database.ModelBlobEntity
+import com.spotify.clone.core.database.PlayEventEntity
 import com.spotify.clone.core.database.PlaylistEntity
 import com.spotify.clone.core.database.PlaylistTrackCrossRef
 import com.spotify.clone.core.database.TrackEntity
+import com.spotify.clone.core.database.TrackStatEntity
+import com.spotify.clone.core.recommendation.DailyFeedCoordinator
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
+import com.spotify.clone.core.signals.SignalStore
+import com.spotify.clone.core.signals.SignalStoreProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -19,22 +28,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 data class BackupSummary(
     val playlistCount: Int,
     val trackCount: Int,
     val settingsCount: Int,
     val hasTasteModel: Boolean,
-    val exportedAtMs: Long
+    val exportedAtMs: Long,
+    val signalEventCount: Int = 0
 )
 
 /**
  * Full JSON backup, restore, and Reset App repository for ECHO.
- * Covers user playlists, tracks/favorites, app settings, and on-device ML taste model.
+ * Covers user playlists, tracks/favorites (with like time, genre, year, language), app settings, the on-device
+ * ML taste model, and the listening signals (play events, track/artist aggregates, small model blobs).
+ *
+ * Schema 2 adds `signals`, `tasteSignals` and `dailyFeed`; schema 1 files still restore.
  */
 class BackupRepository(
     private val context: Context,
-    private val database: AppDatabase = AppDatabase.getDatabase(context)
+    private val database: AppDatabase = AppDatabase.getDatabase(context),
+    private val signalStore: SignalStore = SignalStoreProvider.get(context)
 ) {
 
     private val appContext = context.applicationContext
@@ -44,9 +59,7 @@ class BackupRepository(
             val trackDao = database.trackDao()
             val playlistDao = database.playlistDao()
 
-            val tracks = trackDao.getAllTracks()
-            val favorites = trackDao.getFavoriteTracks().first()
-            val allTracks = (tracks + favorites).distinctBy { it.id }
+            val allTracks = trackDao.getEveryTrack().distinctBy { it.id }
             val playlists = playlistDao.getAllPlaylists().first()
             val crossRefs = playlistDao.getAllPlaylistTrackCrossRefs().first()
 
@@ -68,6 +81,10 @@ class BackupRepository(
                             put("isExplicit", t.isExplicit)
                             put("isFavorite", t.isFavorite)
                             put("lastPlayedTimestamp", t.lastPlayedTimestamp)
+                            put("likedAt", t.likedAt)
+                            put("genre", t.genre)
+                            put("releaseYear", t.releaseYear)
+                            put("language", t.language)
                         })
                     }
                 })
@@ -95,12 +112,23 @@ class BackupRepository(
                     }
                 })
 
+                put("signals", BackupSignalsCodec.encode(
+                    events = database.playEventDao().recent(BACKUP_MAX_EVENTS),
+                    trackStats = database.trackStatDao().newest(BACKUP_MAX_STATS),
+                    artistStats = database.artistStatDao().newest(BACKUP_MAX_STATS),
+                    blobs = database.modelBlobDao().getAll()
+                ))
+
                 put("settings", serializeSharedPrefs(PREFS_APP_SETTINGS))
                 put("downloadSettings", serializeSharedPrefs(PREFS_DOWNLOADS))
-                put("tasteModel", serializeSharedPrefs(PREFS_TASTE_MODEL))
+                EchoTasteMlModel.exportState()?.let { put("tasteModelState", Base64.getEncoder().encodeToString(it)) }
+                put("tasteSignals", serializeSharedPrefs(PREFS_TASTE_SIGNALS))
+                put("dailyFeed", serializeSharedPrefs(PREFS_DAILY_FEED))
             }
 
             Result.success(root.toString(2))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Backup creation failed: ${e.message}", e)
             Result.failure(e)
@@ -116,6 +144,8 @@ class BackupRepository(
                 out.flush()
             } ?: return@withContext Result.failure(IllegalStateException("Unable to write to URI"))
             Result.success(summarizeBackup(JSONObject(jsonStr)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -132,6 +162,8 @@ class BackupRepository(
             file.writeText(jsonStr, StandardCharsets.UTF_8)
             val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
             Result.success(file to uri)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -143,6 +175,8 @@ class BackupRepository(
                 stream.bufferedReader(StandardCharsets.UTF_8).readText()
             } ?: return@withContext Result.failure(IllegalStateException("Unable to read backup file"))
             restoreFromJson(jsonStr)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -152,7 +186,7 @@ class BackupRepository(
         try {
             val root = JSONObject(jsonStr)
             val version = root.optInt("schemaVersion", 0)
-            if (version <= 0 || version > SCHEMA_VERSION) {
+            if (!isSupportedSchemaVersion(version)) {
                 return@withContext Result.failure(IllegalArgumentException("Unsupported backup schema version: $version"))
             }
 
@@ -163,6 +197,8 @@ class BackupRepository(
             val tracks = mutableListOf<TrackEntity>()
             for (i in 0 until tracksJson.length()) {
                 val obj = tracksJson.optJSONObject(i) ?: continue
+                val isFavorite = obj.optBoolean("isFavorite", false)
+                val likedAt = obj.optLong("likedAt", 0L)
                 tracks.add(
                     TrackEntity(
                         id = obj.getString("id"),
@@ -173,8 +209,13 @@ class BackupRepository(
                         durationMs = obj.optLong("durationMs", 0L),
                         mediaUri = obj.optString("mediaUri", ""),
                         isExplicit = obj.optBoolean("isExplicit", false),
-                        isFavorite = obj.optBoolean("isFavorite", false),
-                        lastPlayedTimestamp = obj.optLong("lastPlayedTimestamp", 0L)
+                        isFavorite = isFavorite,
+                        lastPlayedTimestamp = obj.optLong("lastPlayedTimestamp", 0L),
+                        // Schema 1 backups carry no like time: 1 = "liked, time unknown".
+                        likedAt = if (!isFavorite) 0L else if (likedAt > 0L) likedAt else 1L,
+                        genre = obj.optString("genre", ""),
+                        releaseYear = obj.optString("releaseYear", ""),
+                        language = obj.optString("language", "")
                     )
                 )
             }
@@ -206,22 +247,40 @@ class BackupRepository(
                 )
             }
 
+            val signals = root.optJSONObject("signals")?.let { BackupSignalsCodec.decode(it) }
+
             database.withTransaction {
                 val trackDao = database.trackDao()
                 val playlistDao = database.playlistDao()
                 if (tracks.isNotEmpty()) trackDao.insertTracks(tracks)
                 playlists.forEach { playlistDao.insertPlaylist(it) }
                 refs.forEach { playlistDao.addTrackToPlaylist(it) }
+
+                if (signals != null) {
+                    // Signals are aggregates of one listening history: replace, never merge two histories.
+                    database.playEventDao().clear()
+                    database.trackStatDao().clear()
+                    database.artistStatDao().clear()
+                    database.modelBlobDao().clear()
+                    if (signals.events.isNotEmpty()) database.playEventDao().insertAll(signals.events)
+                    if (signals.trackStats.isNotEmpty()) database.trackStatDao().upsertAll(signals.trackStats)
+                    if (signals.artistStats.isNotEmpty()) database.artistStatDao().upsertAll(signals.artistStats)
+                    signals.blobs.forEach { database.modelBlobDao().upsert(it) }
+                }
             }
 
             root.optJSONObject("settings")?.let { restoreSharedPrefs(PREFS_APP_SETTINGS, it) }
             root.optJSONObject("downloadSettings")?.let { restoreSharedPrefs(PREFS_DOWNLOADS, it) }
-            root.optJSONObject("tasteModel")?.let {
-                restoreSharedPrefs(PREFS_TASTE_MODEL, it)
-                EchoTasteMlModel.init(appContext)
+            root.optJSONObject("tasteSignals")?.let { restoreSharedPrefs(PREFS_TASTE_SIGNALS, it) }
+            root.optJSONObject("dailyFeed")?.let { restoreSharedPrefs(PREFS_DAILY_FEED, it) }
+            // The model lives in filesDir/reco, not in prefs; schema 1 "tasteModel" prefs are not restored.
+            root.optString("tasteModelState").takeIf { it.isNotEmpty() }?.let {
+                EchoTasteMlModel.importState(Base64.getDecoder().decode(it))
             }
 
             Result.success(summarizeBackup(root))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Backup restore failed: ${e.message}", e)
             Result.failure(e)
@@ -229,15 +288,23 @@ class BackupRepository(
     }
 
     /**
-     * Resets all user playlists, tracks, settings, and ML taste model to factory defaults.
+     * Resets all user playlists, tracks, settings, listening signals, caches and the ML taste model to factory defaults.
      */
     suspend fun resetApp(clearDownloads: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            // Covers every Room table, including play events, aggregates, impressions and model blobs.
             database.clearAllTables()
+            signalStore.clearAll()
+
+            // Engine singletons first (they hold in-memory copies), then the prefs files themselves.
+            runCatching { EchoRecommendationEngine.clearTasteSignals() }
+            runCatching { DailyFeedCoordinator.resetForTests() }
 
             listOf(
-                PREFS_APP_SETTINGS,
+                PREFS_APP_SETTINGS, // includes the global lyrics offset
                 PREFS_TASTE_MODEL,
+                PREFS_TASTE_SIGNALS,
+                PREFS_DAILY_FEED,
                 "echo_scrobble_prefs",
                 "echo_jam_prefs",
                 "echo_discord_prefs"
@@ -245,7 +312,7 @@ class BackupRepository(
                 appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
             }
 
-            EchoTasteMlModel.resetForTests()
+            clearDerivedFiles()
 
             if (clearDownloads) {
                 appContext.getSharedPreferences(PREFS_DOWNLOADS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -255,19 +322,28 @@ class BackupRepository(
             }
 
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Reset app failed: ${e.message}", e)
             Result.failure(e)
         }
     }
 
+    /** Model files and lyric caches are derived data: safe to delete, rebuilt on demand. */
+    private fun clearDerivedFiles() {
+        FILES_DIRS_TO_CLEAR.forEach { File(appContext.filesDir, it).deleteRecursively() }
+        CACHE_DIRS_TO_CLEAR.forEach { File(appContext.cacheDir, it).deleteRecursively() }
+    }
+
     private fun summarizeBackup(root: JSONObject): BackupSummary {
         val playlists = root.optJSONArray("playlists")?.length() ?: 0
         val tracks = root.optJSONArray("tracks")?.length() ?: 0
         val settings = root.optJSONObject("settings")?.length() ?: 0
-        val hasTaste = (root.optJSONObject("tasteModel")?.length() ?: 0) > 0
+        val hasTaste = root.optString("tasteModelState").isNotEmpty()
         val exportedAt = root.optLong("exportedAtMs", System.currentTimeMillis())
-        return BackupSummary(playlists, tracks, settings, hasTaste, exportedAt)
+        val events = root.optJSONObject("signals")?.optJSONArray("events")?.length() ?: 0
+        return BackupSummary(playlists, tracks, settings, hasTaste, exportedAt, events)
     }
 
     private fun serializeSharedPrefs(prefsName: String): JSONObject {
@@ -335,12 +411,142 @@ class BackupRepository(
 
     companion object {
         private const val TAG = "BackupRepository"
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
         private const val PREFS_APP_SETTINGS = "echo_app_settings"
         private const val PREFS_DOWNLOADS = "echo_offline_downloads"
         private const val PREFS_TASTE_MODEL = "echo_ml_taste_model_v1"
+        private const val PREFS_TASTE_SIGNALS = "echo_taste_signals"
+        private const val PREFS_DAILY_FEED = "echo_daily_feed_prefs"
+
+        /** Newest raw events kept in a backup; aggregates carry the long-term history. */
+        const val BACKUP_MAX_EVENTS = 5_000
+        const val BACKUP_MAX_STATS = 20_000
+
+        private val FILES_DIRS_TO_CLEAR = listOf("reco", "lyrics", "lyrics_cache")
+        private val CACHE_DIRS_TO_CLEAR = listOf("lyrics", "lyrics_cache", "reco")
 
         fun isSupportedSchemaVersion(version: Int): Boolean =
             version in 1..SCHEMA_VERSION
+    }
+}
+
+/** Rows of the signal tables as restored from a backup. */
+internal class DecodedSignals(
+    val events: List<PlayEventEntity>,
+    val trackStats: List<TrackStatEntity>,
+    val artistStats: List<ArtistStatEntity>,
+    val blobs: List<ModelBlobEntity>
+)
+
+/** JSON <-> signal rows. Kept apart from the repository so it needs no Context. */
+internal object BackupSignalsCodec {
+
+    fun encode(
+        events: List<PlayEventEntity>,
+        trackStats: List<TrackStatEntity>,
+        artistStats: List<ArtistStatEntity>,
+        blobs: List<ModelBlobEntity>
+    ): JSONObject = JSONObject().apply {
+        put("events", JSONArray().apply {
+            events.forEach { e ->
+                put(JSONObject().apply {
+                    put("trackKey", e.trackKey); put("trackId", e.trackId); put("artistKey", e.artistKey)
+                    put("albumKey", e.albumKey); put("genre", e.genre); put("language", e.language)
+                    put("startedAt", e.startedAt); put("listenedMs", e.listenedMs); put("durationMs", e.durationMs)
+                    put("startReason", e.startReason); put("endReason", e.endReason); put("outcome", e.outcome)
+                    put("reward", e.reward.toDouble()); put("contextType", e.contextType); put("contextId", e.contextId)
+                    put("hourBucket", e.hourBucket); put("dow", e.dow); put("sessionId", e.sessionId)
+                    put("queuePosition", e.queuePosition); put("wasShuffled", e.wasShuffled)
+                })
+            }
+        })
+        put("trackStats", JSONArray().apply {
+            trackStats.forEach { s ->
+                put(JSONObject().apply {
+                    put("trackKey", s.trackKey); put("plays", s.plays); put("completes", s.completes)
+                    put("skips", s.skips); put("repeats", s.repeats); put("totalListenedMs", s.totalListenedMs)
+                    put("firstPlayedAt", s.firstPlayedAt); put("lastPlayedAt", s.lastPlayedAt)
+                    put("likedAt", s.likedAt); put("score", s.score); put("explicitScore", s.explicitScore)
+                    put("scoreAt", s.scoreAt); put("snoozedUntil", s.snoozedUntil)
+                })
+            }
+        })
+        put("artistStats", JSONArray().apply {
+            artistStats.forEach { s ->
+                put(JSONObject().apply {
+                    put("artistKey", s.artistKey); put("plays", s.plays); put("completes", s.completes)
+                    put("skips", s.skips); put("repeats", s.repeats); put("totalListenedMs", s.totalListenedMs)
+                    put("firstPlayedAt", s.firstPlayedAt); put("lastPlayedAt", s.lastPlayedAt)
+                    put("followedAt", s.followedAt); put("score", s.score); put("explicitScore", s.explicitScore)
+                    put("scoreAt", s.scoreAt)
+                })
+            }
+        })
+        put("modelBlobs", JSONArray().apply {
+            blobs.forEach { b ->
+                put(JSONObject().apply {
+                    put("name", b.name); put("version", b.version); put("updatedAt", b.updatedAt)
+                    put("data", Base64.getEncoder().encodeToString(b.data))
+                })
+            }
+        })
+    }
+
+    fun decode(json: JSONObject): DecodedSignals {
+        val events = mapObjects(json.optJSONArray("events")) { o ->
+            PlayEventEntity(
+                trackKey = o.getString("trackKey"), trackId = o.optString("trackId", ""),
+                artistKey = o.optString("artistKey", ""), albumKey = o.optString("albumKey", ""),
+                genre = o.optString("genre", ""), language = o.optString("language", ""),
+                startedAt = o.getLong("startedAt"), listenedMs = o.optLong("listenedMs", 0L),
+                durationMs = o.optLong("durationMs", 0L), startReason = o.optString("startReason", "UNKNOWN"),
+                endReason = o.optString("endReason", "REPLACED"), outcome = o.optString("outcome", "IGNORED"),
+                reward = o.optDouble("reward", 0.0).toFloat(), contextType = o.optString("contextType", ""),
+                contextId = o.optString("contextId", ""), hourBucket = o.optInt("hourBucket", 0),
+                dow = o.optInt("dow", 1), sessionId = o.optString("sessionId", ""),
+                queuePosition = o.optInt("queuePosition", -1), wasShuffled = o.optBoolean("wasShuffled", false)
+            )
+        }
+        val trackStats = mapObjects(json.optJSONArray("trackStats")) { o ->
+            TrackStatEntity(
+                trackKey = o.getString("trackKey"), plays = o.optInt("plays"), completes = o.optInt("completes"),
+                skips = o.optInt("skips"), repeats = o.optInt("repeats"), totalListenedMs = o.optLong("totalListenedMs"),
+                firstPlayedAt = o.optLong("firstPlayedAt"), lastPlayedAt = o.optLong("lastPlayedAt"),
+                likedAt = o.optLong("likedAt"), score = o.optDouble("score", 0.0),
+                explicitScore = o.optDouble("explicitScore", 0.0), scoreAt = o.optLong("scoreAt"),
+                snoozedUntil = o.optLong("snoozedUntil")
+            )
+        }
+        val artistStats = mapObjects(json.optJSONArray("artistStats")) { o ->
+            ArtistStatEntity(
+                artistKey = o.getString("artistKey"), plays = o.optInt("plays"), completes = o.optInt("completes"),
+                skips = o.optInt("skips"), repeats = o.optInt("repeats"), totalListenedMs = o.optLong("totalListenedMs"),
+                firstPlayedAt = o.optLong("firstPlayedAt"), lastPlayedAt = o.optLong("lastPlayedAt"),
+                followedAt = o.optLong("followedAt"), score = o.optDouble("score", 0.0),
+                explicitScore = o.optDouble("explicitScore", 0.0), scoreAt = o.optLong("scoreAt")
+            )
+        }
+        val blobs = mapObjects(json.optJSONArray("modelBlobs")) { o ->
+            ModelBlobEntity(
+                name = o.getString("name"), version = o.optInt("version"), updatedAt = o.optLong("updatedAt"),
+                data = Base64.getDecoder().decode(o.getString("data"))
+            )
+        }
+        return DecodedSignals(events, trackStats, artistStats, blobs)
+    }
+
+    /** Skips malformed rows instead of failing the whole restore. */
+    private inline fun <T> mapObjects(array: JSONArray?, build: (JSONObject) -> T): List<T> {
+        if (array == null) return emptyList()
+        val out = ArrayList<T>(array.length())
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            try {
+                out.add(build(o))
+            } catch (_: Exception) {
+                // org.json throws JSONException for missing required keys; drop that row.
+            }
+        }
+        return out
     }
 }

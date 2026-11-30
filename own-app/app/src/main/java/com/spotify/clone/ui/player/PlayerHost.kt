@@ -1,10 +1,8 @@
 package com.spotify.clone.ui.player
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -27,7 +25,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,6 +37,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.ui.shell.FloatingNavDefaults
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.spotify.clone.core.designsystem.LocalReducedMotion
@@ -62,18 +62,7 @@ val LocalBottomNavSlot = staticCompositionLocalOf<MutableState<BottomNavigationC
     error("LocalBottomNavSlot not provided")
 }
 
-// Critically-damped Apple-feel container morph springs (zero overshoot)
-internal val PlayerSheetOpenSpec = spring<Float>(
-    dampingRatio = 1.0f,
-    stiffness = 380f,
-    visibilityThreshold = 0.001f,
-)
-internal val PlayerSheetCloseSpec = spring<Float>(
-    dampingRatio = 1.0f,
-    stiffness = 420f,
-    visibilityThreshold = 0.001f,
-)
-internal val PLAYER_SHEET_CORNER_RADIUS = 28.dp
+private const val HALF_OPEN = 0.5f
 
 internal data class PlayerMorphShape(
     val left: Float,
@@ -155,7 +144,7 @@ fun PlayerHost(
         } else {
             playerExpansion.animateTo(
                 targetValue = expansionTarget,
-                animationSpec = if (expansionTarget == 1f) PlayerSheetOpenSpec else PlayerSheetCloseSpec,
+                animationSpec = EchoMotion.Effects,
             )
         }
         if (expansionTarget == 0f) playerMounted = false
@@ -165,18 +154,22 @@ fun PlayerHost(
     val contentCovered by remember { derivedStateOf { playerExpansion.value >= 1f } }
     val showMiniPlayer by remember { derivedStateOf { playerExpansion.value < 0.45f } }
     val showBottomNav by remember { derivedStateOf { !hasTrack || playerExpansion.value < 0.625f } }
-    val miniOnTop by remember { derivedStateOf { playerExpansion.value > 0f && playerExpansion.value < 0.5f } }
+    val miniOnTop by remember { derivedStateOf { playerExpansion.value > 0f && playerExpansion.value < HALF_OPEN } }
 
     var hostOrigin by remember { mutableStateOf(Offset.Zero) }
     var miniCardBounds by remember { mutableStateOf<Rect?>(null) }
-    val morphCardColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val morphCardColor = Echo.colors.surfaceRaised
+    val scrimColor = Echo.colors.scrim
+    val sheetCorner = Echo.radius.r28
+    val settleDistance = Echo.spacing.s6
+    val navShift = Echo.spacing.s10 + Echo.spacing.s7
 
     val bottomNavSlot = remember { mutableStateOf<BottomNavigationContent>({ _ -> }) }
     val effectiveHasNav = hasBottomNavigation && navBarStyle != NavBarStyle.HIDDEN
     val chromeCollapse = rememberChromeCollapseState(enabled = effectiveHasNav && collapsingNavBar)
     val chromeDocking by remember { derivedStateOf { chromeCollapse.progress() > 0f } }
 
-    val miniClearance = if (hasTrack && !hideMiniPlayer) 96.dp else 0.dp
+    val miniClearance = if (hasTrack && !hideMiniPlayer) Echo.spacing.miniPlayerHeight + Echo.spacing.s3 else Echo.spacing.s0
 
     CompositionLocalProvider(
         LocalMusicController provides musicController,
@@ -198,7 +191,7 @@ fun PlayerHost(
                         drawContent()
                         val p = playerExpansion.value.coerceIn(0f, 1f)
                         if (p > 0f) {
-                            drawRect(Color.Black.copy(alpha = 0.45f * p))
+                            drawRect(scrimColor, alpha = p)
                         }
                     },
             ) {
@@ -209,11 +202,9 @@ fun PlayerHost(
 
             // 2. MiniPlayer Bar (docks beside collapsed nav pill on scroll)
             if (hasTrack && !hideMiniPlayer && showMiniPlayer) {
-                val miniBottomPadding = when {
-                    !effectiveHasNav -> 14.dp
-                    navBarStyle == NavBarStyle.LIQUID_PILL -> 88.dp
-                    else -> 80.dp
-                }
+                val miniBottomPadding = FloatingNavDefaults.miniPlayerBottomPadding(
+                    if (effectiveHasNav) navBarStyle else NavBarStyle.HIDDEN
+                )
                 MiniPlayerBar(
                     playbackState = playbackState,
                     onTogglePlayPause = { musicController.togglePlayPause() },
@@ -221,9 +212,6 @@ fun PlayerHost(
                     onSkipNext = { musicController.skipNext() },
                     onSkipPrevious = { musicController.skipPrevious() },
                     onClose = { musicController.stopAndClear() },
-                    onToggleFavorite = {
-                        playbackState.currentTrack?.let { musicController.toggleFavorite(it) }
-                    },
                     positionStateFlow = musicController.positionState,
                     bottomPadding = miniBottomPadding,
                     onCardBounds = { rootBounds ->
@@ -259,10 +247,7 @@ fun PlayerHost(
                             val right = lerp(start.right, size.width, p)
                             val top = lerp(start.top, 0f, p)
                             val bottom = lerp(start.bottom, size.height, p)
-                            val startRadius = minOf(
-                                start.height / 2f,
-                                PLAYER_SHEET_CORNER_RADIUS.toPx() + 8.dp.toPx(),
-                            )
+                            val startRadius = minOf(start.height / 2f, sheetCorner.toPx())
                             translationY = top
                             alpha = if (p == 0f) 0f else 1f
                             shape = PlayerMorphShape(left, right, bottom - top, lerp(startRadius, 0f, p))
@@ -279,7 +264,7 @@ fun PlayerHost(
                                 val p = playerExpansion.value.coerceIn(0f, 1f)
                                 val contentAlpha = ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
                                 alpha = contentAlpha
-                                val settlePx = with(sheetDensity) { 24.dp.toPx() }
+                                val settlePx = with(sheetDensity) { settleDistance.toPx() }
                                 translationY = lerp(settlePx, 0f, contentAlpha)
                             },
                     ) {
@@ -322,7 +307,7 @@ fun PlayerHost(
                             val p = if (!hasTrack) 1f else (1f - playerExpansion.value * 1.6f).coerceIn(0f, 1f)
                             val e = if (!hasTrack) 0f else playerExpansion.value.coerceIn(0f, 1f)
                             alpha = p
-                            translationY = e * 96.dp.toPx()
+                            translationY = e * navShift.toPx()
                         },
                 ) {
                     bottomNavSlot.value(navBarStyle)

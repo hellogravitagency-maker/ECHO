@@ -1,48 +1,30 @@
 package com.spotify.clone.ui.player
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.spotify.clone.core.designsystem.tabularFigures
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoSheet
+import com.spotify.clone.core.designsystem.EchoSheetDetent
 
 enum class LyricsSizeTier(val label: String, val fontSizeSp: Float, val subtitle: String) {
-    COMPACT("Compact", 17f, "Fits more lines on screen at once"),
-    STANDARD("Standard", 22f, "Default balanced typography"),
-    LARGE("Large", 27f, "Enhanced readability and emphasis"),
-    EXTRA_LARGE("Extra Large", 33f, "Stage monitor karaoke mode")
+    COMPACT("Compact", 17f, "Fits more lines on screen"),
+    STANDARD("Standard", 22f, "Balanced default"),
+    LARGE("Large", 27f, "Easier to read"),
+    EXTRA_LARGE("Extra Large", 33f, "Big, for singing along")
 }
 
-/**
- * Lyrics Font Sizing & Typography Dialog for ECHO.
- * Directly adopted from LastWave-Native LyricsSizeDialog.
- */
+/** Text size sheet with a live preview line (invented text, not a real lyric). */
 @Composable
 fun LyricsSizeDialog(
     currentSizeTier: LyricsSizeTier,
@@ -50,87 +32,36 @@ fun LyricsSizeDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.FormatSize,
-                    contentDescription = null,
-                    tint = primaryColor,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Lyrics Typography",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val c = Echo.colors
+    val base = Echo.type.lyric
+    val factor = currentSizeTier.fontSizeSp / LyricsSizeTier.STANDARD.fontSizeSp
+    EchoSheet(
+        onDismiss = onDismiss,
+        title = "Lyrics text size",
+        trailingAction = EchoAction("Done", onDismiss),
+        detents = setOf(EchoSheetDetent.Medium, EchoSheetDetent.Large),
+        modifier = modifier,
+    ) {
+        Column {
+            EchoGroupSection {
                 LyricsSizeTier.entries.forEach { tier ->
-                    val isSelected = tier == currentSizeTier
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSizeSelected(tier) }
-                            .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else Color.Transparent)
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = { onSizeSelected(tier) },
-                            colors = RadioButtonDefaults.colors(selectedColor = primaryColor)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = tier.label,
-                                color = if (isSelected) primaryColor else MaterialTheme.colorScheme.onSurface,
-                                fontSize = 15.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                            Text(
-                                text = "${tier.fontSizeSp.toInt()} sp • ${tier.subtitle}",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall.tabularFigures()
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Live Preview Box (renders on dark lyrics backdrop so preview matches player)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF161420))
-                        .padding(14.dp)
-                ) {
-                    Text(
-                        text = "Cause you were there for me",
-                        color = Color.White,
-                        fontSize = currentSizeTier.fontSizeSp.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        lineHeight = (currentSizeTier.fontSizeSp * 1.35f).sp
+                    row(
+                        title = tier.label,
+                        subtitle = tier.subtitle,
+                        onClick = { onSizeSelected(tier) },
+                        trailing = if (tier == currentSizeTier) {
+                            { Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = c.accent) }
+                        } else null,
                     )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done", color = primaryColor, fontWeight = FontWeight.Bold)
-            }
+            Spacer(Modifier.height(Echo.spacing.s4))
+            Text(
+                "A quiet line to preview the size",
+                style = base.copy(fontSize = base.fontSize * factor, lineHeight = base.lineHeight * factor),
+                color = c.textPrimary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Echo.spacing.s1),
+            )
         }
-    )
+    }
 }

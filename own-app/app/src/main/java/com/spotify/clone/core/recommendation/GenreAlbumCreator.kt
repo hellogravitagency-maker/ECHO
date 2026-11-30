@@ -4,6 +4,9 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.recommendation.model.ArtistSpread
+import com.spotify.clone.core.recommendation.model.TrackKey
+import java.util.Calendar
 import java.util.Locale
 
 data class GenreAlbumBuildResult(
@@ -20,7 +23,7 @@ data class GenreAlbumBuildResult(
  * - ExtendedMetadata FormatListAttributes
  *
  * Automatically detects the dominant genre of played/liked songs and packs the created album
- * with the maximum number of non-duplicate same-genre tracks, aligned with BPM & Camelot flow.
+ * with the maximum number of non-duplicate same-genre tracks, ordered by score with artists spread.
  */
 object GenreAlbumCreator {
 
@@ -88,7 +91,7 @@ object GenreAlbumCreator {
         recentlyPlayed: List<Track> = emptyList(),
         skipSongKeys: Set<String> = emptySet(),
         maxTracks: Int = DEFAULT_MAX_ALBUM_SONGS,
-        harmonizeOrder: Boolean = true
+        @Suppress("UNUSED_PARAMETER") harmonizeOrder: Boolean = true
     ): List<Track> {
         val targetCap = maxTracks.coerceIn(12, 200)
         val effectiveGenre = if (targetGenre == MusicGenre.ALL) {
@@ -106,12 +109,14 @@ object GenreAlbumCreator {
             .filter { it.isNotBlank() }
             .toSet()
         val favIds = favorites.mapTo(HashSet()) { it.id }
+        val thisYear = Calendar.getInstance().get(Calendar.YEAR).toString()
 
+        // bounded ranking: top 2x the album size of at most 500 candidates, the rest scores neutral
         val mlRanks = EchoTasteMlModel.rankCandidatesWithMl(
-            candidates = candidatePool,
+            candidates = candidatePool.take(500),
             favorites = favorites,
             recentlyPlayed = recentlyPlayed,
-            limit = (candidatePool.size + 20).coerceAtLeast(targetCap)
+            limit = (targetCap * 2).coerceAtMost(candidatePool.size).coerceAtLeast(1)
         ).associateBy { SmartRadioQueue.normalizedSongKey(it.track.title, it.track.artistName) }
 
         val neighbors = effectiveGenre.neighborGenres().toSet()
@@ -137,7 +142,7 @@ object GenreAlbumCreator {
                 if (exactMatch) score += 45.0
                 if (candArtist in seedArtists) score += 18.0
                 if (candidate.id in favIds) score += 10.0
-                if (candidate.releaseYear == "2026") score += 8.0
+                if (candidate.releaseYear == thisYear) score += 8.0
                 if (candidate.coverArtUrl.isNotBlank()) score += 4.0
 
                 scored += candidate to score
@@ -182,11 +187,9 @@ object GenreAlbumCreator {
             else tr.copy(genre = effectiveGenre.shortLabel)
         }
 
-        return if (harmonizeOrder && stamped.size >= 3) {
-            EchoRecommendationEngine.harmonizeTracks(stamped).first
-        } else {
-            EchoRecommendationEngine.spotifyArtistInterleave(stamped)
-        }
+        // score order, with no artist twice in a row when avoidable (BPM/key "harmonize" is not audio based)
+        val groups = HashMap<String, Int>()
+        return ArtistSpread.spread(stamped) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
     }
 
     /**
@@ -269,7 +272,7 @@ object GenreAlbumCreator {
             .distinct()
             .take(4)
 
-        return (targetGenre.searchQueries + artistQueries + listOf("${targetGenre.shortLabel} 2026 hits"))
+        return (targetGenre.searchQueries + artistQueries + listOf("${targetGenre.shortLabel} ${Calendar.getInstance().get(Calendar.YEAR)} hits"))
             .distinct()
     }
 }

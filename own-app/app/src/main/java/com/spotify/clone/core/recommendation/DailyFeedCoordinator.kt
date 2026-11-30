@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.IsoFields
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -19,8 +22,9 @@ object DailyFeedCoordinator {
     private const val PREFS_NAME = "echo_daily_feed_prefs"
     private const val KEY_LAST_DATE = "last_daily_refresh_date"
     private const val KEY_LAST_TS = "last_daily_refresh_ts"
+    private const val WEEKLY_SEP = "\u001F"
 
-    private var prefs: SharedPreferences? = null
+    @Volatile private var prefs: SharedPreferences? = null
     @Volatile private var inMemoryLastDate: String? = null
     @Volatile private var inMemoryLastTs: Long = 0L
 
@@ -30,6 +34,7 @@ object DailyFeedCoordinator {
     private val _lastUpdatedTimestampMs = MutableStateFlow(0L)
     val lastUpdatedTimestampMs: StateFlow<Long> = _lastUpdatedTimestampMs.asStateFlow()
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -41,26 +46,35 @@ object DailyFeedCoordinator {
         }
     }
 
-    fun formatDateKey(nowMs: Long = System.currentTimeMillis()): String {
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
-        return String.format(
-            Locale.US,
-            "%04d-%02d-%02d",
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH) + 1,
-            cal.get(Calendar.DAY_OF_MONTH)
-        )
+    fun formatDateKey(nowMs: Long = System.currentTimeMillis()): String =
+        Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+
+    /** ISO week id such as "2026-W49". Weekly shelves (Discover Weekly, Release Radar) are keyed by it. */
+    fun weekKey(nowMs: Long = System.currentTimeMillis()): String {
+        val d = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate()
+        return "%04d-W%02d".format(Locale.US, d.get(IsoFields.WEEK_BASED_YEAR), d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR))
+    }
+
+    /** Persisted track ids of a weekly list, so it survives a restart without re-rolling. */
+    fun storedWeekly(kind: String, week: String): List<String>? =
+        prefs?.getString("weekly_$kind", null)?.split(WEEKLY_SEP)?.takeIf { it.firstOrNull() == week }?.drop(1)
+
+    fun storeWeekly(kind: String, week: String, ids: List<String>) {
+        prefs?.edit()?.putString("weekly_$kind", (listOf(week) + ids).joinToString(WEEKLY_SEP))?.apply()
     }
 
     fun friendlyDateLabel(nowMs: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("EEE, MMM d", Locale.US).format(Date(nowMs))
     }
 
-    fun dailySeed(dateKey: String = formatDateKey()): Long {
+    fun dailySeed(dateKey: String = formatDateKey()): Long = seedOf(dateKey)
+
+    /** Stable seed of a week id, see [weekKey]. */
+    fun weeklySeed(week: String = weekKey()): Long = seedOf(week)
+
+    private fun seedOf(key: String): Long {
         var h = 1125899906842597L
-        for (ch in dateKey) {
-            h = 31L * h + ch.code.toLong()
-        }
+        for (ch in key) h = 31L * h + ch.code.toLong()
         return h
     }
 

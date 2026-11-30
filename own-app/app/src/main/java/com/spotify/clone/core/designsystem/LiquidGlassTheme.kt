@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.spotify.clone.core.designsystem
 
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -44,8 +47,10 @@ import androidx.compose.ui.unit.dp
 import com.spotify.clone.R
 import kotlin.math.abs
 
+@Deprecated("Use LocalEchoReduceTransparency (inverse)")
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
 
+@Deprecated("Use EchoMaterial")
 object LiquidGlassTokens {
     fun surfaceBrush(isDark: Boolean, tint: Color): Brush {
         val topAlpha = if (isDark) 0.24f else 0.72f
@@ -70,6 +75,7 @@ object LiquidGlassTokens {
     }
 }
 
+@Deprecated("Use Modifier.echoMaterial")
 fun Modifier.liquidGlassSurface(
     isDark: Boolean,
     tint: Color,
@@ -81,6 +87,7 @@ fun Modifier.liquidGlassSurface(
     .border(borderWidth, LiquidGlassTokens.specularBorder(isDark), shape)
 
 @Composable
+@Deprecated("Dead code; use Modifier.echoMaterial")
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
@@ -107,7 +114,7 @@ fun HslColorPicker(
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val startHsl = remember(initialColor) { colorToHsl(initialColor ?: Color(0xFF6750A4)) }
+    val startHsl = remember(initialColor) { colorToHsl(initialColor ?: EchoAccent.Default.spec.light) }
     var hue by remember(initialColor) { mutableFloatStateOf(startHsl[0]) }
     var saturation by remember(initialColor) { mutableFloatStateOf(startHsl[1]) }
     var lightness by remember(initialColor) { mutableFloatStateOf(startHsl[2]) }
@@ -151,21 +158,24 @@ fun HslColorPicker(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        val activeAccentId by ThemeManager.accentId.collectAsState()
+        val activeCustom by ThemeManager.customAccentColor.collectAsState()
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AccentPreset.entries.forEach { preset ->
+            EchoAccent.entries.forEach { accent ->
                 FilterChip(
-                    selected = initialColor == preset.color,
-                    onClick = { onPresetSelected(preset) },
-                    label = { Text(preset.label) },
+                    selected = activeCustom == null && activeAccentId == accent.id,
+                    // Presets are applied directly; onPresetSelected is kept for signature compatibility only.
+                    onClick = { ThemeManager.setAccent(accent) },
+                    label = { Text(accent.label) },
                     leadingIcon = {
                         Box(
                             modifier = Modifier
                                 .size(14.dp)
                                 .clip(CircleShape)
-                                .background(preset.color)
+                                .background(accent.spec.light)
                         )
                     }
                 )

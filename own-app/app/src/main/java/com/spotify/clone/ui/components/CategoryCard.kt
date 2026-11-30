@@ -1,33 +1,30 @@
 package com.spotify.clone.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.echoPressable
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoArtworkImage
+import com.spotify.clone.core.designsystem.echoPress
 
 data class CategoryItem(
     val id: String,
@@ -38,73 +35,70 @@ data class CategoryItem(
 )
 
 /**
- * Material 3 Expressive Genre Category Tile with generous 24.dp shape,
- * playful tilted artwork framing, subtle circular tonal blob accent, and bold expressive display typography.
+ * Category tile (spec 4.3): flat tint, white `headline` title bottom-start, optional 48 dp art
+ * bottom-end. Shared by Search browse, Moods and Genres. [action] is an optional top-end control.
  */
 @Composable
 fun CategoryCard(
     category: CategoryItem,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    action: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-    val cardShape = remember { RoundedCornerShape(EchoRadius.lg) }
-    val thumbShape = remember { RoundedCornerShape(EchoRadius.sm) }
-    val base = category.backgroundColor
-    val gradient = remember(base) {
+    val s = Echo.spacing
+    val shape = Echo.shapes.squircle(Echo.radius.r12)
+    val tileBrush = remember(category.backgroundColor) {
         Brush.linearGradient(
-            colors = listOf(
-                base,
-                base.copy(
-                    red = (base.red * 0.72f).coerceIn(0f, 1f),
-                    green = (base.green * 0.72f).coerceIn(0f, 1f),
-                    blue = (base.blue * 0.85f).coerceIn(0f, 1f)
-                )
+            listOf(
+                category.backgroundColor,
+                lerp(category.backgroundColor, Color.Black, 0.24f),
             )
         )
     }
     Box(
-        modifier = modifier
+        modifier
             .fillMaxWidth()
-            .height(98.dp)
-            .clip(cardShape)
-            .background(gradient)
-            .echoPressable(scaleOnPress = 0.97f, hapticOnClick = true, onClick = onClick)
+            .height(s.space80 + s.space8)
+            .clip(shape)
+            .background(tileBrush)
+            .border(s.hairline, Color.White.copy(alpha = 0.14f), shape)
+            .echoPress(pressedScale = 0.96f, onLongClick = onLongClick, onClick = onClick)
     ) {
-        // Expressive organic background orb accent
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 18.dp, y = 18.dp)
-                .size(92.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-        )
-
         if (category.imageUrl.isNotBlank()) {
-            AsyncImage(
-                model = category.imageUrl,
-                contentDescription = category.title,
-                contentScale = ContentScale.Crop,
+            EchoArtworkImage(
+                imageUrl = category.imageUrl,
+                contentDescription = null,
+                seedKey = category.title,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 10.dp, y = 10.dp)
-                    .rotate(14f)
-                    .size(64.dp)
-                    .shadow(6.dp, thumbShape)
-                    .clip(thumbShape)
-                    .background(Color.Black.copy(alpha = 0.18f))
+                    .padding(end = s.s2, bottom = s.s2)
+                    .size(s.artRow + s.s1)
+                    .graphicsLayer {
+                        rotationZ = 10f
+                        translationX = 4.dp.toPx()
+                        translationY = 4.dp.toPx()
+                    }
+                    .clip(RoundedCornerShape(Echo.radius.r8)),
             )
         }
-
-        Text(
-            text = category.title,
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 16.dp, top = 16.dp, end = 60.dp)
-        )
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = s.s3, end = if (category.imageUrl.isNotBlank()) s.artRow + s.s5 else s.s3, bottom = s.s3),
+        ) {
+            Text(
+                category.title,
+                style = Echo.type.headline,
+                color = Echo.colors.onArt,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(subtitle, style = Echo.type.footnote, color = Echo.colors.onArtSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        action?.invoke(this)
     }
 }

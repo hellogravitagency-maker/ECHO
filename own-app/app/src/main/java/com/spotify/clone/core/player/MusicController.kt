@@ -9,11 +9,13 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.spotify.clone.core.cast.EchoCastPlayback
+import com.spotify.clone.core.lyrics.ExtrapolatingPositionClock
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.FullTrackStreamResolver
 import com.spotify.clone.core.data.SampleCatalog
@@ -25,14 +27,19 @@ import com.spotify.clone.core.model.RepeatMode
 import com.spotify.clone.core.model.ShuffleMode
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.automix.AutoMixPreferences
-import com.spotify.clone.core.player.automix.DualDeckMixer
-import com.spotify.clone.core.player.automix.TrackAnalyzer
-import com.spotify.clone.core.player.automix.TransitionPlanner
 import com.spotify.clone.core.player.haptics.MusicHapticsController
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
 import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import com.spotify.clone.core.recommendation.TasteSignalType
+import com.spotify.clone.core.recommendation.model.TrackKey
+import com.spotify.clone.core.recommendation.queue.BalancedShuffle
+import com.spotify.clone.core.recommendation.queue.SessionNextTrack
+import com.spotify.clone.core.recommendation.queue.SmartShuffle
+import com.spotify.clone.core.signals.EndReason
+import com.spotify.clone.core.signals.ExplicitSignal
+import com.spotify.clone.core.signals.PlaySource
+import com.spotify.clone.core.signals.SignalStoreProvider
 import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.core.social.discord.DiscordPresenceManager
 import com.spotify.clone.core.social.jam.JamConnectionStatus
@@ -78,7 +85,6 @@ class MusicController private constructor(rawContext: Context) {
     private var continuationJob: Job? = null
     private val resolvingTrackIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     @Volatile private var queueGenerationId: Long = 0L
-    @Volatile private var lastCompletedTrackId: String? = null
     private var pendingAction: (() -> Unit)? = null
     private var playerListener: Player.Listener? = null
     private var lastWidgetTrackId: String? = null
@@ -91,9 +97,49 @@ class MusicController private constructor(rawContext: Context) {
     private val jamRepository = JamRepository.getInstance(context.applicationContext)
     val hapticsController = MusicHapticsController(context.applicationContext)
     val castPlayback = EchoCastPlayback(context.applicationContext)
-    val dualDeckMixer = DualDeckMixer(context.applicationContext)
-    private var lastAutoMixPlannedTrackId: String? = null
+
+    /**
+     * App-wide playback clock for lyrics: read `positionClock.positionMs()` per frame, no polling.
+     * Fed on play/pause/seek/speed/buffering/track change and re-synced about once a second.
+     */
+    val positionClock = ExtrapolatingPositionClock()
+
+    private val signalStore by lazy { SignalStoreProvider.get(context) }
+
+    /** Exactly one PlayEvent per track start. Sinks leave Main (store hops itself, ML runs on Default). */
+    private val tracker = ListeningTracker(
+        onPlay = { signalStore.recordPlayAsync(it) },
+        onOutcome = { scope.launch(Dispatchers.Default) { EchoTasteMlModel.recordOutcome(it) } }
+    )
+    private var pendingSource = PlaySource.USER
+    private val autoplayIds: MutableSet<String> = HashSet()
+    private var autoplayRun = 0
+    private var lastEqGenre: MusicGenre? = null
+    private var lastClockResyncMs = 0L
+
+    private var queueRevision = 0L
+    private var quietQueue = false
+    private var scheduledKey: Pair<Long, Int>? = null
+
+    private val preResolver = QueuePreResolver(
+        scope = scope,
+        needsResolve = { FullTrackStreamResolver.needsResolution(it) },
+        resolve = { t ->
+            withContext(Dispatchers.IO) { resolvePlayableTrack(t, TrackDownloadManager.getInstance(context)) }
+        },
+        onResolved = ::applyPreResolved
+    )
+
+    /** Queue changes bump the revision, cancel stale async work and re-arm the look-ahead. */
     private var currentQueue: List<Track> = emptyList()
+        set(value) {
+            field = value
+            if (quietQueue) return
+            queueRevision++
+            preResolver.cancel()
+            _playbackState.update { it.copy(queue = value, queueRevision = queueRevision) }
+            scope.launch { schedulePreResolve() }
+        }
     private var originalQueueOrder: List<Track> = emptyList()
     private var isSpotifyShuffleEnabled: Boolean = false
     private var currentShuffleMode: ShuffleMode = ShuffleMode.OFF
@@ -208,17 +254,39 @@ class MusicController private constructor(rawContext: Context) {
                 artistName = meta.artist?.toString() ?: "Unknown Artist",
                 albumName = meta.albumTitle?.toString() ?: "",
                 coverArtUrl = meta.artworkUri?.toString() ?: "",
-                durationMs = if (i == player.currentMediaItemIndex) player.duration.coerceAtLeast(0L) else 0L,
-                mediaUri = item.requestMetadata.mediaUri?.toString() ?: ""
+                durationMs = meta.durationMs ?: 0L,
+                mediaUri = (item.localConfiguration?.uri ?: item.requestMetadata.mediaUri)?.toString() ?: ""
             )
         }
         originalQueueOrder = currentQueue
+    }
+
+    /** Hard re-anchor of [positionClock] from the player (play/pause/seek/speed/buffering/track change). */
+    private fun syncClock() {
+        val p = controller ?: return
+        positionClock.setAnchor(
+            p.currentPosition.coerceAtLeast(0L),
+            p.isPlaying,
+            p.playbackParameters.speed,
+            p.playbackState == Player.STATE_BUFFERING
+        )
+    }
+
+    private fun sourceFor(track: Track, reason: Int): PlaySource = when {
+        SmartShuffle.isRecommended(track) -> PlaySource.SMART_SHUFFLE
+        track.id in autoplayIds -> PlaySource.RADIO
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> PlaySource.AUTO_ADVANCE
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> PlaySource.USER
+        else -> pendingSource
     }
 
     private fun setupPlayerListener(player: MediaController) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) consecutiveErrorSkips = 0
+                tracker.setPlaying(isPlaying)
+                syncClock()
                 updateState()
                 val activeTrack = _playbackState.value.currentTrack
                 val posMs = player.currentPosition.coerceAtLeast(0L)
@@ -242,12 +310,26 @@ class MusicController private constructor(rawContext: Context) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) tracker.end(EndReason.COMPLETED)
+                syncClock()
                 _playbackState.update { it.copy(isLoading = playbackState == Player.STATE_BUFFERING) }
                 updateState()
             }
 
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                tracker.setSpeed(playbackParameters.speed)
+                syncClock()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) = syncClock()
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(TAG, "Playback error: ${error.errorCodeName}", error)
+                tracker.end(EndReason.ERROR)
                 val current = _playbackState.value.currentTrack
                 if (current != null && (current.mediaUri.isBlank() || FullTrackStreamResolver.needsResolution(current))) {
                     resolveTrackInBackgroundIfNeeded(current, queueGenerationId)
@@ -265,33 +347,52 @@ class MusicController private constructor(rawContext: Context) {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // Ensure volume is never left faded down from a previous track transition.
-                if (SettingsManager.crossfadeSeconds.value <= 0 ||
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+                val mediaId = mediaItem?.mediaId
+                // Swapping in a re-resolved stream URL for the playing item is the same play, not a new start.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                    mediaId != null && tracker.isTracking(mediaId)
                 ) {
-                    ensureFullVolume(controller)
+                    syncClock()
+                    updateState()
+                    return
                 }
+                tracker.end(
+                    when (reason) {
+                        Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                        Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> EndReason.COMPLETED
+                        Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> EndReason.SKIPPED_EARLY
+                        else -> EndReason.REPLACED
+                    }
+                )
+                val track = currentQueue.getOrNull(player.currentMediaItemIndex)?.takeIf { it.id == mediaId }
+                    ?: currentQueue.find { it.id == mediaId }
                 // Only a natural track end triggers "end of track"; a manual skip or a
                 // new queue (PLAYLIST_CHANGED) must not pause playback.
                 if (sleepTimerEndOfTrack && (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
                     controller?.pause()
                     cancelSleepTimer()
+                    if (track != null) {
+                        tracker.start(track, sourceFor(track, reason), player.currentMediaItemIndex, isSpotifyShuffleEnabled, playing = false)
+                    }
                     updateState()
                     return
                 }
 
-                val mediaId = mediaItem?.mediaId
-                val track = currentQueue.find { it.id == mediaId }
                 val genAtStart = queueGenerationId
 
                 if (track != null) {
-                    lastCompletedTrackId = null
-                    lastAutoMixPlannedTrackId = null
                     _playbackState.update { it.copy(currentTrack = track, errorMessage = null) }
+                    tracker.start(
+                        track = track,
+                        source = sourceFor(track, reason),
+                        queuePosition = player.currentMediaItemIndex,
+                        shuffled = isSpotifyShuffleEnabled,
+                        playing = player.isPlaying,
+                        repeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                    )
+                    pendingSource = PlaySource.USER
                     SmartRadioQueue.recordTrackPlayed(track)
-                    EchoRecommendationEngine.recordTrackPlay(track)
                     applyAutoGenreEqIfEnabled(track)
                     scrobbleManager.onTrackStarted(track)
                     discordPresence.updatePresence(
@@ -306,12 +407,15 @@ class MusicController private constructor(rawContext: Context) {
                     if (jamRepository.roomState.value.status == JamConnectionStatus.CONNECTED) {
                         jamRepository.syncPlayback(track, 0L, player.isPlaying)
                     }
+                    // Legacy counters + DB lastPlayed, once per start, off Main.
                     scope.launch(Dispatchers.IO) {
+                        EchoRecommendationEngine.recordTrackPlay(track)
                         try { repository.recordTrackPlayed(track) } catch (_: Exception) {}
                     }
                     maybeAppendSmartRadio(track, genAtStart)
                     resolveTrackInBackgroundIfNeeded(track, genAtStart)
                 }
+                syncClock()
                 updateState()
             }
 
@@ -342,7 +446,9 @@ class MusicController private constructor(rawContext: Context) {
     private fun maybeAppendSmartRadio(currentTrack: Track, genAtStart: Long) {
         val currentIndex = controller?.currentMediaItemIndex ?: 0
         val remaining = currentQueue.size - 1 - currentIndex
-        if (!_isSmartRadioEnabled.value || remaining > 2 || currentQueue.isEmpty() || continuationJob?.isActive == true) {
+        if (!_isSmartRadioEnabled.value || remaining > 2 || currentQueue.isEmpty() || continuationJob?.isActive == true ||
+            autoplayRun >= SessionNextTrack.MAX_AUTOPLAY_RUN
+        ) {
             return
         }
         val snapshot = currentQueue.toList()
@@ -355,7 +461,8 @@ class MusicController private constructor(rawContext: Context) {
                 currentQueue = snapshot,
                 repository = repository,
                 lockedGenre = locked,
-                autoMatchGenre = autoMatch
+                autoMatchGenre = autoMatch,
+                lastPlays = listOf(currentTrack) + cachedRecentlyPlayed.take(4)
             )
             if (autoAdd.isEmpty()) return@launch
             withContext(Dispatchers.Main) {
@@ -363,6 +470,8 @@ class MusicController private constructor(rawContext: Context) {
                 val existingIds = currentQueue.mapTo(HashSet()) { it.id }
                 val unique = autoAdd.filter { existingIds.add(it.id) }
                 if (unique.isNotEmpty()) {
+                    autoplayIds += unique.map { it.id }
+                    autoplayRun += unique.size
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
                     unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
@@ -385,10 +494,7 @@ class MusicController private constructor(rawContext: Context) {
                     val idx = currentQueue.indexOfFirst { it.id == track.id }
                     if (resolved.mediaUri.isNotBlank() && !resolved.mediaUri.startsWith("saavn_enc:") && resolved.mediaUri != track.mediaUri) {
                         if (idx != -1) {
-                            val updated = currentQueue.toMutableList()
-                            updated[idx] = resolved
-                            currentQueue = updated
-                            originalQueueOrder = originalQueueOrder.map { if (it.id == resolved.id) resolved else it }
+                            swapResolved(idx, resolved)
                             val player = controller
                             val currentPos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
                             val wasIdleOrErrored = player?.playbackState == Player.STATE_IDLE
@@ -434,6 +540,36 @@ class MusicController private constructor(rawContext: Context) {
         return true
     }
 
+    /** Replaces slot [idx] with its resolved twin. Same queue structure, so no revision bump and no cancel. */
+    private fun swapResolved(idx: Int, resolved: Track) {
+        quietQueue = true
+        try {
+            currentQueue = currentQueue.toMutableList().also { it[idx] = resolved }
+        } finally {
+            quietQueue = false
+        }
+        originalQueueOrder = originalQueueOrder.map { if (it.id == resolved.id) resolved else it }
+    }
+
+    /** Look-ahead result: swap the URL in, but only for a slot that is still upcoming. */
+    private fun applyPreResolved(resolved: Track) {
+        val player = controller ?: return
+        val from = player.currentMediaItemIndex + 1
+        val idx = (from until minOf(currentQueue.size, player.mediaItemCount))
+            .firstOrNull { currentQueue[it].id == resolved.id } ?: return
+        swapResolved(idx, resolved)
+        player.replaceMediaItem(idx, resolved.toMediaItem())
+    }
+
+    /** Arms the rolling pre-resolve for the next 3 upcoming tracks once per (queue revision, index). */
+    private fun schedulePreResolve() {
+        val idx = controller?.currentMediaItemIndex ?: return
+        val key = queueRevision to idx
+        if (key == scheduledKey) return
+        scheduledKey = key
+        preResolver.update(currentQueue.drop(idx + 1))
+    }
+
     private suspend fun resolvePlayableTrack(track: Track, downloadMgr: TrackDownloadManager): Track {
         if (downloadMgr.isTrackDownloaded(track.id)) {
             return downloadMgr.resolveTrackForPlayback(track)
@@ -445,10 +581,10 @@ class MusicController private constructor(rawContext: Context) {
             val enc = track.mediaUri.removePrefix("saavn_enc:")
             val url = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320")
                 ?: FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160")
-                ?: FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName)
+                ?: FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName, track.durationMs.takeIf { it > 0L })
             if (!url.isNullOrBlank()) track.copy(mediaUri = url) else track
         } else {
-            val details = FullTrackStreamResolver.resolveTrackDetails(track.title, track.artistName, track.albumName)
+            val details = FullTrackStreamResolver.resolveTrackDetails(track.title, track.artistName, track.albumName, track.durationMs.takeIf { it > 0L })
             if (details != null && details.streamUrl.isNotBlank()) {
                 track.copy(
                     mediaUri = details.streamUrl,
@@ -489,7 +625,9 @@ class MusicController private constructor(rawContext: Context) {
     private fun updateState() {
         val player = controller ?: return
         val activeMediaId = player.currentMediaItem?.mediaId
-        val currentTrack = currentQueue.find { it.id == activeMediaId }
+        // By index first: the same song can sit in the queue twice.
+        val currentTrack = currentQueue.getOrNull(player.currentMediaItemIndex)?.takeIf { it.id == activeMediaId }
+            ?: currentQueue.find { it.id == activeMediaId }
             ?: currentQueue.getOrNull(player.currentMediaItemIndex)
             ?: player.currentMediaItem?.let { item ->
                 val meta = item.mediaMetadata
@@ -523,17 +661,22 @@ class MusicController private constructor(rawContext: Context) {
                 bufferedPositionMs = buffered,
                 durationMs = dur,
                 queue = currentQueue,
+                queueRevision = queueRevision,
                 queueIndex = player.currentMediaItemIndex,
                 shuffleMode = isSpotifyShuffleEnabled,
                 smartShuffleMode = currentShuffleMode
             )
         }
         notifyWidgetIfNeeded()
+        schedulePreResolve()
     }
 
+    /** Writes the genre EQ preset once per genre change, off Main. */
     private fun applyAutoGenreEqIfEnabled(track: Track) {
         if (!SettingsManager.autoGenreEq.value) return
         val genre = MusicGenre.inferGenre(track)
+        if (genre == lastEqGenre) return
+        lastEqGenre = genre
         val bands = when (genre) {
             MusicGenre.MASS_BEATS, MusicGenre.HIP_HOP, MusicGenre.ELECTRONIC -> listOf(5f, 3f, 0f, 2f, 4f)
             MusicGenre.MELODIES, MusicGenre.BOLLYWOOD -> listOf(-1f, 1f, 4f, 3f, 0f)
@@ -542,11 +685,13 @@ class MusicController private constructor(rawContext: Context) {
             MusicGenre.DEVOTIONAL -> listOf(2f, 1f, 3f, 3f, 2f)
             else -> listOf(0f, 1f, 3f, 2f, 1f)
         }
-        val prefs = context.getSharedPreferences("spotify_eq_prefs", Context.MODE_PRIVATE)
-        val editor = prefs.edit().putString("auto_eq_preset", "Auto (${genre.shortLabel})")
-        bands.forEachIndexed { idx, v -> editor.putFloat("auto_band_$idx", v) }
-        editor.apply()
-        SettingsManager.notifyEqualizerChanged()
+        scope.launch(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences("spotify_eq_prefs", Context.MODE_PRIVATE)
+            val editor = prefs.edit().putString("auto_eq_preset", "Auto (${genre.shortLabel})")
+            bands.forEachIndexed { idx, v -> editor.putFloat("auto_band_$idx", v) }
+            editor.apply()
+            SettingsManager.notifyEqualizerChanged()
+        }
     }
 
     private fun startProgressPolling() {
@@ -557,36 +702,19 @@ class MusicController private constructor(rawContext: Context) {
                 val player = controller
                 if (player == null || !player.isPlaying) break
 
-                val crossfadeSec = SettingsManager.crossfadeSeconds.value
                 val hasSubscribers = _positionState.subscriptionCount.value > 0
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
-                val halfFadeMs = if (crossfadeSec > 0 && dur > 15_000L) {
-                    (crossfadeSec * 500L).coerceAtLeast(CrossfadeCurve.MIN_OVERLAP_MS)
-                } else 0L
-                val inCrossfadeWindow = halfFadeMs > 0L && (pos < halfFadeMs || dur - pos < halfFadeMs)
+                tracker.setDuration(dur)
 
-                var pollDelayMs = if (hasSubscribers) 150L else 500L
-                if (halfFadeMs > 0L) {
-                    val gain = when {
-                        pos < halfFadeMs -> {
-                            pollDelayMs = 40L
-                            val p = (pos.toFloat() / halfFadeMs.toFloat()).coerceIn(0f, 1f)
-                            CrossfadeCurve.incomingGain(p)
-                        }
-                        dur - pos < halfFadeMs -> {
-                            pollDelayMs = 40L
-                            val p = (1f - (dur - pos).toFloat() / halfFadeMs.toFloat()).coerceIn(0f, 1f)
-                            CrossfadeCurve.outgoingGain(p)
-                        }
-                        else -> 1.0f
-                    }
-                    player.volume = gain.coerceIn(0f, 1f)
-                } else if (abs(player.volume - 1.0f) > 0.01f) {
-                    player.volume = 1.0f
+                // Soft ~1 Hz drift correction of the lyrics clock; it only re-anchors when off by > 80 ms.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastClockResyncMs >= 1_000L) {
+                    lastClockResyncMs = now
+                    positionClock.resync(pos, true, player.playbackParameters.speed)
                 }
 
-                if (hasSubscribers || inCrossfadeWindow || _playbackState.value.durationMs != dur) {
+                if (hasSubscribers || _playbackState.value.durationMs != dur) {
                     _positionState.value = PositionState(
                         currentPositionMs = pos,
                         bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
@@ -597,87 +725,40 @@ class MusicController private constructor(rawContext: Context) {
                     }
                 }
 
-                val activeTrack = _playbackState.value.currentTrack
-                if (activeTrack != null) {
-                    scrobbleManager.onPlaybackProgress(activeTrack, pos)
-                    if (dur > 15_000L && pos >= (dur * 0.75).toLong() && lastCompletedTrackId != activeTrack.id) {
-                        lastCompletedTrackId = activeTrack.id
-                        EchoTasteMlModel.recordInteraction(activeTrack, TasteSignalType.COMPLETION)
-                    }
-                    if (AutoMixPreferences.enabled.value && dur > 20_000L && lastAutoMixPlannedTrackId != activeTrack.id) {
-                        val leadWindowMs = AutoMixPreferences.maxTransitionSeconds.value * 1000L
-                        if (dur - pos <= leadWindowMs) {
-                            val nextIdx = (player.currentMediaItemIndex + 1)
-                            val nextTrack = currentQueue.getOrNull(nextIdx)
-                            if (nextTrack != null) {
-                                lastAutoMixPlannedTrackId = activeTrack.id
-                                val outProfile = TrackAnalyzer.analyze(activeTrack)
-                                val inProfile = TrackAnalyzer.analyze(nextTrack)
-                                val plan = TransitionPlanner.planTransition(
-                                    outgoing = activeTrack,
-                                    outgoingProfile = outProfile,
-                                    incoming = nextTrack,
-                                    incomingProfile = inProfile,
-                                    maxDurationMs = leadWindowMs
-                                )
-                                dualDeckMixer.prepareStandbyTrack(nextTrack, plan.incomingStartMs, plan.tempoRatio)
-                            }
-                        }
-                    }
-                }
+                _playbackState.value.currentTrack?.let { scrobbleManager.onPlaybackProgress(it, pos) }
 
-                delay(pollDelayMs)
+                delay(if (hasSubscribers) 150L else 500L)
             }
-        }
-    }
-
-    private fun ensureFullVolume(player: MediaController? = controller) {
-        player ?: return
-        if (abs(player.volume - 1.0f) > 0.01f) {
-            player.volume = 1.0f
         }
     }
 
     private fun stopProgressPolling() {
         progressJob?.cancel()
         progressJob = null
-        ensureFullVolume(controller)
     }
 
     fun playTrack(track: Track, queue: List<Track> = listOf(track), startPositionMs: Long = 0L) {
         val baseQueue = queue.ifEmpty { listOf(track) }
         val clickedIdx = baseQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         originalQueueOrder = baseQueue
+        val mode = currentShuffleMode
 
-        val activeQueue = when {
-            currentShuffleMode == ShuffleMode.SMART_SHUFFLE && baseQueue.size > 1 ->
-                EchoRecommendationEngine.buildSmartShuffleQueue(
-                    queue = baseQueue,
-                    currentIndex = clickedIdx,
-                    catalogPool = SampleCatalog.sampleTracks,
-                    favorites = cachedFavorites,
-                    recentlyPlayed = cachedRecentlyPlayed
-                )
-            isSpotifyShuffleEnabled && baseQueue.size > 1 ->
-                EchoRecommendationEngine.orderUnplayedFirstShuffle(
-                    queue = baseQueue,
-                    currentIndex = clickedIdx,
-                    playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
-                )
-            else -> baseQueue
-        }
-        val startIndex = activeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         val generation = ++queueGenerationId
         playJob?.cancel()
         continuationJob?.cancel()
+        autoplayRun = 0
+        autoplayIds.clear()
+        pendingSource = PlaySource.USER
+        // Picking another track while one plays counts as a skip; the new play is recorded by its transition.
+        tracker.end(EndReason.SKIPPED_EARLY)
 
         _playbackState.update {
             it.copy(
                 currentTrack = track,
                 isPlaying = true,
                 isLoading = true,
-                queue = activeQueue,
-                queueIndex = startIndex,
+                queue = baseQueue,
+                queueIndex = clickedIdx,
                 shuffleMode = isSpotifyShuffleEnabled,
                 smartShuffleMode = currentShuffleMode,
                 errorMessage = null
@@ -687,6 +768,8 @@ class MusicController private constructor(rawContext: Context) {
         playJob = scope.launch(Dispatchers.IO) {
             try {
                 ensureActive()
+                val activeQueue = orderForPlay(baseQueue, clickedIdx, mode)
+                val startIndex = activeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                 val downloadMgr = TrackDownloadManager.getInstance(context)
                 val updatedQueue = activeQueue.map { t ->
                     if (downloadMgr.isTrackDownloaded(t.id)) downloadMgr.resolveTrackForPlayback(t) else t
@@ -722,10 +805,7 @@ class MusicController private constructor(rawContext: Context) {
                     return@launch
                 }
 
-                SmartRadioQueue.recordTrackPlayed(resolved)
-                EchoRecommendationEngine.recordTrackPlay(resolved)
-                try { repository.recordTrackPlayed(resolved) } catch (_: Exception) {}
-
+                // Play counters are recorded once per start by onMediaItemTransition, not here.
                 val mediaItems = updatedQueue.map { it.toMediaItem() }
                 withContext(Dispatchers.Main) {
                     if (generation != queueGenerationId) return@withContext
@@ -733,7 +813,6 @@ class MusicController private constructor(rawContext: Context) {
                     val player = controller
                     val clampedStartMs = startPositionMs.coerceAtLeast(0L)
                     if (player != null) {
-                        ensureFullVolume(player)
                         player.shuffleModeEnabled = false
                         player.setMediaItems(mediaItems, startIndex, clampedStartMs)
                         player.prepare()
@@ -741,7 +820,6 @@ class MusicController private constructor(rawContext: Context) {
                     } else {
                         pendingAction = {
                             controller?.let {
-                                ensureFullVolume(it)
                                 it.shuffleModeEnabled = false
                                 it.setMediaItems(mediaItems, startIndex, clampedStartMs)
                                 it.prepare()
@@ -772,23 +850,6 @@ class MusicController private constructor(rawContext: Context) {
                         startProgressPolling()
                     }
                 }
-
-                // Pre-resolve the next track in queue for smooth transitions
-                val nextIndex = startIndex + 1
-                if (nextIndex < updatedQueue.size) {
-                    val nextTrack = updatedQueue[nextIndex]
-                    val nextResolved = resolvePlayableTrack(nextTrack, downloadMgr)
-                    if (nextResolved.mediaUri != nextTrack.mediaUri && nextResolved.mediaUri.isNotBlank()) {
-                        withContext(Dispatchers.Main) {
-                            if (generation == queueGenerationId && nextIndex in currentQueue.indices) {
-                                val mutable = currentQueue.toMutableList()
-                                mutable[nextIndex] = nextResolved
-                                currentQueue = mutable
-                                controller?.replaceMediaItem(nextIndex, nextResolved.toMediaItem())
-                            }
-                        }
-                    }
-                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -806,6 +867,23 @@ class MusicController private constructor(rawContext: Context) {
                     }
                 }
             }
+        }
+    }
+
+    /** Library plus recent plays: the pool Smart Shuffle draws recommendations from. Off Main. */
+    private suspend fun shufflePool(): List<Track> =
+        (runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList()) + cachedRecentlyPlayed + cachedFavorites)
+            .distinctBy { TrackKey.of(it) }
+            .ifEmpty { SampleCatalog.sampleTracks }
+
+    /** Shuffle call site for a fresh queue: current track first, artist spread, never on Main. */
+    private suspend fun orderForPlay(base: List<Track>, currentIdx: Int, mode: ShuffleMode): List<Track> {
+        if (base.size < 2 || mode == ShuffleMode.OFF) return base
+        val played = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+        return if (mode == ShuffleMode.SMART_SHUFFLE) {
+            SmartShuffle.build(EchoTasteMlModel, base, currentIdx, shufflePool(), cachedFavorites, cachedRecentlyPlayed, played)
+        } else {
+            BalancedShuffle.shuffleQueue(base, currentIdx, played)
         }
     }
 
@@ -842,6 +920,8 @@ class MusicController private constructor(rawContext: Context) {
                 val existingIds = currentQueue.mapTo(HashSet()) { it.id }
                 val unique = live.filter { existingIds.add(it.id) }
                 if (unique.isNotEmpty()) {
+                    autoplayIds += unique.map { it.id }
+                    autoplayRun += unique.size
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
                     unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
@@ -975,13 +1055,9 @@ class MusicController private constructor(rawContext: Context) {
             pendingAction = { skipNext() }
             return
         }
-        val currentTrack = _playbackState.value.currentTrack
-        val pos = player.currentPosition
-        if (currentTrack != null && pos in 1L..24_999L) {
-            EchoRecommendationEngine.recordEarlySkip(currentTrack)
-        }
+        autoplayRun = 0
+        // The skip itself is classified by ListeningTracker when the transition arrives.
         if (player.hasNextMediaItem()) {
-            ensureFullVolume(player)
             player.seekToNextMediaItem()
         } else {
             val nextIdx = (_playbackState.value.queueIndex + 1)
@@ -997,7 +1073,7 @@ class MusicController private constructor(rawContext: Context) {
             pendingAction = { skipPrevious() }
             return
         }
-        ensureFullVolume(player)
+        autoplayRun = 0
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
             player.seekTo(0L)
         } else {
@@ -1006,8 +1082,8 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun seekTo(positionMs: Long) {
-        ensureFullVolume(controller)
         controller?.seekTo(positionMs)
+        syncClock()
         val dur = controller?.duration?.coerceAtLeast(0L) ?: _playbackState.value.durationMs
         _positionState.value = PositionState(
             currentPositionMs = positionMs,
@@ -1034,9 +1110,8 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     /**
-     * Spotify-style Shuffle Toggle:
-     * Applies Unplayed-First + Balanced Artist-Spacing Shuffle to the upcoming queue
-     * without interrupting the currently playing audio stream.
+     * Shuffle on/off (OFF <-> SHUFFLE). Only the upcoming part of the queue is reordered; the playing
+     * track and everything already played stay where they are, so Previous keeps working.
      */
     fun toggleShuffle() {
         val next = if (currentShuffleMode == ShuffleMode.OFF) ShuffleMode.SHUFFLE else ShuffleMode.OFF
@@ -1044,7 +1119,8 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     /**
-     * Spotify 3-state Shuffle Cycle: OFF -> SHUFFLE -> SMART_SHUFFLE (with AI recommendations) -> OFF.
+     * 3-state shuffle cycle: OFF -> SHUFFLE -> SMART_SHUFFLE (recommendations woven in) -> OFF.
+     * UI call site for the smart shuffle toggle.
      */
     fun cycleShuffleMode() {
         val next = when (currentShuffleMode) {
@@ -1058,72 +1134,51 @@ class MusicController private constructor(rawContext: Context) {
     private fun applyShuffleMode(nextMode: ShuffleMode) {
         currentShuffleMode = nextMode
         isSpotifyShuffleEnabled = nextMode != ShuffleMode.OFF
-        val player = controller
-        val currentIdx = player?.currentMediaItemIndex ?: _playbackState.value.queueIndex
-        val activeTrack = currentQueue.getOrNull(currentIdx) ?: _playbackState.value.currentTrack
+        _playbackState.update { it.copy(shuffleMode = isSpotifyShuffleEnabled, smartShuffleMode = nextMode) }
+        notifyWidgetIfNeeded()
 
-        if (currentQueue.size > 1 && activeTrack != null) {
+        val idx = controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex
+        val snapshot = currentQueue
+        val active = snapshot.getOrNull(idx) ?: return
+        if (snapshot.size < 2) return
+        val original = originalQueueOrder
+        val revision = queueRevision
+
+        // Ranking and shuffling run on Default; the result is applied only if the queue did not change meanwhile.
+        scope.launch(Dispatchers.Default) {
+            val played = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+            val upcoming = SmartShuffle.strip(snapshot.drop(idx + 1))
             val reordered = when (nextMode) {
-                ShuffleMode.SHUFFLE -> EchoRecommendationEngine.orderUnplayedFirstShuffle(
-                    queue = currentQueue,
-                    currentIndex = currentIdx.coerceIn(0, currentQueue.lastIndex),
-                    playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
-                )
-                ShuffleMode.SMART_SHUFFLE -> {
-                    val smartBaseQueue = if (originalQueueOrder.isNotEmpty()) {
-                        if (originalQueueOrder.any { it.id == activeTrack.id }) {
-                            originalQueueOrder
-                        } else {
-                            listOf(activeTrack) + originalQueueOrder
-                        }
-                    } else {
-                        currentQueue
-                    }
-                    EchoRecommendationEngine.buildSmartShuffleQueue(
-                        queue = smartBaseQueue,
-                        currentIndex = smartBaseQueue.indexOfFirst { it.id == activeTrack.id }
-                            .takeIf { it >= 0 } ?: 0,
-                        catalogPool = SampleCatalog.sampleTracks,
-                        favorites = cachedFavorites,
-                        recentlyPlayed = cachedRecentlyPlayed
-                    )
-                }
-                ShuffleMode.OFF -> {
-                    val base = originalQueueOrder.ifEmpty { currentQueue }
-                    val baseActiveIdx = base.indexOfFirst { it.id == activeTrack.id }
-                    if (baseActiveIdx != -1) {
-                        val tail = base.subList(baseActiveIdx + 1, base.size)
-                        val head = base.subList(0, baseActiveIdx)
-                        listOf(activeTrack) + tail + head
-                    } else {
-                        currentQueue
-                    }
-                }
+                ShuffleMode.SHUFFLE -> BalancedShuffle.shuffleQueue(listOf(active) + upcoming, 0, played).drop(1)
+                ShuffleMode.SMART_SHUFFLE -> SmartShuffle.build(
+                    EchoTasteMlModel, listOf(active) + upcoming, 0, shufflePool(), cachedFavorites, cachedRecentlyPlayed, played
+                ).drop(1)
+                ShuffleMode.OFF -> originalOrderOf(original, active, upcoming)
             }
-
-            if (player != null && currentIdx in 0 until player.mediaItemCount) {
-                if (currentIdx + 1 < player.mediaItemCount) {
-                    player.removeMediaItems(currentIdx + 1, player.mediaItemCount)
-                }
-                if (currentIdx > 0) {
-                    player.removeMediaItems(0, currentIdx)
-                }
-                val upcoming = reordered.drop(1)
-                if (upcoming.isNotEmpty()) {
-                    player.addMediaItems(upcoming.map { it.toMediaItem() })
-                }
+            withContext(Dispatchers.Main) {
+                if (queueRevision == revision) replaceUpcoming(idx, reordered)
             }
-            currentQueue = reordered
         }
+    }
 
-        _playbackState.update {
-            it.copy(
-                shuffleMode = isSpotifyShuffleEnabled,
-                smartShuffleMode = currentShuffleMode,
-                queue = currentQueue,
-                queueIndex = controller?.currentMediaItemIndex ?: 0
-            )
+    /** Upcoming tracks back in their pre-shuffle order (those after [active] first, then the wrapped head). */
+    private fun originalOrderOf(original: List<Track>, active: Track, upcoming: List<Track>): List<Track> {
+        val left = upcoming.mapTo(HashSet()) { it.id }
+        val ai = original.indexOfFirst { it.id == active.id }
+        val ordered = (original.drop(ai + 1) + original.take(ai.coerceAtLeast(0))).filter { it.id in left }
+        val seen = ordered.mapTo(HashSet()) { it.id }
+        return ordered + upcoming.filter { it.id !in seen }
+    }
+
+    /** Swaps everything after [idx] in the player and in the logical queue. Main thread. */
+    private fun replaceUpcoming(idx: Int, upcoming: List<Track>) {
+        val player = controller
+        if (player != null && idx in 0 until player.mediaItemCount) {
+            if (idx + 1 < player.mediaItemCount) player.removeMediaItems(idx + 1, player.mediaItemCount)
+            if (upcoming.isNotEmpty()) player.addMediaItems(upcoming.map { it.toMediaItem() })
         }
+        currentQueue = currentQueue.take(idx + 1) + upcoming
+        _playbackState.update { it.copy(queueIndex = controller?.currentMediaItemIndex ?: idx) }
         notifyWidgetIfNeeded()
     }
 
@@ -1135,21 +1190,11 @@ class MusicController private constructor(rawContext: Context) {
         if (currentQueue.size < 3) return 1f
         val currentIdx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
             .coerceIn(0, currentQueue.lastIndex)
-        val activeAndPast = currentQueue.subList(0, currentIdx + 1)
         val upcoming = currentQueue.subList(currentIdx + 1, currentQueue.size)
         if (upcoming.size < 2) return 1f
 
         val (harmonized, avgScore) = EchoRecommendationEngine.harmonizeTracks(upcoming)
-        val newQueue = activeAndPast + harmonized
-        val player = controller
-        if (player != null && currentIdx in 0 until player.mediaItemCount) {
-            if (currentIdx + 1 < player.mediaItemCount) {
-                player.removeMediaItems(currentIdx + 1, player.mediaItemCount)
-            }
-            player.addMediaItems(harmonized.map { it.toMediaItem() })
-        }
-        currentQueue = newQueue
-        _playbackState.update { it.copy(queue = currentQueue) }
+        replaceUpcoming(currentIdx, harmonized)
         return avgScore
     }
 
@@ -1170,21 +1215,18 @@ class MusicController private constructor(rawContext: Context) {
                 track = track.copy(isFavorite = newStatus),
                 signal = if (newStatus) TasteSignalType.LIKE else TasteSignalType.UNLIKE
             )
+            recordExplicit(track, if (newStatus) ExplicitSignal.LIKE else ExplicitSignal.UNLIKE)
             withContext(Dispatchers.Main) {
+                // Side effects live outside update { }: its lambda may re-run on a CAS retry.
+                fun List<Track>.flagged() = map { if (it.id == track.id) it.copy(isFavorite = newStatus) else it }
+                quietQueue = true
+                try { currentQueue = currentQueue.flagged() } finally { quietQueue = false }
+                originalQueueOrder = originalQueueOrder.flagged()
                 _playbackState.update { state ->
-                    val updatedCurrent = if (state.currentTrack?.id == track.id) {
-                        state.currentTrack.copy(isFavorite = newStatus)
-                    } else state.currentTrack
-                    val updatedQueue = state.queue.map {
-                        if (it.id == track.id) it.copy(isFavorite = newStatus) else it
-                    }
-                    currentQueue = currentQueue.map {
-                        if (it.id == track.id) it.copy(isFavorite = newStatus) else it
-                    }
-                    originalQueueOrder = originalQueueOrder.map {
-                        if (it.id == track.id) it.copy(isFavorite = newStatus) else it
-                    }
-                    state.copy(currentTrack = updatedCurrent, queue = updatedQueue)
+                    state.copy(
+                        currentTrack = state.currentTrack?.let { if (it.id == track.id) it.copy(isFavorite = newStatus) else it },
+                        queue = state.queue.flagged()
+                    )
                 }
             }
         }
@@ -1201,6 +1243,7 @@ class MusicController private constructor(rawContext: Context) {
         val currentIdx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
             .coerceIn(0, currentQueue.lastIndex)
         val insertPos = currentIdx + 1
+        scope.launch { recordExplicit(track, ExplicitSignal.ADD_TO_QUEUE) }
         val activeTrack = currentQueue.getOrNull(currentIdx)
 
         // Remove duplicate upcoming entries in player if present
@@ -1221,7 +1264,11 @@ class MusicController private constructor(rawContext: Context) {
         }
     }
 
+    private suspend fun recordExplicit(track: Track, signal: ExplicitSignal) =
+        signalStore.recordExplicit(TrackKey.of(track), TrackKey.artist(track.artistName), signal)
+
     fun addToQueue(track: Track) {
+        scope.launch { recordExplicit(track, ExplicitSignal.ADD_TO_QUEUE) }
         currentQueue = currentQueue + track
         originalQueueOrder = originalQueueOrder + track
         controller?.addMediaItem(track.toMediaItem())
@@ -1309,30 +1356,21 @@ class MusicController private constructor(rawContext: Context) {
      * while keeping the active track playing seamlessly.
      */
     fun shuffleUpcomingQueue() {
-        val player = controller
-        val currentIdx = (player?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
+        val idx = (controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex)
             .coerceIn(0, (currentQueue.size - 1).coerceAtLeast(0))
-        if (currentQueue.size <= currentIdx + 2) return
-
-        val playedOrCurrent = currentQueue.subList(0, currentIdx + 1)
-        val upcoming = currentQueue.subList(currentIdx + 1, currentQueue.size)
-        val shuffledUpcoming = EchoRecommendationEngine.orderUnplayedFirstShuffle(
-            queue = upcoming,
-            currentIndex = 0,
-            playedSongKeys = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+        if (currentQueue.size <= idx + 2) return
+        val played = SmartRadioQueue.getRecentlyPlayedKeysSnapshot()
+        val shuffled = BalancedShuffle.shuffle(
+            currentQueue.drop(idx + 1),
+            artistOf = { TrackKey.artist(it.artistName) },
+            demoted = { TrackKey.of(it) in played }
         )
-        val newQueue = playedOrCurrent + shuffledUpcoming
-        currentQueue = newQueue
-        if (player != null && currentIdx + 1 < player.mediaItemCount) {
-            player.removeMediaItems(currentIdx + 1, player.mediaItemCount)
-            player.addMediaItems(shuffledUpcoming.map { it.toMediaItem() })
-        }
-        _playbackState.update { it.copy(queue = currentQueue, queueIndex = currentIdx) }
-        notifyWidgetIfNeeded()
+        replaceUpcoming(idx, shuffled)
     }
 
     fun playQueueIndex(index: Int) {
         if (index !in currentQueue.indices) return
+        autoplayRun = 0
         controller?.seekTo(index, 0L)
     }
 
@@ -1395,6 +1433,8 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     fun stopAndClear() {
+        tracker.end(EndReason.USER_PAUSED_EXIT)
+        preResolver.cancel()
         playJob?.cancel()
         playJob = null
         continuationJob?.cancel()
@@ -1423,7 +1463,8 @@ class MusicController private constructor(rawContext: Context) {
         cancelSleepTimer()
         discordPresence.clearPresence()
         hapticsController.detach()
-        dualDeckMixer.release()
+        tracker.end(EndReason.USER_PAUSED_EXIT)
+        preResolver.cancel()
         castPlayback.release()
         playJob?.cancel()
         playJob = null
@@ -1475,6 +1516,7 @@ class MusicController private constructor(rawContext: Context) {
             .setArtist(artistName)
             .setAlbumTitle(albumName)
             .setArtworkUri(artUri)
+            .setDurationMs(durationMs.takeIf { it > 0L })
             .build()
 
         val safeUri = if (mediaUri.isNotBlank() &&
@@ -1492,6 +1534,9 @@ class MusicController private constructor(rawContext: Context) {
             .apply {
                 if (safeUri.isNotBlank()) {
                     setUri(safeUri)
+                    setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(safeUri)).build())
+                    // One cache entry per song, whatever token the URL carries (see CacheKeys).
+                    CacheKeys.forTrack(id, safeUri)?.let { setCustomCacheKey(it) }
                 } else {
                     setUri(Uri.EMPTY)
                 }
@@ -1509,10 +1554,8 @@ class MusicController private constructor(rawContext: Context) {
         private var INSTANCE: MusicController? = null
 
         fun getInstance(context: Context): MusicController {
-            return INSTANCE ?: synchronized(this) {
-                val instance = MusicController(context.applicationContext)
-                INSTANCE = instance
-                instance
+            return INSTANCE ?: synchronized(MusicController::class.java) {
+                INSTANCE ?: MusicController(context.applicationContext).also { INSTANCE = it }
             }
         }
     }

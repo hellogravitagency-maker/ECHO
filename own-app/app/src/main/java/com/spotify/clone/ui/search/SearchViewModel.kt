@@ -1,7 +1,7 @@
 package com.spotify.clone.ui.search
 
 import android.app.Application
-import androidx.compose.ui.graphics.Color
+import com.spotify.clone.core.designsystem.EchoTints
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.spotify.clone.core.data.AudioRepository
@@ -14,12 +14,6 @@ import com.spotify.clone.core.data.SearchRankingEngine
 import com.spotify.clone.core.data.SearchSuggestionService
 import com.spotify.clone.core.data.TrendingRegion
 import com.spotify.clone.core.data.WorldOnboardingCatalog
-import com.spotify.clone.core.designsystem.CategoryDance
-import com.spotify.clone.core.designsystem.CategoryHipHop
-import com.spotify.clone.core.designsystem.CategoryIndie
-import com.spotify.clone.core.designsystem.CategoryMood
-import com.spotify.clone.core.designsystem.CategoryPop
-import com.spotify.clone.core.designsystem.CategoryRock
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.mvi.UiEvent
@@ -95,20 +89,20 @@ data class SearchState(
     val recommendedSearchChips: List<String> = listOf("Om 2026", "Trending", "Devara", "Pushpa 2", "The Weeknd", "Sid Sriram"),
     val isShowingSuggestions: Boolean = false,
     val categories: List<CategoryItem> = listOf(
-        CategoryItem("pop", "Global Pop", CategoryPop, "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80", "Pop Hits"),
-        CategoryItem("hiphop", "Hip-Hop", CategoryHipHop, "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=400&q=80", "Hip-Hop"),
-        CategoryItem("bollywood", "Bollywood", Color(0xFFE55B3C), "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg", "Hindi Top Hits"),
-        CategoryItem("telugu", "Telugu", Color(0xFFD64040), "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg", "Telugu Hits"),
-        CategoryItem("tamil", "Tamil", Color(0xFF8E44AD), "https://c.saavncdn.com/artists/Anirudh_Ravichander_003_20260121134149_500x500.jpg", "Tamil Top Hits"),
-        CategoryItem("punjabi", "Punjabi", Color(0xFFF97316), "https://c.saavncdn.com/888/Kalki-2898-Ad-Telugu-Telugu-2024-20240712063717-500x500.jpg", "Punjabi Hits"),
-        CategoryItem("kpop", "K-Pop", Color(0xFFEC4899), "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80", "K-Pop Hits"),
-        CategoryItem("latin", "Latin", Color(0xFFE11D48), "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&q=80", "Latin Top Hits"),
-        CategoryItem("rock", "Rock", CategoryRock, "https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=400&q=80", "Rock"),
-        CategoryItem("indie", "Indie", CategoryIndie, "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&q=80", "Indie"),
-        CategoryItem("dance", "Dance / EDM", CategoryDance, "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=400&q=80", "Dance"),
-        CategoryItem("chill", "Chill & Lo-Fi", CategoryMood, "https://c.saavncdn.com/307/Samayama-From-Hi-Nanna-Telugu-2023-20230918164922-500x500.jpg", "Chill Lo-Fi"),
-        CategoryItem("romance", "Romance", Color(0xFFE84393), "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg", "Romance"),
-        CategoryItem("classical", "Classical", Color(0xFF16A085), "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=400&q=80", "Classical")
+        CategoryItem("pop", "Global Pop", EchoTints.Violet, "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80", "Pop Hits"),
+        CategoryItem("hiphop", "Hip-Hop", EchoTints.Rose, "https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=400&q=80", "Hip-Hop"),
+        CategoryItem("bollywood", "Bollywood", EchoTints.Coral, "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg", "Hindi Top Hits"),
+        CategoryItem("telugu", "Telugu", EchoTints.Amber, "https://c.saavncdn.com/313/Devara-Part-1-Telugu-Telugu-2024-20240926171010-500x500.jpg", "Telugu Hits"),
+        CategoryItem("tamil", "Tamil", EchoTints.Plum, "https://c.saavncdn.com/artists/Anirudh_Ravichander_003_20260121134149_500x500.jpg", "Tamil Top Hits"),
+        CategoryItem("punjabi", "Punjabi", EchoTints.Moss, "https://c.saavncdn.com/888/Kalki-2898-Ad-Telugu-Telugu-2024-20240712063717-500x500.jpg", "Punjabi Hits"),
+        CategoryItem("kpop", "K-Pop", EchoTints.Indigo, "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&q=80", "K-Pop Hits"),
+        CategoryItem("latin", "Latin", EchoTints.Rose, "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&q=80", "Latin Top Hits"),
+        CategoryItem("rock", "Rock", EchoTints.Slate, "https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=400&q=80", "Rock"),
+        CategoryItem("indie", "Indie", EchoTints.Teal, "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&q=80", "Indie"),
+        CategoryItem("dance", "Dance / EDM", EchoTints.Azure, "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=400&q=80", "Dance"),
+        CategoryItem("chill", "Chill & Lo-Fi", EchoTints.Plum, "https://c.saavncdn.com/307/Samayama-From-Hi-Nanna-Telugu-2023-20230918164922-500x500.jpg", "Chill Lo-Fi"),
+        CategoryItem("romance", "Romance", EchoTints.Coral, "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg", "Romance"),
+        CategoryItem("classical", "Classical", EchoTints.Teal, "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=400&q=80", "Classical")
     )
 ) : UiState
 

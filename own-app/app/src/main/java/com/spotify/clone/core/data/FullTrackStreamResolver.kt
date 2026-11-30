@@ -1,15 +1,16 @@
 package com.spotify.clone.core.data
 
-import android.text.Html
 import android.util.Log
 import com.spotify.clone.core.model.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
 
 data class StreamResolution(
@@ -20,9 +21,16 @@ data class StreamResolution(
 )
 
 /**
- * Resolves full-length studio audio streams (160kbps / 320kbps) for any song in the catalog,
- * including movie soundtracks (Baahubali, Devara, Pushpa, Kalki, etc.), regional melodies,
- * and private indie singles, completely eliminating 30-second promotional cutoffs and artwork mismatch.
+ * Resolves full-length audio streams for catalog tracks that only carry a preview, an encrypted
+ * token or nothing at all.
+ *
+ * Matching: every search hit is scored on normalised title + artist + duration by
+ * [StreamMatchScorer]; hits below the minimum score and unrequested karaoke/cover/remix/slowed/8D
+ * variants are rejected, so an unresolved track fails (and the caller falls back) instead of
+ * playing unrelated audio. The Audius fallback goes through the same scorer.
+ *
+ * Legal/stability note: the JioSaavn endpoints are private and unofficial; this is inherent to the
+ * current catalog design and not addressed here.
  */
 object FullTrackStreamResolver {
 
@@ -33,17 +41,24 @@ object FullTrackStreamResolver {
     private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L // 20 minutes
     private const val MAX_STREAM_CACHE_ENTRIES = 200
     private const val MAX_DETAILS_CACHE_ENTRIES = 200
+    /** Whole-resolution budget; callers sit on the playback start path. */
+    private const val RESOLVE_DEADLINE_MS = 25_000L
+    private const val MAX_TOKEN_ATTEMPTS_PER_TRACK = 3
+    /** Audius uploads are user-generated, so they must match more tightly than studio catalogue hits. */
+    private const val AUDIUS_MIN_SCORE = 72.0
 
-    private val WORDS_SPLIT_REGEX = Regex("[^a-zA-Z0-9]+")
-    private val BRACKET_STRIP_REGEX = Regex("[\\[(].*?[\\])]")
     private val MOVIE_FROM_PATTERN = Pattern.compile("[\\[(]From [\"']?([^\"'()\\]]+)", Pattern.CASE_INSENSITIVE)
+    private val PREVIEW_URI_REGEX = Regex("(^|[/_.\\-?=&])preview([/_.\\-?=&]|$)", RegexOption.IGNORE_CASE)
+
+    /** Bounds concurrent catalog lookups so a queue fill cannot hammer the endpoint. */
+    private val networkPermits = Semaphore(permits = 3)
 
     private data class CachedStreamEntry(
         val url: String,
         val cachedAtMs: Long
     )
 
-    // Bounded in-memory LRU+TTL caches mapping normalized "title_artist_album" -> full stream URL / details
+    // Bounded in-memory LRU+TTL caches mapping normalized request key -> full stream URL / details
     private val streamCache: MutableMap<String, CachedStreamEntry> = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, CachedStreamEntry>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStreamEntry>?): Boolean =
@@ -57,11 +72,13 @@ object FullTrackStreamResolver {
         }
     )
 
-    fun needsResolution(track: Track): Boolean {
-        val uri = track.mediaUri.trim()
+    fun needsResolution(track: Track): Boolean = needsResolution(track.mediaUri)
+
+    internal fun needsResolution(mediaUri: String): Boolean {
+        val uri = mediaUri.trim()
         return uri.isBlank() ||
                 uri.equals("null", ignoreCase = true) ||
-                uri.contains("preview") ||
+                PREVIEW_URI_REGEX.containsMatchIn(uri) ||
                 uri.contains("apple.com") ||
                 uri.contains("mzstatic") ||
                 uri.contains("codeskulptor") ||
@@ -98,17 +115,28 @@ object FullTrackStreamResolver {
         return if (value.isEmpty() || value.equals("null", ignoreCase = true)) fallback else value
     }
 
-    /**
-     * Resolves a full-length un-truncated studio audio stream URL for a given track,
-     * utilizing movie metadata, album context, and multi-candidate search.
-     */
-    suspend fun resolveStreamUrl(title: String, artistName: String, albumName: String = ""): String? = withContext(Dispatchers.IO) {
-        val cacheKey = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}"
-        getCachedStreamIfFresh(cacheKey)?.let { return@withContext it }
+    private fun cacheKey(title: String, artistName: String, albumName: String, durationMs: Long?): String {
+        val base = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}"
+        val bucket = durationMs?.takeIf { it >= StreamMatchScorer.MIN_TRUSTED_DURATION_MS }?.let { it / 10_000L }
+        return if (bucket != null) "${base}_d$bucket" else base
+    }
 
-        val details = resolveTrackDetails(title, artistName, albumName)
+    /**
+     * Resolves a full-length un-truncated stream URL for a given track. Pass [durationMs] when the
+     * caller knows the real track length: it is the strongest guard against wrong-version audio.
+     */
+    suspend fun resolveStreamUrl(
+        title: String,
+        artistName: String,
+        albumName: String = "",
+        durationMs: Long? = null
+    ): String? = withContext(Dispatchers.IO) {
+        val key = cacheKey(title, artistName, albumName, durationMs)
+        getCachedStreamIfFresh(key)?.let { return@withContext it }
+
+        val details = resolveTrackDetails(title, artistName, albumName, durationMs)
         if (details != null && details.streamUrl.isNotBlank()) {
-            putCachedStream(cacheKey, details.streamUrl)
+            putCachedStream(key, details.streamUrl)
             return@withContext details.streamUrl
         }
 
@@ -117,235 +145,248 @@ object FullTrackStreamResolver {
     }
 
     /**
-     * Resolves full studio stream URL along with authentic album art and title metadata.
+     * Resolves a full studio stream URL along with album art and album metadata. Returns null when no
+     * candidate reaches [StreamMatchScorer.MIN_SCORE].
      */
-    suspend fun resolveTrackDetails(title: String, artistName: String, albumName: String = ""): StreamResolution? = withContext(Dispatchers.IO) {
-        val cacheKey = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}"
+    suspend fun resolveTrackDetails(
+        title: String,
+        artistName: String,
+        albumName: String = "",
+        durationMs: Long? = null
+    ): StreamResolution? = withContext(Dispatchers.IO) {
+        val key = cacheKey(title, artistName, albumName, durationMs)
         val now = System.currentTimeMillis()
-        detailsCache[cacheKey]?.let { (cachedDetails, cachedAt) ->
+        detailsCache[key]?.let { (cachedDetails, cachedAt) ->
             if (now - cachedAt <= STREAM_CACHE_TTL_MS) {
                 return@withContext cachedDetails
             } else {
-                detailsCache.remove(cacheKey)
+                detailsCache.remove(key)
             }
         }
 
-        val candidates = generateCandidates(title, artistName, albumName)
-        Log.d(TAG, "Resolving full track details for '$title' ($artistName) across ${candidates.size} candidates: $candidates")
+        val request = StreamRequest(
+            title = MatchText.decodeHtml(title),
+            artist = MatchText.decodeHtml(artistName),
+            album = MatchText.decodeHtml(albumName),
+            durationMs = durationMs
+        )
+        if (request.title.isBlank()) return@withContext null
 
-        for (candidate in candidates) {
-            val match = findEncryptedMediaMatch(candidate, expectedTitle = title)
-            if (match != null) {
-                val fullUrl = resolveAuthToken(match.streamUrl, bitrate = "320")
-                    ?: resolveAuthToken(match.streamUrl, bitrate = "160")
-                if (!fullUrl.isNullOrBlank()) {
-                    Log.d(TAG, "Successfully resolved full studio stream for '$title' via candidate '$candidate': $fullUrl")
-                    val resolved = match.copy(streamUrl = fullUrl)
-                    detailsCache[cacheKey] = resolved to System.currentTimeMillis()
-                    putCachedStream(cacheKey, fullUrl)
-                    return@withContext resolved
-                }
+        val resolved = withTimeoutOrNull(RESOLVE_DEADLINE_MS) {
+            networkPermits.withPermit {
+                resolveFromSaavn(request, title, artistName, albumName)
+                    ?: resolveFromAudius(request)
             }
         }
-
-        // Secondary fallback: query Audius decentralized network for private/indie songs
-        val audiusStream = resolveAudiusStream(title, artistName)
-        if (!audiusStream.isNullOrBlank()) {
-            val resolved = StreamResolution(streamUrl = audiusStream)
-            detailsCache[cacheKey] = resolved to System.currentTimeMillis()
-            putCachedStream(cacheKey, audiusStream)
-            return@withContext resolved
+        if (resolved != null) {
+            detailsCache[key] = resolved to System.currentTimeMillis()
+            putCachedStream(key, resolved.streamUrl)
         }
-
-        null
+        resolved
     }
 
-    private fun findEncryptedMediaMatch(query: String, expectedTitle: String = ""): StreamResolution? {
-        var conn: HttpURLConnection? = null
-        try {
-            val encodedQuery = URLEncoder.encode(query.trim(), "UTF-8")
-            val searchUrl = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=10&p=1&q=$encodedQuery"
-            conn = openConnection(searchUrl)
-            if (conn.responseCode == 200) {
-                val respText = NetworkSecurity.readBoundedText(conn.inputStream)
-                val json = JSONObject(respText)
-                val results = json.optJSONArray("results")
-                if (results != null && results.length() > 0) {
-                    val cleanExp = cleanTitle(expectedTitle).lowercase()
+    /** One scored JioSaavn search hit plus the fields needed to build a [StreamResolution]. */
+    private class SaavnHit(
+        val candidate: StreamCandidate,
+        val encryptedUrl: String,
+        val coverArtUrl: String?
+    )
 
-                    var bestItem: JSONObject? = null
-                    var bestScore = -1
+    private suspend fun resolveFromSaavn(
+        request: StreamRequest,
+        rawTitle: String,
+        rawArtist: String,
+        rawAlbum: String
+    ): StreamResolution? {
+        val queries = generateCandidates(rawTitle, rawArtist, rawAlbum)
+        Log.d(TAG, "Resolving '${request.title}' across ${queries.size} queries")
 
-                    for (i in 0 until results.length()) {
-                        val item = results.optJSONObject(i) ?: continue
-                        val moreInfo = item.optJSONObject("more_info")
-                        val enc = moreInfo?.safeOptString("encrypted_media_url") ?: ""
-                        if (enc.isBlank()) continue
-
-                        val rawTitle = item.safeOptString("title")
-                        val itemTitle = Html.fromHtml(rawTitle, Html.FROM_HTML_MODE_LEGACY).toString()
-                        val cleanItem = cleanTitle(itemTitle).lowercase()
-
-                        val rawAlbum = moreInfo?.safeOptString("album") ?: ""
-                        val itemAlbum = Html.fromHtml(rawAlbum, Html.FROM_HTML_MODE_LEGACY).toString().lowercase()
-
-                        val isTitleMatch = cleanExp.isBlank() ||
-                                cleanItem == cleanExp ||
-                                cleanItem.contains(cleanExp) ||
-                                cleanExp.contains(cleanItem) ||
-                                hasWordOverlap(cleanItem, cleanExp)
-
-                        if (!isTitleMatch) continue
-
-                        // Scoring: prefer original albums/singles over generic compilations
-                        var score = 10
-                        if (cleanItem == cleanExp) score += 20
-                        if (itemAlbum.contains("superhits") ||
-                            itemAlbum.contains("waves") ||
-                            itemAlbum.contains("collection") ||
-                            itemAlbum.contains("mashup") ||
-                            itemAlbum.contains("top 10") ||
-                            itemAlbum.contains("top 20") ||
-                            itemAlbum.contains("romantic songs")) {
-                            score -= 8
-                        } else {
-                            score += 10
-                        }
-
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestItem = item
-                        }
-                    }
-
-                    if (bestItem != null) {
-                        val moreInfo = bestItem.optJSONObject("more_info")
-                        val enc = moreInfo?.safeOptString("encrypted_media_url") ?: ""
-                        val rawCover = bestItem.safeOptString("image").replace("150x150", "500x500")
-                        val safeCover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(rawCover)
-                        val rawAlbum = moreInfo?.safeOptString("album") ?: ""
-                        val resolvedAlbum = Html.fromHtml(rawAlbum, Html.FROM_HTML_MODE_LEGACY).toString().trim()
-                        val durationSec = moreInfo?.optLong("duration", 210L) ?: 210L
-
-                        return StreamResolution(
-                            streamUrl = enc,
-                            coverArtUrl = safeCover,
-                            albumName = resolvedAlbum.ifBlank { null },
-                            durationMs = durationSec * 1000L
-                        )
-                    }
-                }
+        // Score every hit from every query variant, then take the global best (not first-wins).
+        val ranked = ArrayList<Pair<StreamCandidate, StreamMatch>>()
+        val hitsByCandidate = HashMap<StreamCandidate, SaavnHit>()
+        val seenEncrypted = HashSet<String>()
+        var offset = 0
+        for (query in queries) {
+            currentCoroutineContext().ensureActive()
+            val hits = searchSaavn(query, offset)
+            offset += hits.size
+            for (hit in hits) {
+                if (!seenEncrypted.add(hit.encryptedUrl)) continue // same song surfaced by another query
+                val match = StreamMatchScorer.score(request, hit.candidate) ?: continue
+                if (match.total < StreamMatchScorer.MIN_SCORE) continue
+                hitsByCandidate[hit.candidate] = hit
+                ranked += hit.candidate to match
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "findEncryptedMediaMatch failed for query '$query'", e)
-        } finally {
-            conn?.disconnect()
+            if (ranked.any { it.second.total >= StreamMatchScorer.CONFIDENT_SCORE }) break
+        }
+        if (ranked.isEmpty()) return null
+        ranked.sortWith { a, b -> StreamMatchScorer.compareRanked(a, b) }
+
+        // The best hit might have a dead token; fall through to the next-best acceptable hit.
+        for ((candidate, _) in ranked.take(MAX_TOKEN_ATTEMPTS_PER_TRACK)) {
+            val hit = hitsByCandidate[candidate] ?: continue
+            val fullUrl = resolveAuthToken(hit.encryptedUrl, bitrate = "320")
+                ?: resolveAuthToken(hit.encryptedUrl, bitrate = "160")
+            if (!fullUrl.isNullOrBlank()) {
+                return StreamResolution(
+                    streamUrl = fullUrl,
+                    coverArtUrl = hit.coverArtUrl,
+                    albumName = candidate.album.ifBlank { null },
+                    durationMs = candidate.durationSec?.takeIf { it > 0L }?.times(1000L)
+                )
+            }
         }
         return null
     }
 
-    private fun hasWordOverlap(a: String, b: String): Boolean {
-        val wordsA = a.split(WORDS_SPLIT_REGEX).filter { it.length >= 3 }
-        val wordsB = b.split(WORDS_SPLIT_REGEX).filter { it.length >= 3 }
-        if (wordsA.isEmpty() || wordsB.isEmpty()) return false
-        return wordsA.any { wa -> wordsB.any { wb -> wa == wb || wa.contains(wb) || wb.contains(wa) } }
+    private suspend fun searchSaavn(query: String, indexOffset: Int): List<SaavnHit> {
+        val encodedQuery = URLEncoder.encode(query.trim(), "UTF-8")
+        val searchUrl = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=10&p=1&q=$encodedQuery"
+        val body = NetworkSecurity.httpGetText(searchUrl, saavnHeaders()) ?: return emptyList()
+        return try {
+            parseSaavnSearch(body, indexOffset)
+        } catch (e: org.json.JSONException) {
+            Log.w(TAG, "Unparseable search response for '$query'")
+            emptyList()
+        }
     }
 
-    private fun resolveAudiusStream(title: String, artistName: String): String? {
-        var conn: HttpURLConnection? = null
-        try {
-            val q = "${cleanTitle(title)} ${cleanArtist(artistName)}".trim()
-            val encoded = URLEncoder.encode(q, "UTF-8")
-            val urlStr = "https://api.audius.co/v1/tracks/search?query=$encoded&app_name=Echo&limit=3"
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 7000
-            }
-            if (conn.responseCode == 200) {
-                val json = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
-                val data = json.optJSONArray("data")
-                if (data != null && data.length() > 0) {
-                    val first = data.optJSONObject(0)
-                    val trackId = first?.safeOptString("id").orEmpty()
-                    if (trackId.isNotBlank()) {
-                        return "https://api.audius.co/v1/tracks/$trackId/stream?app_name=Echo"
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // Ignore Audius fallback error
-        } finally {
-            conn?.disconnect()
+    private fun parseSaavnSearch(body: String, indexOffset: Int): List<SaavnHit> {
+        val results = JSONObject(body).optJSONArray("results") ?: return emptyList()
+        val hits = ArrayList<SaavnHit>(results.length())
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val moreInfo = item.optJSONObject("more_info") ?: continue
+            val enc = moreInfo.safeOptString("encrypted_media_url")
+            if (enc.isBlank()) continue
+
+            val itemTitle = MatchText.decodeHtml(item.safeOptString("title"))
+            val itemAlbum = MatchText.decodeHtml(moreInfo.safeOptString("album"))
+            // Duration is only trusted when the provider actually sent it (no invented default).
+            val durationSec = moreInfo.safeOptString("duration").toLongOrNull()?.takeIf { it > 0L }
+
+            val rawCover = item.safeOptString("image").replace("150x150", "500x500")
+            hits += SaavnHit(
+                candidate = StreamCandidate(
+                    title = itemTitle,
+                    artists = collectSaavnArtists(item, moreInfo),
+                    album = itemAlbum,
+                    durationSec = durationSec,
+                    index = indexOffset + i
+                ),
+                encryptedUrl = enc,
+                coverArtUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(rawCover)
+            )
         }
-        return null
+        return hits
+    }
+
+    /** Joins every artist-like field into one `, `-separated blob for overlap matching. */
+    private fun collectSaavnArtists(item: JSONObject, moreInfo: JSONObject): String {
+        val names = LinkedHashSet<String>()
+        val map = moreInfo.optJSONObject("artistMap")
+        for (group in listOf("primary_artists", "artists", "featured_artists")) {
+            val arr = map?.optJSONArray(group) ?: continue
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.safeOptString("name")?.takeIf { it.isNotBlank() }?.let(names::add)
+            }
+        }
+        moreInfo.safeOptString("music").takeIf { it.isNotBlank() }?.let(names::add)
+        // subtitle is "Artist1, Artist2 - Album": keep only the artist part.
+        item.safeOptString("subtitle").substringBefore(" - ").takeIf { it.isNotBlank() }?.let(names::add)
+        return MatchText.decodeHtml(names.joinToString(", "))
+    }
+
+    /**
+     * Audius fallback for indie/unsigned tracks. Every hit is scored against the request like a
+     * studio hit (stricter minimum); an unverified "first search result" is never streamed.
+     */
+    private suspend fun resolveFromAudius(request: StreamRequest): StreamResolution? {
+        val query = "${MatchText.coreTitle(request.title)} ${cleanArtist(request.artist)}".trim()
+        val url = "https://api.audius.co/v1/tracks/search?query=${URLEncoder.encode(query, "UTF-8")}&app_name=Echo&limit=8"
+        val body = NetworkSecurity.httpGetText(url, mapOf("Accept" to "application/json"), maxAttempts = 2) ?: return null
+        return try {
+            val data = JSONObject(body).optJSONArray("data") ?: return null
+            val hits = HashMap<StreamCandidate, JSONObject>()
+            for (i in 0 until data.length()) {
+                val obj = data.optJSONObject(i) ?: continue
+                if (obj.optBoolean("is_delete", false) || obj.optBoolean("is_unlisted", false)) continue
+                if (!obj.optBoolean("is_streamable", true)) continue
+                val id = obj.safeOptString("id")
+                if (id.isBlank()) continue
+                val candidate = StreamCandidate(
+                    title = MatchText.decodeHtml(obj.safeOptString("title")),
+                    artists = MatchText.decodeHtml(obj.optJSONObject("user")?.safeOptString("name").orEmpty()),
+                    album = "",
+                    durationSec = obj.optLong("duration", 0L).takeIf { it > 0L },
+                    index = i
+                )
+                hits[candidate] = obj
+            }
+            val best = StreamMatchScorer.pickBest(request, hits.keys.toList(), AUDIUS_MIN_SCORE) ?: return null
+            val obj = hits[best.first] ?: return null
+            val id = obj.safeOptString("id")
+            val art = obj.optJSONObject("artwork")?.safeOptString("480x480").orEmpty()
+            StreamResolution(
+                streamUrl = "https://api.audius.co/v1/tracks/${URLEncoder.encode(id, "UTF-8")}/stream?app_name=Echo",
+                coverArtUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(art),
+                durationMs = best.first.durationSec?.times(1000L)
+            )
+        } catch (e: org.json.JSONException) {
+            null
+        }
     }
 
     /**
      * Resolves an auth_url directly from an encrypted_media_url string.
      */
-    suspend fun resolveAuthToken(encryptedMediaUrl: String, bitrate: String = "160"): String? = withContext(Dispatchers.IO) {
-        var conn: HttpURLConnection? = null
-        try {
-            val encEncoded = URLEncoder.encode(encryptedMediaUrl, "UTF-8")
-            val tokenUrl = "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=$encEncoded&bitrate=$bitrate&api_version=4&_format=json&ctx=web6dot0&_marker=0"
-            conn = openConnection(tokenUrl)
-            if (conn.responseCode == 200) {
-                val json = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
-                val authUrl = json.safeOptString("auth_url")
-                if (authUrl.isNotBlank() && authUrl != "false") {
-                    val safeAuthUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(authUrl)
-                    if (!safeAuthUrl.isNullOrBlank()) {
-                        return@withContext safeAuthUrl
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate auth token", e)
-        } finally {
-            conn?.disconnect()
+    suspend fun resolveAuthToken(encryptedMediaUrl: String, bitrate: String = "160"): String? {
+        val encEncoded = URLEncoder.encode(encryptedMediaUrl, "UTF-8")
+        val tokenUrl = "https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=$encEncoded&bitrate=$bitrate&api_version=4&_format=json&ctx=web6dot0&_marker=0"
+        val body = NetworkSecurity.httpGetText(tokenUrl, saavnHeaders()) ?: return null
+        return try {
+            val authUrl = JSONObject(body).safeOptString("auth_url")
+            if (authUrl.isNotBlank() && authUrl != "false") {
+                NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(authUrl)?.takeIf { it.isNotBlank() }
+            } else null
+        } catch (e: org.json.JSONException) {
+            Log.w(TAG, "Unparseable auth token response")
+            null
         }
-        null
     }
 
-    private fun openConnection(urlStr: String): HttpURLConnection {
-        val safeUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(urlStr)
-            ?: throw SecurityException("Blocked non-HTTPS request")
-        val url = URL(safeUrl)
-        val conn = url.openConnection() as HttpURLConnection
-        conn.connectTimeout = 6000
-        conn.readTimeout = 8000
-        conn.setRequestProperty("User-Agent", USER_AGENT)
-        conn.setRequestProperty("Referer", SAAVN_REFERER)
-        conn.setRequestProperty("Accept", "application/json")
-        return conn
-    }
+    private fun saavnHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to USER_AGENT,
+        "Referer" to SAAVN_REFERER,
+        "Accept" to "application/json"
+    )
 
-    private fun generateCandidates(title: String, artistName: String, albumName: String): List<String> {
+    internal fun generateCandidates(title: String, artistName: String, albumName: String): List<String> {
         val candidates = mutableListOf<String>()
         val cTitle = cleanTitle(title)
         val cArtist = cleanArtist(artistName)
         val cAlbum = cleanAlbum(albumName)
         val movie = extractMovie(title)
 
+        if (cArtist.isNotBlank() && !cArtist.lowercase().contains("various") && !cArtist.lowercase().contains("unknown")) {
+            candidates.add("$cTitle $cArtist".trim())
+        }
         if (movie.isNotBlank()) {
             candidates.add("$cTitle $movie".trim())
         }
         if (cAlbum.isNotBlank() && !cAlbum.equals(cTitle, ignoreCase = true) && !cAlbum.lowercase().contains("single") && !cAlbum.lowercase().contains("unknown")) {
             candidates.add("$cTitle $cAlbum".trim())
         }
-        if (cArtist.isNotBlank() && !cArtist.lowercase().contains("various") && !cArtist.lowercase().contains("unknown")) {
-            candidates.add("$cTitle $cArtist".trim())
-        }
         if (cTitle.isNotBlank()) {
             candidates.add(cTitle)
         }
-        candidates.add("$title $artistName".trim())
+        candidates.add("${MatchText.decodeHtml(title)} ${MatchText.decodeHtml(artistName)}".trim())
 
         return candidates.distinctBy { it.lowercase() }.filter { it.length > 1 }
     }
 
     private fun extractMovie(title: String): String {
-        val matcher = MOVIE_FROM_PATTERN.matcher(title)
+        val matcher = MOVIE_FROM_PATTERN.matcher(MatchText.decodeHtml(title))
         if (matcher.find()) {
             val group = matcher.group(1) ?: return ""
             return group.split("-")[0].split(":")[0].trim()
@@ -353,23 +394,12 @@ object FullTrackStreamResolver {
         return ""
     }
 
-    private fun cleanTitle(title: String): String {
-        var clean = Html.fromHtml(title, Html.FROM_HTML_MODE_LEGACY).toString()
-        clean = clean.replace(BRACKET_STRIP_REGEX, "")
-        clean = clean.split(" - ")[0].trim()
-        return clean.ifBlank { title.trim() }
-    }
+    private fun cleanTitle(title: String): String = MatchText.coreTitle(title)
 
     private fun cleanArtist(artist: String): String {
-        var clean = Html.fromHtml(artist, Html.FROM_HTML_MODE_LEGACY).toString()
-        clean = clean.split(",")[0].split("&")[0].split("ft.")[0].split("feat.")[0].trim()
-        return clean
+        val clean = MatchText.decodeHtml(artist)
+        return clean.split(",")[0].split("&")[0].split("ft.")[0].split("feat.")[0].trim()
     }
 
-    private fun cleanAlbum(album: String): String {
-        var clean = Html.fromHtml(album, Html.FROM_HTML_MODE_LEGACY).toString()
-        clean = clean.replace(BRACKET_STRIP_REGEX, "")
-        clean = clean.split(" - ")[0].split(":")[0].trim()
-        return clean
-    }
+    private fun cleanAlbum(album: String): String = MatchText.coreAlbum(album)
 }

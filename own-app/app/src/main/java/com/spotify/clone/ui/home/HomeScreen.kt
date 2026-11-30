@@ -1,114 +1,124 @@
 package com.spotify.clone.ui.home
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Podcasts
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
-import com.spotify.clone.core.designsystem.EchoArtistAvatar
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
 import com.spotify.clone.core.designsystem.EchoArtworkImage
+import com.spotify.clone.core.designsystem.EchoAvatar
+import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoEmptyState
+import com.spotify.clone.core.designsystem.EchoFeatureCard
+import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoMotion
-import com.spotify.clone.core.designsystem.EchoRadius
-import com.spotify.clone.core.designsystem.EchoSpacing
+import com.spotify.clone.core.designsystem.EchoRow
+import com.spotify.clone.core.designsystem.EchoShelfCard
+import com.spotify.clone.core.designsystem.EchoShelfHeader
+import com.spotify.clone.core.designsystem.EchoShelfShape
+import com.spotify.clone.core.designsystem.EchoTrackRow
 import com.spotify.clone.core.designsystem.LivingEqualizer
 import com.spotify.clone.core.designsystem.LocalReducedMotion
-import com.spotify.clone.core.designsystem.ThemeManager
-import com.spotify.clone.core.designsystem.echoPressable
-import com.spotify.clone.core.designsystem.tabularFigures
-import com.spotify.clone.core.model.Artist
+import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.echoStaggeredEntrance
+import com.spotify.clone.core.designsystem.emphasized
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.PrismAvatarOption
 import com.spotify.clone.core.profile.UserProfileManager
-import com.spotify.clone.ui.common.AppleGlassHeader
-import com.spotify.clone.ui.common.ExpressiveGroupTrackRow
-import com.spotify.clone.ui.common.GlassHeaderLayout
-import com.spotify.clone.ui.common.HeaderActionIcon
+import com.spotify.clone.core.recommendation.feed.FeedBuilders
 import com.spotify.clone.ui.common.adaptiveContentWidth
-import com.spotify.clone.ui.common.groupPositionFor
+import com.spotify.clone.ui.common.rememberAmbientAnimationsAllowed
 import com.spotify.clone.ui.common.safeHorizontalContentPadding
 import com.spotify.clone.ui.components.AiDjBottomSheet
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
-import com.spotify.clone.ui.feed.CardTokens
-import com.spotify.clone.ui.feed.FeedSectionHeader
-import com.spotify.clone.ui.feed.ShelfSquareCard
-import com.spotify.clone.ui.feed.rememberSquareCardWidth
 import com.spotify.clone.ui.navigation.Screen
+import com.spotify.clone.ui.podcast.EpisodeProgress
 import com.spotify.clone.ui.podcast.PodcastCatalog
+import com.spotify.clone.ui.podcast.PodcastEpisode
+import com.spotify.clone.ui.podcast.PodcastShow
 import com.spotify.clone.ui.podcast.PodcastProgressStore
 import com.spotify.clone.ui.shell.FloatingNavDefaults
+import com.spotify.clone.ui.splash.EchoAcousticLogoMark
 import java.util.Calendar
-import java.util.Locale
+import kotlin.math.PI
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private enum class HomeFilter(val label: String) {
     ALL("All"),
@@ -116,15 +126,22 @@ private enum class HomeFilter(val label: String) {
     PODCASTS("Podcasts"),
 }
 
+/** The made-for-you shelves, ordered by the shelf bandit (best arm of each block decides its place). */
+private enum class MadeBlock { Playlists, Recommended, LikedInspired }
+
+private val MaxContentWidth = 920.dp
+private val ResumeProgressHeight = 3.dp
+private const val ResumeCardWidthFraction = 0.7f
+private const val QuickPickRows = 3
+
 /**
- * Uncluttered, Apple-crafted Home screen:
- * - Single floating translucent greeting header with All / Music / Podcasts filter pills
- * - Zero nested section cards; generous breathing room directly on canvas
- * - Spotify Jump Back In 2-column grid, Made For You (Discover Weekly, Release Radar, Daylist, Daily Mixes),
- *   1-tap AI DJ launcher, Recently Played, Podcasts to resume, New Releases, Top Charts, and Artists.
+ * Home: large greeting title with the profile avatar, then Jump back in, made-for-you shelves in bandit
+ * order, AI DJ, recents, podcasts, new releases, trending and artists. Section order and visibility come
+ * from [HomeSectionsManager]. Settings, Sound Capsule and the rest live behind the avatar (profile sheet).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun HomeScreen(
     viewModel: HomeViewModel,
     onPlaylistClick: (String) -> Unit,
@@ -146,654 +163,514 @@ fun HomeScreen(
         PodcastProgressStore.init(context)
     }
 
+    val s = Echo.spacing
     val homeSections by HomeSectionsManager.sections.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
     val musicController = remember { MusicController.getInstance(context) }
     val state by viewModel.uiState.collectAsState()
-    val playbackState by musicController.playbackState.collectAsState()
+    // Only the playing track id matters here; reading the whole playback state would recompose Home on every tick.
+    val playingId by remember(musicController) {
+        musicController.playbackState.map { if (it.isPlaying) it.currentTrack?.id else null }.distinctUntilChanged()
+    }.collectAsState(initial = null)
     val podcastProgress by PodcastProgressStore.progressMap.collectAsState()
     val subscribedPodcastIds by PodcastProgressStore.subscribedShowIds.collectAsState()
     val userName by UserProfileManager.userName.collectAsState()
     val avatarId by UserProfileManager.avatarId.collectAsState()
     val activeAvatar = PrismAvatarOption.fromId(avatarId)
-    val avatarInitial = remember(userName) {
-        userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E"
-    }
+    val avatarInitial = remember(userName) { userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E" }
 
     var selectedTrackForOptions by remember { mutableStateOf<Track?>(null) }
     var showAiDjSheet by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(HomeFilter.ALL) }
     val listState = rememberLazyListState()
-    val greetingText = remember { timeGreeting() }
-    val greetingSubtitle = remember(userName, state.dailyDateLabel) {
-        val cleanName = userName.trim()
-        if (cleanName.isNotBlank() && !cleanName.equals("Listener", ignoreCase = true)) {
-            "$cleanName • ${state.dailyDateLabel}"
-        } else {
-            state.dailyDateLabel
-        }
-    }
+    val greeting = remember { timeGreeting() }
 
     val inProgressPodcasts = remember(podcastProgress) {
         PodcastCatalog.shows.flatMap { show ->
             show.episodes.mapNotNull { ep ->
                 val prog = podcastProgress[ep.id]
-                if (prog != null && prog.positionMs > 0L && !prog.isCompleted) {
-                    Triple(show, ep, prog)
-                } else null
+                if (prog != null && prog.positionMs > 0L && !prog.isCompleted) Triple(show, ep, prog) else null
             }
         }.sortedByDescending { it.third.updatedAtMs }
     }
 
+    val madeBlocks = remember(state.shelfOrder, state.madeForYouPlaylists, state.recommendedTracks, state.likedInspiredTracks) {
+        val rank = state.shelfOrder.withIndex().associate { it.value to it.index }
+        val none = Int.MAX_VALUE
+        buildList {
+            if (state.madeForYouPlaylists.isNotEmpty()) {
+                add(MadeBlock.Playlists to state.madeForYouPlaylists.minOf { rank[homeShelfId(it)] ?: none })
+            }
+            if (state.recommendedTracks.isNotEmpty()) add(MadeBlock.Recommended to (rank[FeedBuilders.HOME] ?: none))
+            if (state.likedInspiredTracks.isNotEmpty()) add(MadeBlock.LikedInspired to (rank[FeedBuilders.LIKED_INSPIRED] ?: none))
+        }.sortedBy { it.second }.map { it.first }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.dispatch(HomeEvent.CheckDailyRollover)
-            }
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.dispatch(HomeEvent.CheckDailyRollover)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(scrollToTopTrigger) {
-        if (scrollToTopTrigger > 0L) {
-            listState.animateScrollToItem(0)
-        }
+        if (scrollToTopTrigger > 0L) listState.animateScrollToItem(0)
     }
 
-    val screenBg = MaterialTheme.colorScheme.background
     val screenMode = when {
         state.isLoading -> 0
         state.errorMessage != null && state.featuredPlaylists.isEmpty() -> 1
         else -> 2
     }
 
+    val c = Echo.colors
+    val reducedMotion = LocalReducedMotion.current
+    val allowAmbient = rememberAmbientAnimationsAllowed()
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerScope = rememberCoroutineScope()
+
+    val staticZero = remember { mutableFloatStateOf(0f) }
+    val breathPhaseState: State<Float>?
+    val shimmerShiftState: State<Float>?
+    if (allowAmbient) {
+        val logoTransition = rememberInfiniteTransition(label = "home_nav_logo")
+        breathPhaseState = logoTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI * 8f).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "home_logo_breath",
+        )
+        shimmerShiftState = logoTransition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3_600, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "home_logo_shimmer",
+        )
+    } else {
+        breathPhaseState = null
+        shimmerShiftState = staticZero
+    }
+    val playingWaveStrengthState = animateFloatAsState(
+        targetValue = if (playingId != null && allowAmbient) 1f else 0f,
+        animationSpec = EchoMotion.Smooth,
+        label = "home_logo_wave_strength",
+    )
+
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(screenBg),
+        modifier = modifier.fillMaxSize().background(c.bg),
         contentAlignment = Alignment.TopCenter,
     ) {
-        GlassHeaderLayout(
-            modifier = Modifier
-                .fillMaxSize()
-                .adaptiveContentWidth(maxWidth = 920.dp),
-            header = { headerModifier ->
-                AppleGlassHeader(
-                    title = greetingText,
-                    subtitle = greetingSubtitle,
-                    modifier = headerModifier,
-                    scrollFadeEnabled = true,
-                    actions = {
-                        HeaderActionIcon(Icons.Rounded.BarChart, "Sound Capsule", onOpenStats)
-                        HeaderActionIcon(Icons.Rounded.Settings, "Settings", onOpenSettings)
-                        IconButton(onClick = onSettingsClick) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(listOf(activeAvatar.startColor, activeAvatar.endColor)),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = avatarInitial,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                            }
-                        }
-                    },
-                    bottomContent = {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HomeFilter.entries.forEach { filter ->
-                                val isSelected = selectedFilter == filter
-                                Surface(
-                                    onClick = { selectedFilter = filter },
-                                    shape = CircleShape,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ) {
-                                    Text(
-                                        text = filter.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
-            },
-        ) { topInset ->
-            AnimatedContent(
+        Box(Modifier.fillMaxSize().adaptiveContentWidth(maxWidth = MaxContentWidth)) {
+            Crossfade(
                 targetState = screenMode,
-                transitionSpec = {
-                    fadeIn(tween(220, easing = EchoMotion.EaseOutStrong)) togetherWith fadeOut(tween(150))
-                },
+                animationSpec = tween(EchoMotion.Crossfade),
                 modifier = Modifier.fillMaxSize(),
-                label = "home_state_transition",
+                label = "home_state",
             ) { mode ->
                 when (mode) {
-                    0 -> Box(Modifier.padding(top = topInset)) {
-                        HomeScreenSkeleton(isDarkMode = isDarkMode)
-                    }
-                    1 -> Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = topInset, start = 32.dp, end = 32.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = state.errorMessage ?: "Couldn't load your feed",
-                                color = MaterialTheme.colorScheme.onBackground,
-                                style = MaterialTheme.typography.titleLarge,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Button(
-                                onClick = { viewModel.dispatch(HomeEvent.Refresh) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                                shape = RoundedCornerShape(EchoRadius.pill),
-                            ) {
-                                Text("Try Again", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                    0 -> HomeScreenSkeleton(
+                        contentPadding = PaddingValues(
+                            top = statusBarTop + s.s3,
+                            bottom = FloatingNavDefaults.contentBottomPadding(),
+                        ),
+                    )
+                    1 -> Box(Modifier.fillMaxSize().padding(top = statusBarTop), contentAlignment = Alignment.Center) {
+                        EchoEmptyState(
+                            icon = Icons.Rounded.CloudOff,
+                            title = "Couldn't load your feed",
+                            message = state.errorMessage ?: "Check your connection and try again.",
+                            action = EchoAction("Try again", { viewModel.dispatch(HomeEvent.Refresh) }),
+                        )
                     }
                     else -> PullToRefreshBox(
                         isRefreshing = state.isRefreshing,
                         onRefresh = { viewModel.dispatch(HomeEvent.Refresh) },
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        val madeForYouItems = remember(
-                            state.madeForYouPlaylists,
-                            state.featuredPlaylists,
-                        ) {
-                            state.madeForYouPlaylists.ifEmpty { state.featuredPlaylists }
-                        }
-
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .safeHorizontalContentPadding(),
+                            modifier = Modifier.fillMaxSize().safeHorizontalContentPadding(),
                             contentPadding = PaddingValues(
-                                top = topInset + 10.dp,
+                                top = statusBarTop + s.s3,
                                 bottom = FloatingNavDefaults.contentBottomPadding(),
                             ),
-                            verticalArrangement = Arrangement.spacedBy(EchoSpacing.sectionSpacing),
+                            verticalArrangement = Arrangement.spacedBy(s.s6),
                         ) {
-                            if (selectedFilter == HomeFilter.PODCASTS) {
-                                // Dedicated Podcasts View
-                                if (inProgressPodcasts.isNotEmpty()) {
-                                    item(key = "pod_resume_only", contentType = "podcasts_resume") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Jump Back Into Podcasts",
-                                                subtitle = "Pick up where you left off",
-                                                actionLabel = "See all",
-                                                onActionClick = onOpenPodcasts,
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            ) {
-                                                items(inProgressPodcasts, key = { "pod_prog_${it.second.id}" }) { (show, ep, prog) ->
-                                                    PodcastResumeCard(
-                                                        showTitle = show.title,
-                                                        episodeTitle = ep.title,
-                                                        coverUrl = show.coverUrl,
-                                                        remainingMins = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L),
-                                                        progress = prog.fraction,
-                                                        onClick = { onOpenPodcastShow(show.id) },
-                                                    )
-                                                }
+                            item(key = "home_header", contentType = "home_header") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            if (!reducedMotion && listState.firstVisibleItemIndex == 0) {
+                                                val offset = listState.firstVisibleItemScrollOffset.toFloat()
+                                                alpha = (1f - offset / 380f).coerceIn(0.4f, 1f)
+                                                translationY = offset * 0.12f
                                             }
+                                        },
+                                    verticalArrangement = Arrangement.spacedBy(s.s2),
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = s.screenMargin),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .echoPress(
+                                                    pressedScale = 0.95f,
+                                                    haptic = com.spotify.clone.core.designsystem.EchoHapticType.Selection,
+                                                    onClickLabel = "Scroll to top",
+                                                ) {
+                                                    headerScope.launch { listState.animateScrollToItem(0) }
+                                                }
+                                                .padding(vertical = s.s1),
+                                            horizontalArrangement = Arrangement.spacedBy(s.s2),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            EchoAcousticLogoMark(
+                                                breathPhaseState = breathPhaseState,
+                                                shimmerShiftState = shimmerShiftState,
+                                                playingWaveStrengthState = playingWaveStrengthState,
+                                                modifier = Modifier.size(s.iconTransportSecondary),
+                                            )
+                                            Text(
+                                                text = "echo",
+                                                style = Echo.type.title3.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = 0.2.sp,
+                                                ),
+                                                color = c.textPrimary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(s.s1),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            EchoIconButton(
+                                                icon = Icons.Rounded.Explore,
+                                                contentDescription = "Discover",
+                                                onClick = onOpenDiscover,
+                                                style = EchoIconButtonStyle.Tinted,
+                                            )
+                                            EchoIconButton(
+                                                icon = Icons.Rounded.BarChart,
+                                                contentDescription = "Sound Capsule",
+                                                onClick = onOpenStats,
+                                                style = EchoIconButtonStyle.Tinted,
+                                            )
+                                            EchoAvatar(
+                                                initial = avatarInitial,
+                                                gradient = listOf(activeAvatar.startColor, activeAvatar.endColor),
+                                                onClick = onSettingsClick,
+                                                contentDescription = "Profile and settings",
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = greeting,
+                                        style = Echo.type.largeTitle,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = s.screenMargin),
+                                    )
+
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = s.screenMargin)
+                                            .padding(top = s.s1),
+                                        horizontalArrangement = Arrangement.spacedBy(s.s2),
+                                    ) {
+                                        HomeFilter.entries.forEach { filter ->
+                                            EchoChip(filter.label, selected = selectedFilter == filter, onClick = { selectedFilter = filter })
                                         }
                                     }
                                 }
+                            }
 
+                            if (selectedFilter == HomeFilter.PODCASTS) {
+                                if (inProgressPodcasts.isNotEmpty()) {
+                                    item(key = "pod_resume_only", contentType = "podcasts_resume") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap)) {
+                                            EchoShelfHeader(title = "Jump back in", onClick = onOpenPodcasts)
+                                            ResumeRow(inProgressPodcasts, onOpenPodcastShow)
+                                        }
+                                    }
+                                }
                                 item(key = "pod_shows_only", contentType = "podcast_shows") {
                                     Column {
-                                        FeedSectionHeader(
-                                            title = "Podcasts For You",
-                                            subtitle = "Shows & stories worth a listen",
-                                            actionLabel = "Browse",
-                                            onActionClick = onOpenPodcasts,
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 20.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            PodcastCatalog.shows.forEach { show ->
-                                                val isFollowing = show.id in subscribedPodcastIds
-                                                Surface(
-                                                    onClick = { onOpenPodcastShow(show.id) },
-                                                    shape = RoundedCornerShape(EchoRadius.lg),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(14.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        AsyncImage(
-                                                            model = show.coverUrl,
-                                                            contentDescription = show.title,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier
-                                                                .size(64.dp)
-                                                                .clip(RoundedCornerShape(14.dp)),
-                                                        )
-                                                        Spacer(Modifier.width(14.dp))
-                                                        Column(Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = if (isFollowing) "${show.category} • Following" else show.category,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                            )
-                                                            Text(
-                                                                text = show.title,
-                                                                style = MaterialTheme.typography.titleMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Text(
-                                                                text = "${show.host} • ${show.episodes.size} episodes",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        EchoShelfHeader(title = "Podcasts for you", onClick = onOpenPodcasts)
+                                        Spacer(Modifier.height(s.sectionHeaderGap))
+                                        PodcastCatalog.shows.forEachIndexed { i, show ->
+                                            EchoRow(
+                                                leading = {
+                                                    EchoArtworkImage(
+                                                        imageUrl = show.coverUrl,
+                                                        contentDescription = null,
+                                                        seedKey = show.title,
+                                                        modifier = Modifier.size(s.artRow).clip(Echo.shapes.thumb),
+                                                    )
+                                                },
+                                                title = show.title,
+                                                subtitle = buildString {
+                                                    append(show.host).append(" · ").append(show.episodes.size).append(" episodes")
+                                                    if (show.id in subscribedPodcastIds) append(" · Following")
+                                                },
+                                                onClick = { onOpenPodcastShow(show.id) },
+                                                showSeparator = i < PodcastCatalog.shows.lastIndex,
+                                            )
                                         }
                                     }
                                 }
                             } else {
-                                // ALL or MUSIC view — ordered by HomeSectionsManager
                                 homeSections.filter { it.isEnabled }.forEach { sectionConfig ->
                                     when (sectionConfig.id) {
-                                        "quick_picks" -> {
-                                if (state.quickPicks.isNotEmpty()) {
-                                    item(key = "sec_quick_picks", contentType = "quick_picks") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Jump Back In",
-                                                onLongClick = { onNavigateToRoute(Screen.HomeSections.route) },
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            Column(
-                                                modifier = Modifier.padding(horizontal = 20.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                state.quickPicks.take(6).chunked(2).forEach { rowItems ->
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        "quick_picks" -> if (state.quickPicks.isNotEmpty()) {
+                                            item(key = "sec_quick_picks", contentType = "quick_picks") {
+                                                Column(
+                                                    Modifier.animateItem().echoStaggeredEntrance(0),
+                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                ) {
+                                                    EchoShelfHeader(title = "Jump back in")
+                                                    Column(
+                                                        Modifier.padding(horizontal = s.screenMargin),
+                                                        verticalArrangement = Arrangement.spacedBy(s.s3),
                                                     ) {
-                                                        rowItems.forEach { playlist ->
-                                                            val isActive = playbackState.isPlaying &&
-                                                                playlist.tracks.any { it.id == playbackState.currentTrack?.id }
-                                                            QuickPickBentoTile(
-                                                                playlist = playlist,
-                                                                isPlaying = isActive,
-                                                                onClick = { onPlaylistClick(playlist.id) },
-                                                                modifier = Modifier.weight(1f),
-                                                            )
-                                                        }
-                                                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "made_for_you" -> {
-                                if (madeForYouItems.isNotEmpty()) {
-                                    item(key = "sec_made_for_you", contentType = "made_for_you") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Made For You",
-                                                subtitle = "Fresh daily mixes & weekly picks",
-                                                actionLabel = "Auto Mix",
-                                                onActionClick = { onNavigateToRoute(Screen.Generate.route) },
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(CardTokens.cardGap),
-                                            ) {
-                                                items(madeForYouItems, key = { "mfy_${it.id}" }) { playlist ->
-                                                    ShelfSquareCard(
-                                                        title = playlist.name,
-                                                        infoLine = playlist.ownerName.ifBlank { "Personalized mix" },
-                                                        artworkUrl = playlist.coverArtUrl,
-                                                        onClick = { onPlaylistClick(playlist.id) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "ai_dj" -> {
-                                if (true) {
-                                    item(key = "sec_ai_dj", contentType = "ai_dj") {
-                                        Surface(
-                                            onClick = {
-                                                viewModel.dispatch(HomeEvent.LaunchAiDj)
-                                                showAiDjSheet = true
-                                            },
-                                            shape = RoundedCornerShape(22.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 20.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(46.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.GraphicEq,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                                        modifier = Modifier.size(22.dp),
-                                                    )
-                                                }
-                                                Spacer(Modifier.width(14.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Play your AI DJ",
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                    Text(
-                                                        text = "${state.aiDjState.selectedPersona.displayName} • Voice-hosted personal mix",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                Spacer(Modifier.width(8.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.PlayArrow,
-                                                        contentDescription = "Start AI DJ",
-                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "recents" -> {
-                                if (state.recentlyPlayed.isNotEmpty()) {
-                                    item(key = "sec_recent", contentType = "recent") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Recently Played",
-                                                subtitle = "Jump right back in",
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(CardTokens.cardGap),
-                                            ) {
-                                                items(state.recentlyPlayed.take(14), key = { "recent_${it.id}" }) { track ->
-                                                    ShelfSquareCard(
-                                                        title = track.title,
-                                                        infoLine = track.artistName,
-                                                        artworkUrl = track.coverArtUrl,
-                                                        cardWidth = rememberSquareCardWidth() * 0.88f,
-                                                        onClick = { viewModel.dispatch(HomeEvent.PlayTrack(track, state.recentlyPlayed)) },
-                                                        onLongClick = { selectedTrackForOptions = track },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "podcasts" -> {
-                                if (selectedFilter == HomeFilter.ALL) {
-                                    item(key = "sec_podcasts", contentType = "podcasts") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = if (inProgressPodcasts.isNotEmpty()) "Jump Back Into Podcasts" else "Podcasts To Explore",
-                                                actionLabel = "See all",
-                                                onActionClick = onOpenPodcasts,
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(CardTokens.cardGap),
-                                            ) {
-                                                if (inProgressPodcasts.isNotEmpty()) {
-                                                    items(inProgressPodcasts, key = { "hp_${it.second.id}" }) { (show, ep, prog) ->
-                                                        PodcastResumeCard(
-                                                            showTitle = show.title,
-                                                            episodeTitle = ep.title,
-                                                            coverUrl = show.coverUrl,
-                                                            remainingMins = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L),
-                                                            progress = prog.fraction,
-                                                            onClick = { onOpenPodcastShow(show.id) },
-                                                        )
-                                                    }
-                                                }
-                                                items(PodcastCatalog.shows, key = { "hshow_${it.id}" }) { show ->
-                                                    ShelfSquareCard(
-                                                        title = show.title,
-                                                        infoLine = "${show.host} • ${show.category}",
-                                                        artworkUrl = show.coverUrl,
-                                                        onClick = { onOpenPodcastShow(show.id) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "new_releases" -> {
-                                if (state.newAlbums.isNotEmpty() || state.newSongsToday.isNotEmpty()) {
-                                    if (state.newAlbums.isNotEmpty()) {
-                                        item(key = "sec_new_albums", contentType = "new_albums") {
-                                            Column {
-                                                FeedSectionHeader(
-                                                    title = "New Releases",
-                                                    subtitle = "Fresh albums & singles for you",
-                                                )
-                                                Spacer(Modifier.height(12.dp))
-                                                LazyRow(
-                                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(CardTokens.cardGap),
-                                                ) {
-                                                    items(state.newAlbums.take(12), key = { "album_${it.id}" }) { album ->
-                                                        val albGenre = remember(album.id, album.tracks) {
-                                                            com.spotify.clone.core.recommendation.EchoRecommendationEngine.dominantGenreOf(
-                                                                album.tracks,
-                                                                "${album.name} ${album.ownerName}"
-                                                            )
-                                                        }
-                                                        ShelfSquareCard(
-                                                            title = album.name,
-                                                            infoLine = buildString {
-                                                                append(album.ownerName.ifBlank { "Album" })
-                                                                if (albGenre != com.spotify.clone.core.model.MusicGenre.ALL) {
-                                                                    append(" • ${albGenre.shortLabel}")
+                                                        state.quickPicks.take(QuickPickRows * 2).chunked(2).forEach { rowItems ->
+                                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(s.s3)) {
+                                                                rowItems.forEach { playlist ->
+                                                                    QuickPickTile(
+                                                                        playlist = playlist,
+                                                                        isPlaying = playingId != null && playlist.tracks.any { it.id == playingId },
+                                                                        onClick = { onPlaylistClick(playlist.id) },
+                                                                        modifier = Modifier.weight(1f),
+                                                                    )
                                                                 }
-                                                            },
-                                                            artworkUrl = album.coverArtUrl,
-                                                            badgeText = "NEW",
-                                                            onClick = { onPlaylistClick(album.id) },
-                                                        )
+                                                                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                    } else {
-                                        item(key = "sec_new_songs", contentType = "new_songs") {
-                                            Column {
-                                                FeedSectionHeader(
-                                                    title = "New Releases",
-                                                    subtitle = "Fresh songs for you",
-                                                    onShuffleClick = {
-                                                        val shuffled = state.newSongsToday.shuffled()
-                                                        shuffled.firstOrNull()?.let { viewModel.dispatch(HomeEvent.PlayTrack(it, shuffled)) }
+
+                                        "made_for_you" -> madeBlocks.forEachIndexed { index, block ->
+                                            when (block) {
+                                                MadeBlock.Playlists -> item(key = "sec_made_playlists", contentType = "made_playlists") {
+                                                    LaunchedEffect(state.madeForYouPlaylists) { viewModel.onPlaylistsShown(state.madeForYouPlaylists) }
+                                                    val playlists = state.madeForYouPlaylists
+                                                    val featured = if (index == 0) playlists.first() else null
+                                                    val rest = if (featured != null) playlists.drop(1) else playlists
+                                                    fun open(p: Playlist) {
+                                                        viewModel.onShelfOutcome(homeShelfId(p), p.tracks.firstOrNull())
+                                                        onPlaylistClick(p.id)
+                                                    }
+                                                    Column(
+                                                        Modifier.animateItem().echoStaggeredEntrance(index + 1),
+                                                        verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                    ) {
+                                                        if (featured != null) {
+                                                            EchoFeatureCard(
+                                                                eyebrow = "Made for you",
+                                                                title = featured.name,
+                                                                subtitle = featured.description.ifBlank { null },
+                                                                artworkUrl = featured.coverArtUrl,
+                                                                onClick = { open(featured) },
+                                                            )
+                                                        }
+                                                        if (rest.isNotEmpty()) {
+                                                            if (featured == null) EchoShelfHeader(title = "Made for you")
+                                                            ShelfRow {
+                                                                items(rest, key = { "mfy_${it.id}" }) { playlist ->
+                                                                    EchoShelfCard(
+                                                                        title = playlist.name,
+                                                                        subtitle = playlist.description.ifBlank { playlist.ownerName },
+                                                                        artworkUrl = playlist.coverArtUrl,
+                                                                        onClick = { open(playlist) },
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                MadeBlock.Recommended -> item(key = "sec_recommended", contentType = "recommended") {
+                                                    LaunchedEffect(state.recommendedTracks) {
+                                                        viewModel.onShelfShown(FeedBuilders.HOME, state.recommendedTracks)
+                                                    }
+                                                    TrackShelf(
+                                                        title = "Recommended for you",
+                                                        tracks = state.recommendedTracks,
+                                                        keyPrefix = "rec",
+                                                        onPlay = { track ->
+                                                            viewModel.onShelfOutcome(FeedBuilders.HOME, track)
+                                                            viewModel.dispatch(HomeEvent.PlayTrack(track, state.recommendedTracks))
+                                                        },
+                                                        onMore = { selectedTrackForOptions = it },
+                                                    )
+                                                }
+
+                                                MadeBlock.LikedInspired -> item(key = "sec_liked_inspired", contentType = "liked_inspired") {
+                                                    LaunchedEffect(state.likedInspiredTracks) {
+                                                        viewModel.onShelfShown(FeedBuilders.LIKED_INSPIRED, state.likedInspiredTracks)
+                                                    }
+                                                    TrackShelf(
+                                                        title = state.likedAnchorSubtitle.ifBlank { "Inspired by your likes" },
+                                                        tracks = state.likedInspiredTracks,
+                                                        keyPrefix = "liked",
+                                                        onPlay = { track ->
+                                                            viewModel.onShelfOutcome(FeedBuilders.LIKED_INSPIRED, track)
+                                                            viewModel.dispatch(HomeEvent.PlayTrack(track, state.likedInspiredTracks))
+                                                        },
+                                                        onMore = { selectedTrackForOptions = it },
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        "ai_dj" -> item(key = "sec_ai_dj", contentType = "ai_dj") {
+                                            Box(Modifier.animateItem().echoStaggeredEntrance(3)) {
+                                                AiDjCard(
+                                                    personaName = state.aiDjState.selectedPersona.displayName,
+                                                    onClick = {
+                                                        viewModel.dispatch(HomeEvent.LaunchAiDj)
+                                                        showAiDjSheet = true
                                                     },
                                                 )
-                                                Spacer(Modifier.height(12.dp))
-                                                LazyRow(
-                                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(CardTokens.cardGap),
+                                            }
+                                        }
+
+                                        "recents" -> if (state.recentlyPlayed.isNotEmpty()) {
+                                            item(key = "sec_recent", contentType = "recent") {
+                                                TrackShelf(
+                                                    title = "Recently played",
+                                                    tracks = state.recentlyPlayed.take(14),
+                                                    keyPrefix = "recent",
+                                                    onPlay = { viewModel.dispatch(HomeEvent.PlayTrack(it, state.recentlyPlayed)) },
+                                                    onMore = { selectedTrackForOptions = it },
+                                                    modifier = Modifier.animateItem().echoStaggeredEntrance(4),
+                                                )
+                                            }
+                                        }
+
+                                        "podcasts" -> if (selectedFilter == HomeFilter.ALL) {
+                                            item(key = "sec_podcasts", contentType = "podcasts") {
+                                                Column(
+                                                    Modifier.animateItem().echoStaggeredEntrance(4),
+                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
                                                 ) {
-                                                    items(state.newSongsToday.take(12), key = { "new_${it.id}" }) { track ->
-                                                        ShelfSquareCard(
-                                                            title = track.title,
-                                                            infoLine = track.artistName,
-                                                            artworkUrl = track.coverArtUrl,
-                                                            badgeText = "NEW",
-                                                            onClick = { viewModel.dispatch(HomeEvent.PlayTrack(track, state.newSongsToday)) },
-                                                            onLongClick = { selectedTrackForOptions = track },
+                                                    EchoShelfHeader(
+                                                        title = if (inProgressPodcasts.isNotEmpty()) "Jump back into podcasts" else "Podcasts to explore",
+                                                        onClick = onOpenPodcasts,
+                                                    )
+                                                    ShelfRow {
+                                                        items(inProgressPodcasts, key = { "hp_${it.second.id}" }) { (show, ep, prog) ->
+                                                            PodcastResumeCard(
+                                                                showTitle = show.title,
+                                                                episodeTitle = ep.title,
+                                                                coverUrl = show.coverUrl,
+                                                                remainingMins = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L),
+                                                                progress = prog.fraction,
+                                                                onClick = { onOpenPodcastShow(show.id) },
+                                                            )
+                                                        }
+                                                        items(PodcastCatalog.shows, key = { "hshow_${it.id}" }) { show ->
+                                                            EchoShelfCard(
+                                                                title = show.title,
+                                                                subtitle = "${show.host} · ${show.category}",
+                                                                artworkUrl = show.coverUrl,
+                                                                onClick = { onOpenPodcastShow(show.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        "new_releases" -> if (state.newAlbums.isNotEmpty()) {
+                                            item(key = "sec_new_albums", contentType = "new_albums") {
+                                                Column(
+                                                    Modifier.animateItem().echoStaggeredEntrance(5),
+                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                ) {
+                                                    EchoShelfHeader(title = "New releases")
+                                                    ShelfRow {
+                                                        items(state.newAlbums.take(12), key = { "album_${it.id}" }) { album ->
+                                                            EchoShelfCard(
+                                                                title = album.name,
+                                                                subtitle = album.ownerName.ifBlank { "Album" },
+                                                                artworkUrl = album.coverArtUrl,
+                                                                onClick = { onPlaylistClick(album.id) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (state.newSongsToday.isNotEmpty()) {
+                                            item(key = "sec_new_songs", contentType = "new_songs") {
+                                                TrackShelf(
+                                                    title = "New releases",
+                                                    tracks = state.newSongsToday.take(12),
+                                                    keyPrefix = "new",
+                                                    onPlay = { viewModel.dispatch(HomeEvent.PlayTrack(it, state.newSongsToday)) },
+                                                    onMore = { selectedTrackForOptions = it },
+                                                    modifier = Modifier.animateItem().echoStaggeredEntrance(5),
+                                                )
+                                            }
+                                        }
+
+                                        "top_charts" -> if (state.trendingTracks.isNotEmpty()) {
+                                            item(key = "sec_charts", contentType = "charts") {
+                                                val chart = state.trendingTracks.take(5)
+                                                Column(Modifier.animateItem().echoStaggeredEntrance(5)) {
+                                                    EchoShelfHeader(title = "Trending now")
+                                                    Spacer(Modifier.height(s.sectionHeaderGap))
+                                                    chart.forEachIndexed { idx, track ->
+                                                        EchoTrackRow(
+                                                            track = track,
+                                                            isPlaying = playingId == track.id,
+                                                            onClick = { viewModel.dispatch(HomeEvent.PlayTrack(track, state.trendingTracks)) },
+                                                            onMore = { selectedTrackForOptions = track },
+                                                            showSeparator = idx < chart.lastIndex,
                                                         )
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                }
 
-                                        }
-                                        "top_charts" -> {
-                                if (state.trendingTracks.isNotEmpty()) {
-                                    item(key = "sec_charts", contentType = "charts") {
-                                        val chartTracks = state.trendingTracks.take(5)
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Trending Now",
-                                                onShuffleClick = {
-                                                    val shuffled = state.trendingTracks.shuffled()
-                                                    shuffled.firstOrNull()?.let { viewModel.dispatch(HomeEvent.PlayTrack(it, shuffled)) }
-                                                },
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            Column(
-                                                modifier = Modifier.padding(horizontal = 16.dp),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                                            ) {
-                                                chartTracks.forEachIndexed { idx, track ->
-                                                    val isCurrent = playbackState.currentTrack?.id == track.id
-                                                    ExpressiveGroupTrackRow(
-                                                        title = track.title,
-                                                        subtitle = track.artistName,
-                                                        position = groupPositionFor(idx, chartTracks.size),
-                                                        isPlaying = isCurrent,
-                                                        onClick = { viewModel.dispatch(HomeEvent.PlayTrack(track, state.trendingTracks)) },
-                                                        onLongClick = { selectedTrackForOptions = track },
-                                                        leading = {
-                                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                                Text(
-                                                                    text = String.format(Locale.US, "%02d", idx + 1),
-                                                                    style = MaterialTheme.typography.labelLarge.tabularFigures(),
-                                                                    fontWeight = FontWeight.ExtraBold,
-                                                                    color = if (idx < 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    modifier = Modifier.width(26.dp),
-                                                                )
-                                                                Spacer(Modifier.width(6.dp))
-                                                                EchoArtworkImage(
-                                                                    imageUrl = track.coverArtUrl,
-                                                                    contentDescription = track.title,
-                                                                    modifier = Modifier.size(46.dp),
-                                                                    cornerRadius = 8.dp,
-                                                                )
-                                                            }
-                                                        },
-                                                        trailing = {
-                                                            IconButton(onClick = { selectedTrackForOptions = track }) {
-                                                                Icon(
-                                                                    Icons.Filled.MoreVert,
-                                                                    contentDescription = "Options",
-                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                )
-                                                            }
-                                                        },
-                                                    )
+                                        "favorite_artists" -> if (state.artists.isNotEmpty()) {
+                                            item(key = "sec_artists", contentType = "artists") {
+                                                Column(
+                                                    Modifier.animateItem().echoStaggeredEntrance(5),
+                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                ) {
+                                                    EchoShelfHeader(title = "Your artists", onClick = onOpenDiscover)
+                                                    ShelfRow {
+                                                        items(state.artists, key = { "artist_${it.id}" }) { artist ->
+                                                            EchoShelfCard(
+                                                                title = artist.name,
+                                                                subtitle = null,
+                                                                artworkUrl = artist.avatarUrl,
+                                                                shape = EchoShelfShape.Circle,
+                                                                onClick = { onArtistClick(artist.name) },
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-                                    }
-                                }
-
-                                        }
-                                        "favorite_artists" -> {
-                                if (state.artists.isNotEmpty()) {
-                                    item(key = "sec_artists", contentType = "artists") {
-                                        Column {
-                                            FeedSectionHeader(
-                                                title = "Your Favorite Artists",
-                                                actionLabel = "Discover",
-                                                onActionClick = onOpenDiscover,
-                                            )
-                                            Spacer(Modifier.height(12.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            ) {
-                                                items(state.artists, key = { "artist_${it.id}" }) { artist ->
-                                                    ArtistPortraitCard(
-                                                        artist = artist,
-                                                        onClick = { onArtistClick(artist.name) },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                                         }
                                     }
                                 }
@@ -801,6 +678,21 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+
+            // Soft status-bar scrim (not a sticky bar) so system icons stay legible as content scrolls beneath
+            if (statusBarTop > 0.dp) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(statusBarTop + s.s2)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(c.bg.copy(alpha = 0.72f), Color.Transparent)
+                            )
+                        )
+                )
             }
         }
     }
@@ -811,9 +703,7 @@ fun HomeScreen(
             musicController = musicController,
             onDismiss = { selectedTrackForOptions = null },
             onViewArtist = onArtistClick,
-            onDismissRecommendation = { dismissed ->
-                viewModel.dispatch(HomeEvent.DismissRecommendation(dismissed))
-            },
+            onDismissRecommendation = { dismissed -> viewModel.dispatch(HomeEvent.DismissRecommendation(dismissed)) },
         )
     }
 
@@ -841,6 +731,101 @@ private fun timeGreeting(): String {
 }
 
 @Composable
+private fun ShelfRow(content: LazyListScope.() -> Unit) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = Echo.spacing.screenMargin),
+        horizontalArrangement = Arrangement.spacedBy(Echo.spacing.shelfCardGap),
+        content = content,
+    )
+}
+
+/** Header plus a row of track cards; a card tap plays, a long press opens the options sheet. */
+@Composable
+private fun TrackShelf(
+    title: String,
+    tracks: List<Track>,
+    keyPrefix: String,
+    onPlay: (Track) -> Unit,
+    onMore: (Track) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Echo.spacing.sectionHeaderGap)) {
+        EchoShelfHeader(title = title)
+        ShelfRow {
+            items(tracks, key = { "${keyPrefix}_${it.id}" }) { track ->
+                EchoShelfCard(
+                    title = track.title,
+                    subtitle = track.artistName,
+                    artworkUrl = track.coverArtUrl,
+                    onClick = { onPlay(track) },
+                    onLongClick = { onMore(track) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResumeRow(
+    episodes: List<Triple<PodcastShow, PodcastEpisode, EpisodeProgress>>,
+    onOpenShow: (String) -> Unit,
+) {
+    ShelfRow {
+        items(episodes, key = { "pod_prog_${it.second.id}" }) { (show, ep, prog) ->
+            PodcastResumeCard(
+                showTitle = show.title,
+                episodeTitle = ep.title,
+                coverUrl = show.coverUrl,
+                remainingMins = (((ep.durationMs - prog.positionMs).coerceAtLeast(0L)) / 60_000L).coerceAtLeast(1L),
+                progress = prog.fraction,
+                onClick = { onOpenShow(show.id) },
+            )
+        }
+    }
+}
+
+/** Rich info card (spec 4.3): accent tint with subtle prism sheen and border, honest one-line subtitle. */
+@Composable
+private fun AiDjCard(personaName: String, onClick: () -> Unit) {
+    val c = Echo.colors
+    val s = Echo.spacing
+    val sheenBrush = remember(c.accentFill, c.accent) {
+        Brush.horizontalGradient(
+            listOf(c.accentFill, c.accent.copy(alpha = if (c.isDark) 0.14f else 0.08f))
+        )
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = s.screenMargin)
+            .clip(Echo.shapes.card)
+            .background(sheenBrush)
+            .border(s.hairline, c.accent.copy(alpha = 0.28f), Echo.shapes.card)
+            .echoPress(haptic = com.spotify.clone.core.designsystem.EchoHapticType.Selection, onClickLabel = "Start AI DJ", onClick = onClick)
+            .padding(s.s4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(s.artMini)
+                .clip(CircleShape)
+                .background(c.accent)
+                .border(1.5.dp, c.onAccent.copy(alpha = 0.25f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(s.iconDefault))
+        }
+        Spacer(Modifier.width(s.s3))
+        Column(Modifier.weight(1f)) {
+            Text("AI DJ", style = Echo.type.headline, color = c.textPrimary)
+            Text("$personaName · Voice-hosted mix", style = Echo.type.footnote, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = c.accent, modifier = Modifier.size(s.iconPlayPause))
+    }
+}
+
+/** Podcast resume card (spec 4.3): surface r16, 3 dp accent progress on `fill`. */
+@Composable
 private fun PodcastResumeCard(
     showTitle: String,
     episodeTitle: String,
@@ -849,169 +834,121 @@ private fun PodcastResumeCard(
     progress: Float,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(EchoRadius.lg),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.width(236.dp),
+    val c = Echo.colors
+    val s = Echo.spacing
+    Column(
+        modifier = Modifier
+            .width(LocalConfiguration.current.screenWidthDp.dp * ResumeCardWidthFraction)
+            .clip(Echo.shapes.card)
+            .background(c.surface)
+            .echoPress(onClick = onClick)
+            .padding(s.s4),
+        verticalArrangement = Arrangement.spacedBy(s.s2),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = showTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Podcasts,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = showTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "${remainingMins}m left",
-                        style = MaterialTheme.typography.labelSmall.tabularFigures(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            EchoArtworkImage(
+                imageUrl = coverUrl,
+                contentDescription = null,
+                seedKey = showTitle,
+                modifier = Modifier.size(s.artMini).clip(Echo.shapes.thumb),
+            )
+            Spacer(Modifier.width(s.s3))
+            Column(Modifier.weight(1f)) {
+                Text(showTitle, style = Echo.type.headline, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${remainingMins} min left", style = Echo.type.footnote, color = c.textSecondary)
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = episodeTitle,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-            )
         }
+        Text(episodeTitle, style = Echo.type.subhead, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(ResumeProgressHeight)
+                .clip(RoundedCornerShape(Echo.radius.r4))
+                .semantics { contentDescription = "${(progress * 100).toInt()} percent played" },
+            color = c.accent,
+            trackColor = c.fill,
+        )
     }
 }
 
+/** Jump back in tile (spec 4.3): `surfaceContainer` r12, 56 dp art flush left, two-line title, accent tint + equalizer when playing. */
 @Composable
-private fun QuickPickBentoTile(
+private fun QuickPickTile(
     playlist: Playlist,
     isPlaying: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isReducedMotion = LocalReducedMotion.current
-    val corner by animateDpAsState(
-        targetValue = if (isPlaying) EchoRadius.md else 10.dp,
-        animationSpec = if (isReducedMotion) tween(100) else EchoMotion.spatialFast(),
-        label = "quick_pick_corner",
+    val c = Echo.colors
+    val baseBg = if (c.isDark) c.surfaceContainer else c.fill
+    val tileBg by animateColorAsState(
+        targetValue = if (isPlaying) c.accentFill else baseBg,
+        animationSpec = EchoMotion.effectsFast(),
+        label = "quick_pick_bg",
     )
-    val tileFill by animateColorAsState(
-        targetValue = if (isPlaying) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = tween(EchoMotion.DurationMicro, easing = EchoMotion.EaseOutStrong),
-        label = "quick_pick_fill",
+    val tileBorder by animateColorAsState(
+        targetValue = if (isPlaying) c.accent.copy(alpha = 0.45f) else c.separator.copy(alpha = 0.45f),
+        animationSpec = EchoMotion.effectsFast(),
+        label = "quick_pick_border",
     )
-    val tileTextColor = if (isPlaying) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-
     Row(
         modifier = modifier
-            .height(56.dp)
-            .clip(RoundedCornerShape(corner))
-            .background(tileFill)
-            .border(
-                width = 0.6.dp,
-                color = if (isPlaying) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
-                },
-                shape = RoundedCornerShape(corner),
-            )
-            .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onClick)
-            .padding(4.dp),
+            .height(Echo.spacing.artRowLarge)
+            .clip(Echo.shapes.shelfArt)
+            .background(tileBg)
+            .border(Echo.spacing.hairline, tileBorder, Echo.shapes.shelfArt)
+            .echoPress(pressedScale = 0.96f, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        EchoArtworkImage(
-            imageUrl = playlist.coverArtUrl,
-            contentDescription = playlist.name,
-            seedKey = playlist.name,
-            iconSize = 20.dp,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(8.dp)),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        Box(Modifier.size(Echo.spacing.artRowLarge)) {
+            if (playlist.id == "pl_liked_songs") {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    com.spotify.clone.core.designsystem.EchoPrismPrimary,
+                                    com.spotify.clone.core.designsystem.EchoPrismLavender,
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Favorite,
+                        contentDescription = null,
+                        tint = c.onArt,
+                        modifier = Modifier.size(Echo.spacing.iconDefault),
+                    )
+                }
+            } else {
+                EchoArtworkImage(
+                    imageUrl = playlist.coverArtUrl,
+                    contentDescription = null,
+                    seedKey = playlist.name,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (isPlaying) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.42f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LivingEqualizer(isPlaying = true, barColor = c.onArt, maxHeight = Echo.spacing.s4)
+                }
+            }
+        }
         Text(
             text = playlist.name,
-            color = tileTextColor,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
+            style = Echo.type.subhead.emphasized(),
+            color = if (isPlaying) c.accent else c.textPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 6.dp),
-        )
-        AnimatedVisibility(
-            visible = isPlaying,
-            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f),
-            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.85f),
-        ) {
-            LivingEqualizer(
-                isPlaying = true,
-                barCount = 3,
-                barColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                barWidth = 2.dp,
-                barSpacing = 1.5.dp,
-                maxHeight = 12.dp,
-                modifier = Modifier.padding(end = 8.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArtistPortraitCard(
-    artist: Artist,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(92.dp)
-            .echoPressable(scaleOnPress = 0.96f, hapticOnClick = true, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        EchoArtistAvatar(
-            name = artist.name,
-            avatarUrl = artist.avatarUrl,
-            size = 86.dp,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = artist.name,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f).padding(horizontal = Echo.spacing.s3),
         )
     }
 }
