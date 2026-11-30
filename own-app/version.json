@@ -1,11 +1,11 @@
 {
-  "versionCode": 15,
-  "versionName": "2.6.3",
-  "releaseTitle": "echo v2.6.3 - Jam Sync, Instant Song Popup & Player/Settings Fixes",
-  "releaseNotes": "• Fixed Jam multi-device sync stability, RTT clock calibration, and host-only playback control enforcement\n• Added Back-to-Album-Art button & menu action when music video is playing, and removed cellular canvas banner from player\n• Fixed Settings step-by-step back navigation and added animated diagonal shimmer motion to skeleton loading cards\n• Improved Identify Music page with Mic/Device Audio mode switch and instant song popup inside Echo and over other apps",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.3/echo.apk",
-  "apkSize": 6366438,
-  "sha256": "96e6fc952ac0e4412074815d176b01c9dbdede78707c72aab52147c7c00082e6",
+  "versionCode": 16,
+  "versionName": "2.6.4",
+  "releaseTitle": "echo v2.6.4 - Fast Home Startup, Identify Music & Jam Fixes",
+  "releaseNotes": "• Fixed Identify Music continuing to listen after finding a match\n• Fixed Jam wrong-code 'Room not found' handling, participant approval redirect, and LAN/Cloud sync reliability\n• Accelerated Home startup with instant disk-cached shelves, parallel splash prewarming, and faster local-first loading\n• Fixed stream re-resolution on playback errors, faster artist loading, and app-wide stability polish",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.4/echo.apk",
+  "apkSize": 6382821,
+  "sha256": "647c2dedb1cf2f4d704e9c184b58fa6b42a5c19d995ce9570ba0f5d9619ba06a",
   "mandatory": false,
-  "publishedAt": "2026-11-30T22:02:38Z"
+  "publishedAt": "2026-11-30T22:55:00Z"
 }

@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
         DspPreferences.init(this)
         PlayerChromePreferences.init(this)
         com.spotify.clone.core.data.PinnedLibraryStore.init(this)
+        com.spotify.clone.ui.home.HomeViewModel.prewarm(application)
         applySavedLocaleIfNeeded()
         if (savedInstanceState == null) {
             pendingIntent = intent

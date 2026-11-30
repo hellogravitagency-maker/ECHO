@@ -73,14 +73,17 @@ fun PodcastShowScreen(
     val listState = rememberLazyListState()
     val progress = rememberHeroProgress(listState)
 
-    // Sync active episode playback progress back into PodcastProgressStore
+    // Sync active episode playback progress back into PodcastProgressStore (throttled every 3s)
+    val lastSavedEpisodePosMs = androidx.compose.runtime.remember(showId) { androidx.compose.runtime.mutableLongStateOf(-1L) }
     LaunchedEffect(playbackState.currentTrack?.id, positionState.currentPositionMs) {
         val currentId = playbackState.currentTrack?.id ?: return@LaunchedEffect
         val ep = show?.episodes?.firstOrNull { it.id == currentId } ?: return@LaunchedEffect
-        if (positionState.currentPositionMs > 0L) {
+        val pos = positionState.currentPositionMs
+        if (pos > 0L && (lastSavedEpisodePosMs.longValue < 0L || kotlin.math.abs(pos - lastSavedEpisodePosMs.longValue) >= 3_000L)) {
+            lastSavedEpisodePosMs.longValue = pos
             PodcastProgressStore.updateProgress(
                 episodeId = ep.id,
-                positionMs = positionState.currentPositionMs,
+                positionMs = pos,
                 durationMs = positionState.durationMs.takeIf { it > 0L }
                     ?: playbackState.durationMs.takeIf { it > 0L }
                     ?: ep.durationMs

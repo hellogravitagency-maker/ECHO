@@ -349,4 +349,104 @@ class JamUnitTest {
         val sharedControlsGuest = guestState.copy(guestControlsEnabled = true)
         assertTrue(sharedControlsGuest.canControlPlayback)
     }
+
+    @Test
+    fun hostServer_returnsNotFoundErrorForWrongRoomCodeOnLanAndCloud() {
+        val relayDirects = CopyOnWriteArrayList<Pair<String, JSONObject>>()
+        val server = JamHostServer(
+            onRelayDirectEvent = { uid, json -> relayDirects.add(uid to json) }
+        )
+        val port = server.start(
+            roomCode = "RIGHT1",
+            hostId = "host_1",
+            hostName = "Host",
+            guestControlsEnabled = false,
+            requireHostApproval = false,
+            initialTrack = sampleTrack(),
+            initialQueue = emptyList(),
+            initialQueueIndex = 0,
+            initialPositionMs = 0L,
+            initialPlaying = false
+        )
+        try {
+            // 1. LAN wrong room code -> ERROR "Room WRONG9 not found..."
+            Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 5_000
+                val out = sock.getOutputStream()
+                val input = BufferedInputStream(sock.getInputStream())
+                JamWebSocketCodec.performClientHandshake(out, input, "127.0.0.1", port, "/ws")
+                JamWebSocketCodec.writeFrame(
+                    out,
+                    JamWebSocketCodec.OPCODE_TEXT,
+                    JSONObject().apply {
+                        put("type", "JOIN")
+                        put("roomCode", "WRONG9")
+                        put("userId", "guest_wrong")
+                        put("userName", "Guest")
+                    }.toString().toByteArray(StandardCharsets.UTF_8),
+                    maskPayload = true
+                )
+                val errResp = JSONObject(JamWebSocketCodec.readMessage(input)!!.payloadText)
+                assertEquals("ERROR", errResp.optString("type"))
+                assertTrue(errResp.optString("message").contains("not found", ignoreCase = true))
+            }
+
+            // 2. Cloud relay wrong room code -> ERROR "Room BAD999 not found"
+            server.handleExternalRelayMessage(JSONObject().apply {
+                put("type", "JOIN")
+                put("roomCode", "BAD999")
+                put("userId", "cloud_wrong")
+                put("userName", "RemoteGuest")
+            })
+            val cloudErr = relayDirects.firstOrNull { it.first == "cloud_wrong" }?.second
+            assertNotNull(cloudErr)
+            assertEquals("ERROR", cloudErr!!.optString("type"))
+            assertTrue(cloudErr.optString("message").contains("not found", ignoreCase = true))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun hostServer_keepsPendingCloudGuestAcrossShortPruneAndDeliversWelcomeOnApprove() {
+        val relayDirects = CopyOnWriteArrayList<Pair<String, JSONObject>>()
+        val relayBroadcasts = CopyOnWriteArrayList<JSONObject>()
+        val server = JamHostServer(
+            onRelayBroadcast = { relayBroadcasts.add(it) },
+            onRelayDirectEvent = { uid, json -> relayDirects.add(uid to json) }
+        )
+        server.start(
+            roomCode = "APPRV1",
+            hostId = "host_1",
+            hostName = "Host",
+            guestControlsEnabled = true,
+            requireHostApproval = true,
+            initialTrack = sampleTrack(),
+            initialQueue = emptyList(),
+            initialQueueIndex = 0,
+            initialPositionMs = 1_500L,
+            initialPlaying = true
+        )
+        try {
+            server.handleExternalRelayMessage(JSONObject().apply {
+                put("type", "JOIN")
+                put("roomCode", "APPRV1")
+                put("userId", "cloud_waiter")
+                put("userName", "Waiter")
+            })
+            assertTrue(relayDirects.any { it.first == "cloud_waiter" && it.second.optString("type") == "JOIN_PENDING" })
+
+            // Short prune window should not drop a guest waiting for host approval
+            server.pruneStaleCloudGuests(maxAgeMs = 0L)
+
+            server.approveJoinRequest("cloud_waiter")
+            assertTrue(relayDirects.any { it.first == "cloud_waiter" && it.second.optString("type") == "WELCOME" })
+            val sync = relayBroadcasts.lastOrNull { it.optString("type") == "STATE_SYNC" }
+            assertNotNull(sync)
+            val participants = sync!!.getJSONArray("participants")
+            assertEquals(2, participants.length())
+        } finally {
+            server.stop()
+        }
+    }
 }

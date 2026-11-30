@@ -2,6 +2,7 @@ package com.spotify.clone.core.social.jam
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -227,6 +228,8 @@ class JamCloudRelay(
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val publishDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val active = AtomicBoolean(false)
     private val packetIdGen = AtomicInteger(1)
     private val writeLock = Any()
@@ -308,6 +311,16 @@ class JamCloudRelay(
                     }
                     writePacket(MqttCodec.encodeSubscribe(packetIdGen.getAndIncrement(), topics))
 
+                    // Wait briefly for SUBACK so broker registers subscriptions before we publish JOIN/STATE.
+                    val subDeadline = System.currentTimeMillis() + 2_500L
+                    while (isActive && active.get() && !ssl.isClosed && System.currentTimeMillis() < subDeadline) {
+                        val pkt = MqttCodec.readPacket(input) ?: throw IOException("Broker closed before SUBACK")
+                        if (pkt.type == MqttCodec.TYPE_SUBACK) break
+                        if (pkt.type == MqttCodec.TYPE_PUBLISH) {
+                            dispatchPublishedPacket(pkt)
+                        }
+                    }
+
                     connectedBrokerHost = brokerHost
                     connectedOnce = true
                     onConnected(brokerHost)
@@ -323,12 +336,7 @@ class JamCloudRelay(
                     while (isActive && active.get() && !ssl.isClosed) {
                         val pkt = MqttCodec.readPacket(input) ?: break
                         if (pkt.type == MqttCodec.TYPE_PUBLISH) {
-                            val parsed = MqttCodec.parsePublish(pkt.flags, pkt.payload) ?: continue
-                            val (_, rawBytes) = parsed
-                            if (rawBytes.isEmpty()) continue
-                            val plaintext = JamRoomCrypto.decrypt(currentRoomCode, rawBytes) ?: continue
-                            val json = runCatching { JSONObject(plaintext) }.getOrNull() ?: continue
-                            onMessageReceived(json)
+                            dispatchPublishedPacket(pkt)
                         }
                     }
                     break
@@ -348,13 +356,23 @@ class JamCloudRelay(
         }
     }
 
+    private fun dispatchPublishedPacket(pkt: MqttCodec.Packet) {
+        val parsed = MqttCodec.parsePublish(pkt.flags, pkt.payload) ?: return
+        val (_, rawBytes) = parsed
+        if (rawBytes.isEmpty()) return
+        val plaintext = JamRoomCrypto.decrypt(currentRoomCode, rawBytes) ?: return
+        val json = runCatching { JSONObject(plaintext) }.getOrNull() ?: return
+        onMessageReceived(json)
+    }
+
     fun publishStateSnapshot(stateSyncJson: JSONObject) {
         if (!active.get() || !currentIsHost) return
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, stateSyncJson.toString())
-        scope.launch {
+        val topicBase = currentTopicBase
+        scope.launch(publishDispatcher) {
             runCatching {
-                writePacket(MqttCodec.encodePublish("$currentTopicBase/events", encrypted, retain = false))
-                writePacket(MqttCodec.encodePublish("$currentTopicBase/state", encrypted, retain = true))
+                writePacket(MqttCodec.encodePublish("$topicBase/events", encrypted, retain = false))
+                writePacket(MqttCodec.encodePublish("$topicBase/state", encrypted, retain = true))
             }
         }
     }
@@ -362,9 +380,10 @@ class JamCloudRelay(
     fun publishEvent(json: JSONObject) {
         if (!active.get()) return
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
-        scope.launch {
+        val topicBase = currentTopicBase
+        scope.launch(publishDispatcher) {
             runCatching {
-                writePacket(MqttCodec.encodePublish("$currentTopicBase/events", encrypted, retain = false))
+                writePacket(MqttCodec.encodePublish("$topicBase/events", encrypted, retain = false))
             }
         }
     }
@@ -372,9 +391,10 @@ class JamCloudRelay(
     fun publishCommand(json: JSONObject) {
         if (!active.get()) return
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
-        scope.launch {
+        val topicBase = currentTopicBase
+        scope.launch(publishDispatcher) {
             runCatching {
-                writePacket(MqttCodec.encodePublish("$currentTopicBase/cmd", encrypted, retain = false))
+                writePacket(MqttCodec.encodePublish("$topicBase/cmd", encrypted, retain = false))
             }
         }
     }
@@ -382,9 +402,10 @@ class JamCloudRelay(
     fun publishChatOrReaction(json: JSONObject) {
         if (!active.get()) return
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
-        scope.launch {
+        val topicBase = currentTopicBase
+        scope.launch(publishDispatcher) {
             runCatching {
-                writePacket(MqttCodec.encodePublish("$currentTopicBase/chat", encrypted, retain = false))
+                writePacket(MqttCodec.encodePublish("$topicBase/chat", encrypted, retain = false))
             }
         }
     }
@@ -450,7 +471,7 @@ class JamCloudRelay(
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 6_000
+        private const val CONNECT_TIMEOUT_MS = 4_000
         private const val KEEP_ALIVE_SEC = 25
         private const val PING_INTERVAL_MS = 18_000L
 

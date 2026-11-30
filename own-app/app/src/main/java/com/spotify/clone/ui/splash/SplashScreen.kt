@@ -64,7 +64,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.sin
 
 private const val TAG = "EchoSplash"
-private const val SPLASH_PREPARE_TIMEOUT_MS = 8000L
+private const val SPLASH_PREPARE_TIMEOUT_MS = 2500L
 private const val SPLASH_PLAYBACK_TIMEOUT_MS = 4000L
 private const val SPLASH_FAST_DISMISS_MS = 180L
 private val SplashLightBgColor = Color(0xFFFFFFFF)

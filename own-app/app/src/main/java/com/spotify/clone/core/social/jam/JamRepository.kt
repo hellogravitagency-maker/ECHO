@@ -107,6 +107,11 @@ class JamRepository private constructor(context: Context) {
         onConnected = { broker ->
             Log.i(TAG, "Cloud relay connected via $broker")
             _roomState.update { it.copy(isCloudActive = true) }
+            val cur = _roomState.value
+            if (!cur.isHost && isCloudRelayClient && awaitingJoinAck) {
+                startPingHeartbeat()
+                scheduleCloudJoinAckTimeout(cur.roomCode, cur.localUserName)
+            }
         },
         onMessageReceived = { json ->
             val cur = _roomState.value
@@ -128,8 +133,13 @@ class JamRepository private constructor(context: Context) {
             val cur = _roomState.value
             if (!cur.isHost && isCloudRelayClient && cur.status != JamConnectionStatus.DISCONNECTED) {
                 isCloudRelayClient = false
+                val failedBeforeJoin = awaitingJoinAck || cur.status == JamConnectionStatus.CONNECTING
+                awaitingJoinAck = false
+                joinTimeoutJob?.cancel()
+                pingJob?.cancel()
                 _roomState.update {
                     it.copy(
+                        roomCode = if (failedBeforeJoin) "" else it.roomCode,
                         isCloudActive = false,
                         status = JamConnectionStatus.ERROR,
                         errorMessage = reason ?: "Cloud relay disconnected"
@@ -156,6 +166,16 @@ class JamRepository private constructor(context: Context) {
         val clean = name.trim().ifBlank { "Echo Listener" }
         prefs.edit().putString(KEY_USER_NAME, clean).apply()
         _roomState.update { it.copy(localUserName = clean) }
+    }
+
+    fun clearError() {
+        _roomState.update {
+            if (it.errorMessage == null && it.status != JamConnectionStatus.ERROR) it
+            else it.copy(
+                status = if (it.status == JamConnectionStatus.ERROR) JamConnectionStatus.DISCONNECTED else it.status,
+                errorMessage = null
+            )
+        }
     }
 
     fun startNearbyDiscovery() {
@@ -396,6 +416,8 @@ class JamRepository private constructor(context: Context) {
         isCloudRelayClient = false
         awaitingJoinAck = false
         bestPingRttMs = Long.MAX_VALUE
+        trackAttributions.clear()
+        _roomState.value = JamRoomState(localUserId = localUserId, localUserName = savedName)
 
         scope.launch {
             if (wasCloudGuest) {
@@ -421,8 +443,6 @@ class JamRepository private constructor(context: Context) {
                 hostServer.stop()
                 lanDiscovery.stopAdvertising()
             }
-            trackAttributions.clear()
-            _roomState.value = JamRoomState(localUserId = localUserId, localUserName = savedName)
         }
     }
 
@@ -854,7 +874,8 @@ class JamRepository private constructor(context: Context) {
         _roomState.update {
             it.copy(
                 roomCode = roomCode,
-                hostName = if (isHost) userName else it.hostName,
+                hostId = if (isHost) localUserId else "",
+                hostName = if (isHost) userName else "",
                 hostAddress = hostAddress,
                 hostPort = hostPort,
                 serverUrl = serverUrl,
@@ -864,9 +885,18 @@ class JamRepository private constructor(context: Context) {
                 localUserName = userName,
                 isHost = isHost,
                 status = JamConnectionStatus.CONNECTING,
+                isVideoEnabled = false,
                 participants = listOf(JamParticipant(localUserId, userName, isHost)),
                 pendingJoinRequests = emptyList(),
-                currentTrack = initialTrack ?: it.currentTrack,
+                currentTrack = initialTrack,
+                queue = emptyList(),
+                queueIndex = 0,
+                positionMs = 0L,
+                stateTimestampMs = 0L,
+                clockOffsetMs = 0L,
+                isPlaying = false,
+                revision = 0L,
+                chatMessages = emptyList(),
                 errorMessage = null
             )
         }
@@ -926,11 +956,18 @@ class JamRepository private constructor(context: Context) {
                     return@launch
                 }
                 val currentStatus = _roomState.value.status
+                val failedBeforeJoin = awaitingJoinAck || currentStatus == JamConnectionStatus.CONNECTING
+                awaitingJoinAck = false
                 if (currentStatus != JamConnectionStatus.DISCONNECTED) {
                     _roomState.update {
                         it.copy(
+                            roomCode = if (failedBeforeJoin) "" else it.roomCode,
                             status = JamConnectionStatus.ERROR,
-                            errorMessage = e.message ?: "Connection lost"
+                            errorMessage = if (failedBeforeJoin) {
+                                "Room $roomCode not found or unreachable"
+                            } else {
+                                e.message ?: "Connection lost"
+                            }
                         )
                     }
                 }
@@ -954,6 +991,8 @@ class JamRepository private constructor(context: Context) {
         _roomState.update {
             it.copy(
                 roomCode = cleanCode,
+                hostId = "",
+                hostName = "",
                 hostAddress = "",
                 hostPort = 0,
                 serverUrl = "",
@@ -963,8 +1002,18 @@ class JamRepository private constructor(context: Context) {
                 localUserName = userName,
                 isHost = false,
                 status = JamConnectionStatus.CONNECTING,
+                isVideoEnabled = false,
                 participants = listOf(JamParticipant(localUserId, userName, isHost = false)),
                 pendingJoinRequests = emptyList(),
+                currentTrack = null,
+                queue = emptyList(),
+                queueIndex = 0,
+                positionMs = 0L,
+                stateTimestampMs = 0L,
+                clockOffsetMs = 0L,
+                isPlaying = false,
+                revision = 0L,
+                chatMessages = emptyList(),
                 errorMessage = null
             )
         }
@@ -982,19 +1031,57 @@ class JamRepository private constructor(context: Context) {
             isHost = false,
             initialJoinJson = joinPayload
         )
-        startPingHeartbeat()
 
         joinTimeoutJob = scope.launch {
-            delay(8_000L)
+            delay(12_000L)
             val cur = _roomState.value
             if (isCloudRelayClient && cur.status == JamConnectionStatus.CONNECTING) {
                 isCloudRelayClient = false
+                awaitingJoinAck = false
+                pingJob?.cancel()
                 cloudRelay.stop(sendRoomEnded = false)
                 _roomState.update {
                     it.copy(
+                        roomCode = "",
                         isCloudActive = false,
                         status = JamConnectionStatus.ERROR,
-                        errorMessage = "No active Jam found for code $cleanCode. Ask the host to start a Jam first."
+                        errorMessage = if (it.isCloudActive) {
+                            "Room $cleanCode not found. Check the code and ask the host to start a Jam first."
+                        } else {
+                            "Unable to reach Jam relay. Check your internet connection."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleCloudJoinAckTimeout(roomCode: String, userName: String) {
+        val cleanCode = roomCode.trim().uppercase()
+        joinTimeoutJob?.cancel()
+        joinTimeoutJob = scope.launch {
+            delay(2_000L)
+            if (isCloudRelayClient && awaitingJoinAck && _roomState.value.status == JamConnectionStatus.CONNECTING) {
+                cloudRelay.publishCommand(JSONObject().apply {
+                    put("type", "JOIN")
+                    put("roomCode", cleanCode)
+                    put("userId", localUserId)
+                    put("userName", userName)
+                })
+            }
+            delay(4_000L)
+            val cur = _roomState.value
+            if (isCloudRelayClient && cur.status == JamConnectionStatus.CONNECTING) {
+                isCloudRelayClient = false
+                awaitingJoinAck = false
+                pingJob?.cancel()
+                cloudRelay.stop(sendRoomEnded = false)
+                _roomState.update {
+                    it.copy(
+                        roomCode = "",
+                        isCloudActive = false,
+                        status = JamConnectionStatus.ERROR,
+                        errorMessage = "Room $cleanCode not found. Check the code and ask the host to start a Jam first."
                     )
                 }
             }
@@ -1190,7 +1277,23 @@ class JamRepository private constructor(context: Context) {
                 }
                 "ERROR" -> {
                     val msg = json.optString("message", "Jam error")
-                    setTransientError(msg)
+                    val cur = _roomState.value
+                    if (!cur.isHost && (awaitingJoinAck || cur.status == JamConnectionStatus.CONNECTING || cur.status == JamConnectionStatus.AWAITING_APPROVAL)) {
+                        isCloudRelayClient = false
+                        awaitingJoinAck = false
+                        joinTimeoutJob?.cancel()
+                        pingJob?.cancel()
+                        disconnectSocket()
+                        cloudRelay.stop(sendRoomEnded = false)
+                        _roomState.value = JamRoomState(
+                            localUserId = localUserId,
+                            localUserName = cur.localUserName,
+                            status = JamConnectionStatus.ERROR,
+                            errorMessage = msg
+                        )
+                    } else {
+                        setTransientError(msg)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -1201,9 +1304,11 @@ class JamRepository private constructor(context: Context) {
     private fun handleStateSync(json: JSONObject) {
         val rev = json.optLong("revision", 0L)
         val cur = _roomState.value
-        if (rev > 0L && rev < cur.revision) return
-
         val participants = parseParticipants(json.optJSONArray("participants"))
+        val isApprovedMember = participants.any { it.id == localUserId }
+        val justApproved = !cur.isHost && cur.status == JamConnectionStatus.AWAITING_APPROVAL && isApprovedMember
+        if (!justApproved && rev > 0L && rev < cur.revision) return
+
         val pending = parsePendingRequests(json.optJSONArray("pendingRequests"))
         val track = JamProtocol.parseTrackJson(json.optJSONObject("track"))
         val queue = JamProtocol.parseQueueJson(json.optJSONArray("queue"))
@@ -1218,7 +1323,6 @@ class JamRepository private constructor(context: Context) {
         val hostName = json.optString("hostName", cur.hostName)
 
         if (!cur.isHost && hostId != localUserId) {
-            val isApprovedMember = participants.any { it.id == localUserId }
             if (awaitingJoinAck && !isApprovedMember) {
                 // Ignore retained MQTT state snapshots until the host responds with WELCOME / JOIN_PENDING
                 return
@@ -1234,6 +1338,12 @@ class JamRepository private constructor(context: Context) {
                 return
             }
             awaitingJoinAck = false
+            if (cur.status != JamConnectionStatus.CONNECTED) {
+                EchoNotificationManager.showJamEvent(
+                    appContext,
+                    "You joined ${hostName.ifBlank { "Host" }}'s Jam session"
+                )
+            }
         }
         joinTimeoutJob?.cancel()
 

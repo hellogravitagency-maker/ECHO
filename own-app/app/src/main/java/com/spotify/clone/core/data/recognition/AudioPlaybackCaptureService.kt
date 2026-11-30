@@ -80,6 +80,7 @@ class AudioPlaybackCaptureService : Service() {
         val isForegroundReady = MutableStateFlow(false)
 
         fun stop(context: Context) {
+            isForegroundReady.value = false
             runCatching {
                 context.stopService(Intent(context, AudioPlaybackCaptureService::class.java))
             }

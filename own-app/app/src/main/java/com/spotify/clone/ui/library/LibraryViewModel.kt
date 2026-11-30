@@ -81,8 +81,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     init {
         PinnedLibraryStore.init(application)
         loadLibrary()
-        loadAlbums()
-        scanLocalFiles()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(350L)
+            loadAlbums()
+            scanLocalFiles()
+        }
         viewModelScope.launch {
             AudioRepository.localScanRevision.collect { rev ->
                 if (rev > 0L) {

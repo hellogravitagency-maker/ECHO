@@ -77,6 +77,8 @@ import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import com.spotify.clone.ui.playlist.rememberHeroProgress
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -136,31 +138,37 @@ fun ArtistDetailScreen(
         showAllTopSongs = false
         val primaryName = activeArtistName.split(",", "&", "•", "/").firstOrNull()?.trim()
             .orEmpty().ifBlank { activeArtistName }
-        val homeArtists = runCatching { repository.getHomeArtists() }.getOrDefault(emptyList())
-        val initialTracks = runCatching { repository.search(activeArtistName).take(15) }.getOrDefault(emptyList())
-        val tracks = if (initialTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
-            initialTracks
-        } else {
-            runCatching { repository.search(primaryName).take(15) }.getOrDefault(emptyList())
-        }
-        val matched = homeArtists.find {
-            it.name.equals(activeArtistName, ignoreCase = true) ||
-                it.name.equals(primaryName, ignoreCase = true) ||
+        coroutineScope {
+            val homeArtistsDef = async { runCatching { repository.getHomeArtists() }.getOrDefault(emptyList()) }
+            val initialTracksDef = async { runCatching { repository.search(activeArtistName).take(15) }.getOrDefault(emptyList()) }
+            val discographyDef = async { runCatching { repository.getArtistDiscography(primaryName) }.getOrDefault(emptyList()) }
+
+            val homeArtists = homeArtistsDef.await()
+            val initialTracks = initialTracksDef.await()
+            val tracks = if (initialTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
+                initialTracks
+            } else {
+                runCatching { repository.search(primaryName).take(15) }.getOrDefault(emptyList())
+            }
+            val matched = homeArtists.find {
+                it.name.equals(activeArtistName, ignoreCase = true) ||
+                    it.name.equals(primaryName, ignoreCase = true) ||
+                    it.name.contains(primaryName, ignoreCase = true)
+            } ?: SampleCatalog.sampleArtists.find {
                 it.name.contains(primaryName, ignoreCase = true)
-        } ?: SampleCatalog.sampleArtists.find {
-            it.name.contains(primaryName, ignoreCase = true)
-        } ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()?.let { onb ->
-            if (onb.avatarUrl.isBlank() && tracks.isNotEmpty()) onb.copy(avatarUrl = tracks.first().coverArtUrl) else onb
-        } ?: Artist(
-            id = "art_${primaryName.lowercase().replace(" ", "_")}",
-            name = activeArtistName,
-            avatarUrl = tracks.firstOrNull()?.coverArtUrl.orEmpty(),
-            monthlyListeners = 12_400_000L
-        )
-        artist = matched
-        rawTopTracks = tracks
-        discography = runCatching { repository.getArtistDiscography(matched.name) }.getOrDefault(emptyList())
-        isLoading = false
+            } ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()?.let { onb ->
+                if (onb.avatarUrl.isBlank() && tracks.isNotEmpty()) onb.copy(avatarUrl = tracks.first().coverArtUrl) else onb
+            } ?: Artist(
+                id = "art_${primaryName.lowercase().replace(" ", "_")}",
+                name = activeArtistName,
+                avatarUrl = tracks.firstOrNull()?.coverArtUrl.orEmpty(),
+                monthlyListeners = 12_400_000L
+            )
+            artist = matched
+            rawTopTracks = tracks
+            discography = discographyDef.await()
+            isLoading = false
+        }
     }
 
     if (isLoading || artist == null) {

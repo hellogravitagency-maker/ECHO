@@ -139,7 +139,10 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     init {
-        loadIdleChartsAndTrending(TrendingRegion.INDIA)
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(300L)
+            loadIdleChartsAndTrending(TrendingRegion.INDIA)
+        }
         viewModelScope.launch {
             historyRepository.history.collect { history ->
                 _uiState.update { it.copy(recentSearches = history) }

@@ -119,6 +119,7 @@ class MusicController private constructor(rawContext: Context) {
     )
     private var pendingSource = PlaySource.USER
     private val autoplayIds: MutableSet<String> = HashSet()
+    private val retriedErrorTrackIds: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
     private var autoplayRun = 0
     private var lastEqGenre: MusicGenre? = null
     private var lastClockResyncMs = 0L
@@ -338,9 +339,23 @@ class MusicController private constructor(rawContext: Context) {
                             player.isPlaying || player.playWhenReady
                         )
                     } else if (isJamGuestSession()) {
-                        pendingJamSyncAfterLoad?.let { pending ->
-                            pendingJamSyncAfterLoad = null
-                            applyRemoteJamSync(pending, forceReapply = true)
+                        val pending = pendingJamSyncAfterLoad
+                        pendingJamSyncAfterLoad = null
+                        val jam = jamRepository.roomState.value
+                        val syncEvent = pending ?: jam.currentTrack?.let { t ->
+                            RemoteJamSyncEvent(
+                                revision = jam.revision,
+                                track = t,
+                                queue = jam.queue,
+                                queueIndex = jam.queueIndex,
+                                positionMs = jam.positionMs,
+                                stateTimestampMs = jam.stateTimestampMs,
+                                clockOffsetMs = jam.clockOffsetMs,
+                                isPlaying = jam.isPlaying
+                            )
+                        }
+                        if (syncEvent != null) {
+                            applyRemoteJamSync(syncEvent, forceReapply = true)
                         }
                     }
                 }
@@ -363,6 +378,13 @@ class MusicController private constructor(rawContext: Context) {
                 val current = _playbackState.value.currentTrack
                 if (current != null && (current.mediaUri.isBlank() || FullTrackStreamResolver.needsResolution(current))) {
                     resolveTrackInBackgroundIfNeeded(current, queueGenerationId)
+                    return
+                }
+                if (current != null &&
+                    (current.mediaUri.startsWith("http://", true) || current.mediaUri.startsWith("https://", true)) &&
+                    retriedErrorTrackIds.add(current.id)
+                ) {
+                    resolveTrackInBackgroundIfNeeded(current.copy(mediaUri = ""), queueGenerationId, forceReResolve = true)
                     return
                 }
                 if (skipBrokenTrack()) return
@@ -436,7 +458,7 @@ class MusicController private constructor(rawContext: Context) {
                         castPlayback.castTrack(track, 0L)
                     }
                     if (isJamHostSession()) {
-                        publishJamHostState(track, 0L, player.isPlaying)
+                        publishJamHostState(track, 0L, player.isPlaying || player.playWhenReady)
                     }
                     // Legacy counters + DB lastPlayed, once per start, off Main.
                     scope.launch(Dispatchers.IO) {
@@ -513,9 +535,14 @@ class MusicController private constructor(rawContext: Context) {
         }
     }
 
-    private fun resolveTrackInBackgroundIfNeeded(track: Track, genAtStart: Long) {
+    private fun resolveTrackInBackgroundIfNeeded(
+        track: Track,
+        genAtStart: Long,
+        forceReResolve: Boolean = false
+    ) {
         val downloadMgr = TrackDownloadManager.getInstance(context)
-        if (downloadMgr.isTrackDownloaded(track.id) || !FullTrackStreamResolver.needsResolution(track)) return
+        if (downloadMgr.isTrackDownloaded(track.id)) return
+        if (!forceReResolve && !FullTrackStreamResolver.needsResolution(track)) return
         if (!resolvingTrackIds.add(track.id)) return
 
         scope.launch(Dispatchers.IO) {
@@ -807,6 +834,7 @@ class MusicController private constructor(rawContext: Context) {
         val generation = ++queueGenerationId
         playJob?.cancel()
         continuationJob?.cancel()
+        retriedErrorTrackIds.clear()
         autoplayRun = 0
         autoplayIds.clear()
         pendingSource = PlaySource.USER
@@ -895,7 +923,7 @@ class MusicController private constructor(rawContext: Context) {
                     val clampedStartMs = computedStartMs.coerceAtLeast(0L)
                     if (remoteSync != null) {
                         jamInFlightTrackKey = null
-                        pendingJamSyncAfterLoad = null
+                        pendingJamSyncAfterLoad = effectiveSync
                     }
                     if (player != null) {
                         player.shuffleModeEnabled = false

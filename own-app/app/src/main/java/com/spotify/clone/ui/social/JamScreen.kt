@@ -128,7 +128,8 @@ private const val TAB_CHAT = 1
 fun JamScreen(
     musicController: MusicController? = null,
     currentTrack: Track? = null,
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    onOpenPlayer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val c = Echo.colors
@@ -153,8 +154,18 @@ fun JamScreen(
     var showPeopleSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
-    val inRoom = state.roomCode.isNotBlank() && state.status != JamConnectionStatus.DISCONNECTED
+    val inRoom = state.roomCode.isNotBlank() &&
+        (state.status == JamConnectionStatus.CONNECTED || state.status == JamConnectionStatus.AWAITING_APPROVAL)
+    val isConnecting = state.status == JamConnectionStatus.CONNECTING
     val activeTrack = currentTrack ?: playbackState?.currentTrack
+
+    var prevStatus by remember { mutableStateOf(state.status) }
+    LaunchedEffect(state.status) {
+        if (prevStatus == JamConnectionStatus.AWAITING_APPROVAL && state.status == JamConnectionStatus.CONNECTED) {
+            Toast.makeText(context, "Host approved your request! Joined Jam ${state.roomCode}", Toast.LENGTH_SHORT).show()
+        }
+        prevStatus = state.status
+    }
 
     LaunchedEffect(activeTab, state.chatMessages.size) {
         if (activeTab == TAB_CHAT) {
@@ -363,11 +374,14 @@ fun JamScreen(
                     Text("Join a Friend", style = Echo.type.title3, color = c.textPrimary)
                     EchoTextField(
                         value = joinCodeInput,
-                        onValueChange = { joinCodeInput = it },
+                        onValueChange = {
+                            joinCodeInput = it
+                            if (state.errorMessage != null) jamRepository.clearError()
+                        },
                         placeholder = "6-letter room code or invite link",
                         capitalization = KeyboardCapitalization.Characters,
                         onImeAction = {
-                            if (joinCodeInput.trim().length >= 4) {
+                            if (!isConnecting && joinCodeInput.trim().length >= 4) {
                                 jamRepository.joinRoom(
                                     roomCodeOrInvite = joinCodeInput,
                                     serverUrl = if (useCustomServer) serverUrlInput else "",
@@ -377,7 +391,7 @@ fun JamScreen(
                         }
                     )
                     EchoButton(
-                        text = "Join Jam",
+                        text = if (isConnecting) "Joining ${state.roomCode}…" else "Join Jam",
                         onClick = {
                             jamRepository.joinRoom(
                                 roomCodeOrInvite = joinCodeInput,
@@ -386,18 +400,35 @@ fun JamScreen(
                             )
                         },
                         style = EchoButtonStyle.Tinted,
-                        enabled = joinCodeInput.trim().length >= 4,
+                        enabled = !isConnecting && joinCodeInput.trim().length >= 4,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
                 state.errorMessage?.let { err ->
-                    Text(
-                        err,
-                        style = Echo.type.footnote,
-                        color = c.danger,
-                        modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin)
-                    )
+                    Row(
+                        Modifier
+                            .padding(horizontal = Echo.spacing.screenMargin)
+                            .fillMaxWidth()
+                            .clip(Echo.shapes.card)
+                            .background(c.danger.copy(alpha = 0.14f))
+                            .padding(horizontal = Echo.spacing.s4, vertical = Echo.spacing.s3),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            err,
+                            style = Echo.type.footnote,
+                            color = c.danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                        EchoIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Dismiss error",
+                            onClick = { jamRepository.clearError() },
+                            tint = c.danger
+                        )
+                    }
                 }
 
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -513,6 +544,7 @@ fun JamScreen(
                                 onNext = onNextAction,
                                 onSeekTo = onSeekAction,
                                 onToggleVideo = onToggleVideoAction,
+                                onOpenPlayer = onOpenPlayer,
                                 onVideoUnavailable = {
                                     Toast.makeText(context, "No music video found for this song", Toast.LENGTH_SHORT).show()
                                     jamRepository.setVideoEnabled(false)
@@ -848,6 +880,7 @@ private fun JamNowPlayingCard(
     onNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleVideo: () -> Unit,
+    onOpenPlayer: () -> Unit,
     onVideoUnavailable: () -> Unit,
     onCloseVideo: () -> Unit,
 ) {
@@ -890,7 +923,9 @@ private fun JamNowPlayingCard(
         }
 
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .echoPress(enabled = displayedTrack != null, onClick = onOpenPlayer),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s3)
         ) {

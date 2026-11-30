@@ -632,6 +632,7 @@ private fun RootNavHost(
                     musicController = musicController,
                     currentTrack = playbackState.currentTrack,
                     onNavigateBack = { navController.safePopBackStack(backStackEntry) },
+                    onOpenPlayer = onExpandPlayer,
                 )
             }
         }

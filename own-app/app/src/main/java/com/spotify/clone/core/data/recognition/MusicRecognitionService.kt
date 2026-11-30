@@ -26,7 +26,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 import com.spotify.clone.core.notifications.EchoNotificationManager
 
@@ -105,6 +108,7 @@ class MusicRecognitionService(private val context: Context) {
     private var activeJob: Job? = null
     private var streamResolveJob: Job? = null
     private var activeProjection: MediaProjection? = null
+    private val activeRecorderRef = AtomicReference<AudioRecord?>(null)
 
     private val _state = MutableStateFlow<RecognitionState>(RecognitionState.Idle)
     val state: StateFlow<RecognitionState> = _state.asStateFlow()
@@ -263,6 +267,7 @@ class MusicRecognitionService(private val context: Context) {
         activeJob = null
         streamResolveJob?.cancel()
         streamResolveJob = null
+        runCatching { activeRecorderRef.getAndSet(null)?.stop() }
         runCatching { activeProjection?.stop() }
         activeProjection = null
         AudioPlaybackCaptureService.stop(appContext)
@@ -280,6 +285,7 @@ class MusicRecognitionService(private val context: Context) {
         val ringBuffer16k = AudioRingBuffer(AudioSignature.SAMPLE_RATE, maxSeconds = 18.5f)
         val incrementalSession = AudioSignature.IncrementalSession(maxRollingSeconds = 12.0f)
         val captureRunning = AtomicBoolean(true)
+        val sessionTerminated = AtomicBoolean(false)
         val captureFailedMessage = MutableStateFlow<String?>(null)
         val activeSource = MutableStateFlow(initialSource)
         val attemptCounter = MutableStateFlow(0)
@@ -300,6 +306,7 @@ class MusicRecognitionService(private val context: Context) {
                     maxDurationMs = maxDurationMs,
                     mediaProjection = mediaProjection,
                     captureRunning = captureRunning,
+                    sessionTerminated = sessionTerminated,
                     activeSource = activeSource,
                     attemptCounter = attemptCounter,
                     stageHint = stageHint
@@ -382,8 +389,10 @@ class MusicRecognitionService(private val context: Context) {
                 try {
                     when (val outcome = client.recognizeStep(signatureUri, sampleMs, activeSource.value, tagSessionId)) {
                         is TagMatchOutcome.Match -> {
+                            sessionTerminated.set(true)
                             captureRunning.set(false)
-                            captureJob.cancel()
+                            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+                            withTimeoutOrNull(400L) { captureJob.cancelAndJoin() }
                             emitMatchedSong(outcome.song, activeSource.value)
                             return@coroutineScope
                         }
@@ -407,6 +416,10 @@ class MusicRecognitionService(private val context: Context) {
                                             client.recognizeStep(tailUri, tailMs, activeSource.value, tagSessionId)
                                         }.getOrNull()
                                         if (tailOutcome is TagMatchOutcome.Match) {
+                                            sessionTerminated.set(true)
+                                            captureRunning.set(false)
+                                            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+                                            withTimeoutOrNull(400L) { captureJob.cancelAndJoin() }
                                             emitMatchedSong(tailOutcome.song, activeSource.value)
                                             return@coroutineScope
                                         }
@@ -476,7 +489,9 @@ class MusicRecognitionService(private val context: Context) {
                 _state.value = RecognitionState.NoMatch
             }
         } finally {
+            sessionTerminated.set(true)
             captureRunning.set(false)
+            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
             captureJob.cancel()
             abandonTransientAudioFocus(focusHandle)
             runCatching { activeProjection?.stop() }
@@ -526,6 +541,7 @@ class MusicRecognitionService(private val context: Context) {
         maxDurationMs: Long,
         mediaProjection: MediaProjection?,
         captureRunning: AtomicBoolean,
+        sessionTerminated: AtomicBoolean,
         activeSource: MutableStateFlow<RecognitionAudioSource>,
         attemptCounter: StateFlow<Int>,
         stageHint: StateFlow<String?>
@@ -587,12 +603,18 @@ class MusicRecognitionService(private val context: Context) {
         var lastUiEmitMs = 0L
 
         try {
+            activeRecorderRef.set(recorder)
             recorder.startRecording()
-            while (captureRunning.get() && (System.currentTimeMillis() - startMs < maxDurationMs)) {
+            while (captureRunning.get() && !sessionTerminated.get() && currentCoroutineContext().isActive &&
+                (System.currentTimeMillis() - startMs < maxDurationMs)
+            ) {
                 val read = if (useFloat && floatBuf != null) {
                     recorder.read(floatBuf, 0, floatBuf.size, AudioRecord.READ_BLOCKING)
                 } else {
                     recorder.read(shortBuf, 0, shortBuf.size)
+                }
+                if (!captureRunning.get() || sessionTerminated.get() || !currentCoroutineContext().isActive) {
+                    break
                 }
                 if (read < 0) {
                     throw IllegalStateException("Audio read failed ($read)")
@@ -614,7 +636,7 @@ class MusicRecognitionService(private val context: Context) {
                 }
 
                 val now = System.currentTimeMillis()
-                if (now - lastUiEmitMs >= 50L) {
+                if (now - lastUiEmitMs >= 50L && captureRunning.get() && !sessionTerminated.get() && currentCoroutineContext().isActive) {
                     lastUiEmitMs = now
                     var sumSq = 0.0
                     for (i in 0 until read) {
@@ -626,17 +648,20 @@ class MusicRecognitionService(private val context: Context) {
                     val bands = SpectralFft.computeVisualizerBands(rawChunk, read, captureRate, fft)
                     val elapsedSec = ((now - startMs) / 1000L).toInt()
 
-                    _state.value = RecognitionState.Listening(
-                        amplitude = amp,
-                        elapsedSeconds = elapsedSec,
-                        spectrum = bands,
-                        audioSource = activeSource.value,
-                        attemptCount = attemptCounter.value,
-                        stageHint = stageHint.value
-                    )
+                    if (!sessionTerminated.get() && _state.value !is RecognitionState.Matched) {
+                        _state.value = RecognitionState.Listening(
+                            amplitude = amp,
+                            elapsedSeconds = elapsedSec,
+                            spectrum = bands,
+                            audioSource = activeSource.value,
+                            attemptCount = attemptCounter.value,
+                            stageHint = stageHint.value
+                        )
+                    }
                 }
             }
         } finally {
+            activeRecorderRef.compareAndSet(recorder, null)
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
             if (mediaProjection != null && projectionCallback != null) {

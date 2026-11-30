@@ -77,6 +77,9 @@ class JamHostServer(
     private var acceptThread: Thread? = null
     private val running = AtomicBoolean(false)
     private var executor: ExecutorService? = null
+    private val sendExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "EchoJamHostSender").apply { isDaemon = true }
+    }
     private val roomLock = Any()
     private var activeRoom: Room? = null
     private val connections = ConcurrentHashMap<String, ClientConn>()
@@ -149,10 +152,7 @@ class JamHostServer(
             put("type", "ROOM_ENDED")
             put("reason", "Host ended the Jam")
         }
-        connections.values.forEach { conn ->
-            runCatching { sendToClient(conn, endMsg) }
-            runCatching { conn.socket.close() }
-        }
+        val activeConns = connections.values.toList()
         connections.clear()
         cloudGuestLastSeen.clear()
         synchronized(roomLock) { activeRoom = null }
@@ -161,6 +161,14 @@ class JamHostServer(
         port = 0
         executor?.shutdownNow()
         executor = null
+        if (activeConns.isNotEmpty()) {
+            sendExecutor.execute {
+                activeConns.forEach { conn ->
+                    runCatching { sendToClientBlocking(conn, endMsg) }
+                    runCatching { conn.socket.close() }
+                }
+            }
+        }
     }
 
     fun updateHostPlaybackState(
@@ -244,7 +252,8 @@ class JamHostServer(
                 put("serverTimeMs", System.currentTimeMillis())
             }
             approvedConns.forEach { conn -> sendToClient(conn, welcome) }
-            if (cloudGuestLastSeen.containsKey(userId)) {
+            if (cloudGuestLastSeen.containsKey(userId) || approvedConns.isEmpty()) {
+                cloudGuestLastSeen[userId] = System.currentTimeMillis()
                 onRelayDirectEvent(userId, welcome)
             }
             snapshot?.let { broadcast(targets, it) }
@@ -270,8 +279,7 @@ class JamHostServer(
             put("reason", "Host declined the join request")
         }
         rejected.forEach {
-            runCatching { sendToClient(it, msg) }
-            runCatching { it.socket.close() }
+            sendAndCloseClient(it, msg)
         }
         if (cloudGuestLastSeen.remove(userId) != null) {
             onRelayDirectEvent(userId, msg)
@@ -301,8 +309,7 @@ class JamHostServer(
                 put("targetUserId", it.userId)
                 put("reason", "Host declined pending requests")
             }
-            runCatching { sendToClient(it, msg) }
-            runCatching { it.socket.close() }
+            sendAndCloseClient(it, msg)
         }
         rejectedUserIds.forEach { uid ->
             if (cloudGuestLastSeen.remove(uid) != null) {
@@ -336,8 +343,7 @@ class JamHostServer(
             put("reason", "Removed from Jam by host")
         }
         kickedConns.forEach {
-            runCatching { sendToClient(it, msg) }
-            runCatching { it.socket.close() }
+            sendAndCloseClient(it, msg)
         }
         if (cloudGuestLastSeen.remove(userId) != null) {
             onRelayDirectEvent(userId, msg)
@@ -734,7 +740,11 @@ class JamHostServer(
 
     fun pruneStaleCloudGuests(maxAgeMs: Long = 45_000L) {
         val now = System.currentTimeMillis()
-        val stale = cloudGuestLastSeen.entries.filter { (now - it.value) > maxAgeMs }.map { it.key }
+        val pendingIds = synchronized(roomLock) { activeRoom?.pendingRequests?.keys?.toSet().orEmpty() }
+        val stale = cloudGuestLastSeen.entries.filter { (uid, lastSeen) ->
+            val limit = if (uid in pendingIds) 300_000L else maxAgeMs
+            (now - lastSeen) > limit
+        }.map { it.key }
         stale.forEach { removeCloudGuest(it) }
     }
 
@@ -926,6 +936,19 @@ class JamHostServer(
     }
 
     private fun sendToClient(conn: ClientConn, json: JSONObject) {
+        sendExecutor.execute {
+            sendToClientBlocking(conn, json)
+        }
+    }
+
+    private fun sendAndCloseClient(conn: ClientConn, json: JSONObject) {
+        sendExecutor.execute {
+            sendToClientBlocking(conn, json)
+            runCatching { conn.socket.close() }
+        }
+    }
+
+    private fun sendToClientBlocking(conn: ClientConn, json: JSONObject) {
         val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
         runCatching {
             synchronized(conn.writeLock) {
