@@ -1585,6 +1585,30 @@ object WorldOnboardingCatalog {
         ALL_ARTISTS.associateBy { it.name.lowercase(Locale.ROOT) }
     }
 
+    private val artistByCanonicalKey: Map<String, OnboardingArtist> by lazy {
+        buildMap {
+            for (artist in ALL_ARTISTS) {
+                put(ArtistImageResolver.canonicalKey(artist.name), artist)
+            }
+            fun alias(key: String, targetName: String) {
+                artistByNameLower[targetName.lowercase(Locale.ROOT)]?.let { putIfAbsent(key, it) }
+            }
+            alias("thaman s", "S.S. Thaman")
+            alias("s s thaman", "S.S. Thaman")
+            alias("ar rahman", "A.R. Rahman")
+            alias("a r rahman", "A.R. Rahman")
+            alias("mm keeravani", "M.M. Keeravani")
+            alias("m m keeravani", "M.M. Keeravani")
+            alias("ks chithra", "K.S. Chithra")
+            alias("k s chithra", "K.S. Chithra")
+            alias("sp balasubrahmanyam", "S.P. Balasubrahmanyam")
+            alias("s p balasubrahmanyam", "S.P. Balasubrahmanyam")
+            alias("spb", "S.P. Balasubrahmanyam")
+            alias("dsp", "Devi Sri Prasad")
+            alias("gv prakash", "G.V. Prakash Kumar")
+        }
+    }
+
     val ALL_SONGS: List<OnboardingSong> by lazy {
         val fromSample = SampleCatalog.sampleTracks.map { t ->
             OnboardingSong(
@@ -1931,7 +1955,7 @@ object WorldOnboardingCatalog {
                     ?: return@mapNotNull null
                 OnboardingArtist(
                     name = display,
-                    avatarUrl = sampleTrack.coverArtUrl,
+                    avatarUrl = ArtistImageResolver.peekCached(display) ?: sampleTrack.coverArtUrl,
                     languages = setOf(inferLanguageFromTrack(sampleTrack)),
                     genreIds = setOf(MusicGenre.inferGenre(sampleTrack).id),
                     region = if (isIndianTrack(sampleTrack)) WorldRegion.INDIA else WorldRegion.WORLD,
@@ -2061,9 +2085,17 @@ object WorldOnboardingCatalog {
     fun findOnboardingArtist(name: String): OnboardingArtist? {
         val trimmed = name.trim().lowercase(Locale.ROOT)
         if (trimmed.isBlank()) return null
-        return artistByNameLower[trimmed] ?: ALL_ARTISTS.firstOrNull {
-            it.name.lowercase(Locale.ROOT).contains(trimmed)
-        }
+        val canonical = ArtistImageResolver.canonicalKey(trimmed)
+        return artistByNameLower[trimmed]
+            ?: artistByCanonicalKey[canonical]
+            ?: if (canonical.length >= 3) {
+                ALL_ARTISTS.firstOrNull {
+                    val cand = ArtistImageResolver.canonicalKey(it.name)
+                    cand.contains(canonical) || (cand.length >= 3 && canonical.contains(cand))
+                }
+            } else {
+                null
+            }
     }
 
     private fun representativeTrackForArtist(artist: OnboardingArtist): Track {

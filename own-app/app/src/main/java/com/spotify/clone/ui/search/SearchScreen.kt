@@ -3,6 +3,7 @@ package com.spotify.clone.ui.search
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -10,8 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,10 +30,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Search
@@ -49,11 +54,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.spotify.clone.core.data.SearchHighlightType
 import com.spotify.clone.core.data.TrendingRegion
 import com.spotify.clone.core.data.WorldOnboardingCatalog
@@ -65,7 +74,10 @@ import com.spotify.clone.core.designsystem.EchoButtonSize
 import com.spotify.clone.core.designsystem.EchoButtonStyle
 import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.designsystem.EchoEmptyState
+import com.spotify.clone.core.designsystem.EchoGroupSection
+import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoIconButton
+import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoInsets
 import com.spotify.clone.core.designsystem.EchoNavBar
 import com.spotify.clone.core.designsystem.EchoRow
@@ -75,6 +87,8 @@ import com.spotify.clone.core.designsystem.EchoShelfCard
 import com.spotify.clone.core.designsystem.EchoShelfHeader
 import com.spotify.clone.core.designsystem.EchoShelfShape
 import com.spotify.clone.core.designsystem.EchoTrackRow
+import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.eyebrow
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.ui.common.GlassHeaderLayout
@@ -121,29 +135,65 @@ fun SearchScreen(
     var filterMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
+    fun isEchoLink(rawInput: String): Boolean {
+        val raw = rawInput.trim().lowercase()
+        return raw.startsWith("echo:") ||
+            raw.startsWith("https://hellogravitagency-maker.github.io/echo/") ||
+            raw.startsWith("http://hellogravitagency-maker.github.io/echo/") ||
+            raw.startsWith("https://echomusic.app/") ||
+            raw.startsWith("http://echomusic.app/") ||
+            raw.startsWith("https://echo.music/") ||
+            raw.startsWith("http://echo.music/")
+    }
+
     fun submitQueryOrEchoUri(rawInput: String) {
         val raw = rawInput.trim()
         if (raw.isBlank()) return
-        val normalized = raw.removePrefix("echo://").removePrefix("echo:")
+        val knownPrefixes = listOf(
+            "https://hellogravitagency-maker.github.io/ECHO/",
+            "http://hellogravitagency-maker.github.io/ECHO/",
+            "https://echomusic.app/",
+            "http://echomusic.app/",
+            "https://echo.music/",
+            "http://echo.music/",
+            "echo://",
+            "echo:",
+        )
+        val matched = knownPrefixes.firstOrNull { raw.startsWith(it, ignoreCase = true) }
+        val normalized = if (matched != null) raw.substring(matched.length) else raw
         when {
-            raw.startsWith("echo:artist:", ignoreCase = true) ||
-                raw.startsWith("echo://artist/", ignoreCase = true) -> {
-                val artist = normalized.substringAfter("artist").trimStart(':', '/').trim()
+            normalized.startsWith("artist:", ignoreCase = true) ||
+                normalized.startsWith("artist/", ignoreCase = true) -> {
+                val artist = normalized.substringAfter("artist", "").substringBefore("?").trimStart(':', '/').trim()
                 if (artist.isNotBlank()) onArtistClick?.invoke(artist)
             }
-            raw.startsWith("echo:playlist:", ignoreCase = true) ||
-                raw.startsWith("echo://playlist/", ignoreCase = true) -> {
-                val pl = normalized.substringAfter("playlist").trimStart(':', '/').trim()
+            normalized.startsWith("playlist:", ignoreCase = true) ||
+                normalized.startsWith("playlist/", ignoreCase = true) -> {
+                val pl = normalized.substringAfter("playlist", "").substringBefore("?").trimStart(':', '/').trim()
                 if (pl.isNotBlank()) onPlaylistClick?.invoke(pl)
             }
-            raw.startsWith("echo:", ignoreCase = true) -> {
-                val trackIdOrQuery = normalized.removePrefix("track:").removePrefix("track/").replace("_", " ").trim()
-                if (trackIdOrQuery.isNotBlank() &&
-                    (normalized.startsWith("track:", ignoreCase = true) || normalized.startsWith("track/", ignoreCase = true))
-                ) {
+            normalized.startsWith("blend:", ignoreCase = true) ||
+                normalized.startsWith("blend/", ignoreCase = true) -> {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).setPackage(context.packageName)
+                runCatching { context.startActivity(intent) }.onFailure {
+                    Toast.makeText(context, "Could not open Taste Blend link", Toast.LENGTH_SHORT).show()
+                }
+            }
+            isEchoLink(raw) -> {
+                val isTrackPrefix = normalized.startsWith("track:", ignoreCase = true) ||
+                    normalized.startsWith("track/", ignoreCase = true)
+                val trackIdOrQuery = if (isTrackPrefix) {
+                    normalized.substring(6).substringBefore("?").replace("_", " ").trim()
+                } else {
+                    ""
+                }
+                if (trackIdOrQuery.isNotBlank()) {
                     viewModel.dispatch(SearchEvent.ExecuteSearch(trackIdOrQuery))
                 } else {
-                    Toast.makeText(context, "Unsupported Echo link", Toast.LENGTH_SHORT).show()
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).setPackage(context.packageName)
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        Toast.makeText(context, "Unsupported Echo link", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             else -> viewModel.dispatch(SearchEvent.ExecuteSearch(raw))
@@ -231,6 +281,19 @@ fun SearchScreen(
         SearchTab.ALL, SearchTab.ARTISTS -> state.searchArtists
         else -> emptyList()
     }
+    val artistTrackFallbackMap = remember(state.searchResults, state.localAudioTracks) {
+        buildMap<String, String> {
+            (state.searchResults + state.localAudioTracks).forEach { track ->
+                val art = track.coverArtUrl
+                if (art.isNotBlank()) {
+                    WorldOnboardingCatalog.extractArtistTokens(track.artistName).forEach { token ->
+                        val key = token.trim().lowercase()
+                        if (key.isNotEmpty()) putIfAbsent(key, art)
+                    }
+                }
+            }
+        }
+    }
     val podcastsToShow = when (state.selectedTab) {
         SearchTab.ALL, SearchTab.PODCASTS -> state.searchPodcasts
         else -> emptyList()
@@ -288,45 +351,70 @@ fun SearchScreen(
 
                 when (searchMode) {
                     1 -> {
+                        val directIsLink = isEchoLink(state.query)
                         item(key = "search_direct") {
-                            EchoRow(
-                                leading = { Icon(Icons.Filled.Search, null, tint = Echo.colors.textSecondary, modifier = Modifier.size(s.iconRowTrailing)) },
-                                title = state.query.trim(),
-                                subtitle = "Search songs, podcasts and local files",
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    submitQueryOrEchoUri(state.query)
-                                },
-                            )
+                            Box(Modifier.padding(top = s.s2)) {
+                                EchoGroupSection {
+                                    custom {
+                                        EchoRow(
+                                            leading = { Icon(Icons.Filled.Search, null, tint = Echo.colors.accent, modifier = Modifier.size(s.iconRowTrailing)) },
+                                            title = if (directIsLink) "Open ECHO Link" else "Search \"${state.query.trim()}\"",
+                                            subtitle = if (directIsLink) state.query.trim() else "Songs, artists, albums and podcasts",
+                                            showSeparator = false,
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                submitQueryOrEchoUri(state.query)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (state.songRecommendations.isNotEmpty()) {
-                            item(key = "instant_hdr") { EchoShelfHeader("Top Matches", modifier = sectionTop) }
-                            itemsIndexed(state.songRecommendations, key = { _, t -> "inst_${t.id}" }) { idx, track ->
-                                EchoTrackRow(
-                                    track = track,
-                                    isPlaying = playbackState.currentTrack?.id == track.id,
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        viewModel.dispatch(SearchEvent.PlayTrack(track, state.songRecommendations))
-                                    },
-                                    onMore = { selectedTrackForOptions = track },
-                                    showSeparator = idx < state.songRecommendations.lastIndex,
-                                )
+                            item(key = "instant_grp") {
+                                val topRecs = state.songRecommendations.take(5)
+                                Column {
+                                    EchoShelfHeader("Top Matches", modifier = sectionTop)
+                                    EchoGroupSection {
+                                        topRecs.forEachIndexed { idx, track ->
+                                            custom {
+                                                EchoTrackRow(
+                                                    track = track,
+                                                    isPlaying = playbackState.currentTrack?.id == track.id,
+                                                    onClick = {
+                                                        focusManager.clearFocus()
+                                                        viewModel.dispatch(SearchEvent.PlayTrack(track, state.songRecommendations))
+                                                    },
+                                                    onMore = { selectedTrackForOptions = track },
+                                                    showSeparator = idx < topRecs.lastIndex,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         val sugList = state.liveSuggestions.take(6)
                         if (sugList.isNotEmpty()) {
-                            item(key = "sug_hdr") { EchoShelfHeader("Suggestions", modifier = sectionTop) }
-                            itemsIndexed(sugList, key = { _, q -> "sug_$q" }) { idx, suggestion ->
-                                EchoRow(
-                                    leading = { Icon(Icons.Filled.Search, null, tint = Echo.colors.textSecondary, modifier = Modifier.size(s.iconRowTrailing)) },
-                                    title = suggestion,
-                                    showSeparator = idx < sugList.lastIndex,
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        viewModel.dispatch(SearchEvent.SelectSuggestion(suggestion))
-                                    },
-                                )
+                            item(key = "sug_grp") {
+                                Column {
+                                    EchoShelfHeader("Suggestions", modifier = sectionTop)
+                                    EchoGroupSection {
+                                        sugList.forEachIndexed { idx, suggestion ->
+                                            custom {
+                                                EchoRow(
+                                                    leading = { Icon(Icons.Filled.Search, null, tint = Echo.colors.textSecondary, modifier = Modifier.size(s.iconRowTrailing)) },
+                                                    title = suggestion,
+                                                    showSeparator = idx < sugList.lastIndex,
+                                                    onClick = {
+                                                        focusManager.clearFocus()
+                                                        viewModel.dispatch(SearchEvent.SelectSuggestion(suggestion))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -334,6 +422,7 @@ fun SearchScreen(
                     2 -> {
                         item(key = "tabs") {
                             LazyRow(
+                                modifier = Modifier.padding(top = s.s1),
                                 contentPadding = shelfPadding,
                                 horizontalArrangement = Arrangement.spacedBy(s.s2),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -391,83 +480,325 @@ fun SearchScreen(
                                 )
                             }
                         } else {
+                            // 1. Featured Top Result Card (All tab)
                             val topHit = tracksToShow.firstOrNull()
                             if (topHit != null && state.selectedTab == SearchTab.ALL) {
                                 val badge = state.rankedHits.firstOrNull { it.track.id == topHit.id }
                                     ?.highlightType?.takeIf { it != SearchHighlightType.NONE }?.badgeLabel
-                                    ?: if (topHit.releaseYear == "2026") "2026 release" else "Top match"
+                                    ?: if (topHit.releaseYear == "2026") "2026 Release" else "Top Match"
+                                val isPlayingTop = playbackState.currentTrack?.id == topHit.id && playbackState.isPlaying
                                 item(key = "top_result") {
-                                    Column {
-                                        EchoShelfHeader("Top Result", eyebrow = badge, modifier = sectionTop)
-                                        EchoRow(
-                                            leading = {
-                                                EchoArtworkImage(
-                                                    imageUrl = topHit.coverArtUrl,
-                                                    contentDescription = null,
-                                                    seedKey = topHit.title,
-                                                    modifier = Modifier.size(s.space56 + s.s4),
-                                                    cornerRadius = Echo.radius.r12,
+                                    val c = Echo.colors
+                                    Column(
+                                        Modifier
+                                            .padding(horizontal = s.screenMargin)
+                                            .padding(top = s.s4)
+                                            .fillMaxWidth()
+                                            .clip(Echo.shapes.card)
+                                            .background(c.surface)
+                                            .border(s.hairline, c.separator, Echo.shapes.card)
+                                            .echoPress(
+                                                haptic = EchoHapticType.Selection,
+                                                onLongClick = { selectedTrackForOptions = topHit },
+                                                onClick = { viewModel.dispatch(SearchEvent.PlayTrack(topHit, tracksToShow)) },
+                                            )
+                                            .padding(s.s4),
+                                        verticalArrangement = Arrangement.spacedBy(s.s3),
+                                    ) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .clip(Echo.shapes.pill)
+                                                    .background(c.accentFill)
+                                                    .padding(horizontal = s.s2, vertical = 3.dp)
+                                            ) {
+                                                Text(badge.uppercase(), style = Echo.type.caption2.eyebrow(), color = c.accent)
+                                            }
+                                            Text("Song", style = Echo.type.caption1, color = c.textTertiary)
+                                        }
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(s.s3),
+                                        ) {
+                                            EchoArtworkImage(
+                                                imageUrl = topHit.coverArtUrl,
+                                                contentDescription = null,
+                                                seedKey = topHit.title,
+                                                modifier = Modifier
+                                                    .size(72.dp)
+                                                    .clip(Echo.shapes.squircle(Echo.radius.r12))
+                                                    .border(s.hairline, c.separator, Echo.shapes.squircle(Echo.radius.r12)),
+                                                cornerRadius = Echo.radius.r12,
+                                            )
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Text(
+                                                    text = topHit.title,
+                                                    style = Echo.type.title3,
+                                                    color = c.textPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
-                                            },
-                                            title = topHit.title,
-                                            subtitle = "Song · ${topHit.artistName}" + if (topHit.releaseYear.isNotBlank()) " · ${topHit.releaseYear}" else "",
-                                            trailing = {
-                                                EchoIconButton(Icons.Filled.Radio, "Start radio", { viewModel.dispatch(SearchEvent.PlayRadio(topHit)) }, tint = Echo.colors.accent)
-                                            },
-                                            onClick = { viewModel.dispatch(SearchEvent.PlayTrack(topHit, tracksToShow)) },
-                                            onLongClick = { selectedTrackForOptions = topHit },
-                                            showSeparator = false,
-                                        )
+                                                Text(
+                                                    text = buildList {
+                                                        add(topHit.artistName.ifBlank { "Unknown Artist" })
+                                                        if (topHit.releaseYear.isNotBlank()) add(topHit.releaseYear)
+                                                    }.joinToString(" · "),
+                                                    style = Echo.type.subhead,
+                                                    color = c.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            EchoIconButton(
+                                                icon = Icons.Filled.Radio,
+                                                contentDescription = "Start radio",
+                                                onClick = { viewModel.dispatch(SearchEvent.PlayRadio(topHit)) },
+                                                style = EchoIconButtonStyle.Tinted,
+                                                tint = c.textPrimary,
+                                            )
+                                            Box(
+                                                Modifier
+                                                    .size(44.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.accent)
+                                                    .echoPress(
+                                                        haptic = EchoHapticType.Selection,
+                                                        onClickLabel = if (isPlayingTop) "Pause" else "Play",
+                                                        onClick = { viewModel.dispatch(SearchEvent.PlayTrack(topHit, tracksToShow)) },
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isPlayingTop) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                    contentDescription = if (isPlayingTop) "Pause" else "Play",
+                                                    tint = c.onAccent,
+                                                    modifier = Modifier.size(s.iconDefault),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            if (podcastsToShow.isNotEmpty()) {
-                                item(key = "res_podcasts_hdr") { EchoShelfHeader("Podcasts & Shows", modifier = sectionTop) }
-                                itemsIndexed(podcastsToShow, key = { _, p -> "pod_${p.id}" }) { idx, show ->
-                                    EchoRow(
-                                        leading = {
-                                            EchoArtworkImage(
-                                                imageUrl = show.coverUrl,
-                                                contentDescription = null,
-                                                seedKey = show.title,
-                                                modifier = Modifier.size(s.artRowLarge),
-                                                cornerRadius = Echo.radius.r8,
-                                            )
-                                        },
-                                        title = show.title,
-                                        subtitle = "${show.host} · ${show.category} · ${show.episodes.size} episodes",
-                                        showSeparator = idx < podcastsToShow.lastIndex,
-                                        onClick = {
-                                            if (onOpenPodcastShow != null) onOpenPodcastShow.invoke(show.id) else selectedPodcastShow = show
-                                        },
+                            // 2. Songs (promoted directly below Top Result for immediate access)
+                            if (tracksToShow.isNotEmpty()) {
+                                val showPreviewSlice = state.selectedTab == SearchTab.ALL && tracksToShow.size > 5
+                                val displayedSongs = if (state.selectedTab == SearchTab.ALL) tracksToShow.take(5) else tracksToShow
+                                item(key = "res_songs_hdr") {
+                                    EchoShelfHeader(
+                                        title = if (state.selectedTab == SearchTab.LOCAL) "Local Audio" else "Songs",
+                                        onClick = if (showPreviewSlice) {
+                                            { viewModel.dispatch(SearchEvent.TabSelected(SearchTab.TRACKS)) }
+                                        } else null,
+                                        modifier = sectionTop.animateItem(),
                                     )
+                                }
+                                item(key = "res_songs_grp") {
+                                    EchoGroupSection {
+                                        displayedSongs.forEachIndexed { idx, track ->
+                                            custom {
+                                                EchoTrackRow(
+                                                    track = track,
+                                                    isPlaying = playbackState.currentTrack?.id == track.id,
+                                                    onClick = { viewModel.dispatch(SearchEvent.PlayTrack(track, tracksToShow)) },
+                                                    onMore = { selectedTrackForOptions = track },
+                                                    showSeparator = idx < displayedSongs.lastIndex,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
+                            // 3. Artists (grid when Artists tab selected; horizontal shelf on All tab)
+                            if (artistsToShow.isNotEmpty()) {
+                                if (state.selectedTab == SearchTab.ARTISTS) {
+                                    item(key = "res_artists_grid_hdr") {
+                                        EchoShelfHeader("Artists", modifier = sectionTop)
+                                    }
+                                    val artistRows = artistsToShow.chunked(3)
+                                    items(artistRows.size, key = { idx -> "art_row_$idx" }) { rowIdx ->
+                                        val rowItems = artistRows[rowIdx]
+                                        BoxWithConstraints(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = s.screenMargin)
+                                                .padding(top = s.s3)
+                                        ) {
+                                            val tileWidth = ((maxWidth - s.s3 * 2) / 3).coerceAtLeast(72.dp)
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(s.s3),
+                                            ) {
+                                                rowItems.forEach { artist ->
+                                                    SearchArtistItem(
+                                                        artist = artist,
+                                                        fallbackUrl = artistTrackFallbackMap[artist.trim().lowercase()].orEmpty(),
+                                                        width = tileWidth,
+                                                        onClick = { onArtistClick?.invoke(artist) },
+                                                    )
+                                                }
+                                                repeat((3 - rowItems.size).coerceAtLeast(0)) {
+                                                    Spacer(Modifier.size(tileWidth))
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    item(key = "res_artists") {
+                                        Column {
+                                            EchoShelfHeader(
+                                                title = "Artists",
+                                                onClick = if (artistsToShow.size > 3) {
+                                                    { viewModel.dispatch(SearchEvent.TabSelected(SearchTab.ARTISTS)) }
+                                                } else null,
+                                                modifier = sectionTop,
+                                            )
+                                            LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                                items(artistsToShow.take(12), key = { "art_$it" }) { artist ->
+                                                    SearchArtistItem(
+                                                        artist = artist,
+                                                        fallbackUrl = artistTrackFallbackMap[artist.trim().lowercase()].orEmpty(),
+                                                        onClick = { onArtistClick?.invoke(artist) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4. Albums & Playlists (2-column grid on Albums/Playlists tabs; shelf on All tab)
+                            if (albumsToShow.isNotEmpty()) {
+                                if (state.selectedTab == SearchTab.ALBUMS || state.selectedTab == SearchTab.PLAYLISTS) {
+                                    item(key = "res_albums_grid_hdr") {
+                                        EchoShelfHeader(
+                                            if (state.selectedTab == SearchTab.ALBUMS) "Albums" else "Playlists",
+                                            modifier = sectionTop,
+                                        )
+                                    }
+                                    val albumRows = albumsToShow.chunked(2)
+                                    items(albumRows.size, key = { idx -> "alb_row_$idx" }) { rowIdx ->
+                                        val pair = albumRows[rowIdx]
+                                        BoxWithConstraints(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = s.screenMargin)
+                                                .padding(top = s.s3)
+                                        ) {
+                                            val cardWidth = ((maxWidth - s.s3) / 2).coerceAtLeast(120.dp)
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(s.s3),
+                                            ) {
+                                                pair.forEach { album ->
+                                                    EchoShelfCard(
+                                                        title = album.name,
+                                                        subtitle = album.ownerName.ifBlank { "Album" },
+                                                        artworkUrl = album.coverArtUrl,
+                                                        width = cardWidth,
+                                                        onClick = { onPlaylistClick?.invoke(album.id) },
+                                                    )
+                                                }
+                                                if (pair.size == 1) Spacer(Modifier.size(cardWidth))
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    item(key = "res_albums") {
+                                        Column {
+                                            EchoShelfHeader(
+                                                title = "Albums & Playlists",
+                                                onClick = if (albumsToShow.size > 3) {
+                                                    { viewModel.dispatch(SearchEvent.TabSelected(SearchTab.ALBUMS)) }
+                                                } else null,
+                                                modifier = sectionTop,
+                                            )
+                                            LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                                items(albumsToShow, key = { "alb_${it.id}" }) { album ->
+                                                    EchoShelfCard(
+                                                        title = album.name,
+                                                        subtitle = album.ownerName.ifBlank { "Album" },
+                                                        artworkUrl = album.coverArtUrl,
+                                                        onClick = { onPlaylistClick?.invoke(album.id) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 5. Podcasts & Shows
+                            if (podcastsToShow.isNotEmpty()) {
+                                item(key = "res_podcasts_grp") {
+                                    Column {
+                                        EchoShelfHeader("Podcasts & Shows", modifier = sectionTop)
+                                        EchoGroupSection {
+                                            podcastsToShow.forEachIndexed { idx, show ->
+                                                custom {
+                                                    EchoRow(
+                                                        leading = {
+                                                            EchoArtworkImage(
+                                                                imageUrl = show.coverUrl,
+                                                                contentDescription = null,
+                                                                seedKey = show.title,
+                                                                modifier = Modifier.size(s.artRowLarge),
+                                                                cornerRadius = Echo.radius.r8,
+                                                            )
+                                                        },
+                                                        title = show.title,
+                                                        subtitle = "${show.host} · ${show.category} · ${show.episodes.size} episodes",
+                                                        showSeparator = idx < podcastsToShow.lastIndex,
+                                                        onClick = {
+                                                            if (onOpenPodcastShow != null) onOpenPodcastShow.invoke(show.id) else selectedPodcastShow = show
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 6. Lyrics Matches
                             if (state.lyricsMatches.isNotEmpty() && state.selectedTab == SearchTab.ALL) {
                                 val hits = state.lyricsMatches.take(3)
-                                item(key = "lyrics_matches_hdr") { EchoShelfHeader("Lyrics Matches", modifier = sectionTop) }
-                                itemsIndexed(hits, key = { _, h -> "lyr_${h.track.id}" }) { idx, hit ->
-                                    EchoRow(
-                                        leading = {
-                                            EchoArtworkImage(
-                                                imageUrl = hit.track.coverArtUrl,
-                                                contentDescription = null,
-                                                seedKey = hit.track.title,
-                                                modifier = Modifier.size(s.artRow),
-                                                cornerRadius = Echo.radius.r8,
-                                            )
-                                        },
-                                        title = hit.track.title,
-                                        subtitle = hit.lyricsSnippet?.let { "“$it”" } ?: hit.track.artistName,
-                                        showSeparator = idx < hits.lastIndex,
-                                        onClick = { viewModel.dispatch(SearchEvent.PlayTrack(hit.track, state.lyricsMatches.map { it.track })) },
-                                        onLongClick = { selectedTrackForOptions = hit.track },
-                                    )
+                                item(key = "lyrics_matches_grp") {
+                                    Column {
+                                        EchoShelfHeader("Lyrics Matches", modifier = sectionTop)
+                                        EchoGroupSection {
+                                            hits.forEachIndexed { idx, hit ->
+                                                custom {
+                                                    EchoRow(
+                                                        leading = {
+                                                            EchoArtworkImage(
+                                                                imageUrl = hit.track.coverArtUrl,
+                                                                contentDescription = null,
+                                                                seedKey = hit.track.title,
+                                                                modifier = Modifier.size(s.artRow),
+                                                                cornerRadius = Echo.radius.r8,
+                                                            )
+                                                        },
+                                                        title = hit.track.title,
+                                                        subtitle = hit.lyricsSnippet?.let { "“$it”" } ?: hit.track.artistName,
+                                                        showSeparator = idx < hits.lastIndex,
+                                                        onClick = { viewModel.dispatch(SearchEvent.PlayTrack(hit.track, state.lyricsMatches.map { it.track })) },
+                                                        onLongClick = { selectedTrackForOptions = hit.track },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
+                            // 7. Related Mixes & Radio
                             if (state.relatedMixes.isNotEmpty() && state.selectedTab == SearchTab.ALL) {
                                 item(key = "related_mixes") {
                                     Column {
@@ -483,76 +814,6 @@ fun SearchScreen(
                                             }
                                         }
                                     }
-                                }
-                            }
-
-                            if (state.relatedQueries.isNotEmpty() && state.selectedTab == SearchTab.ALL) {
-                                item(key = "related_queries") {
-                                    LazyRow(
-                                        modifier = sectionTop,
-                                        contentPadding = shelfPadding,
-                                        horizontalArrangement = Arrangement.spacedBy(s.s2),
-                                    ) {
-                                        items(state.relatedQueries, key = { "rq_$it" }) { rq ->
-                                            EchoChip(rq, false, { viewModel.dispatch(SearchEvent.ExecuteSearch(rq)) })
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (artistsToShow.isNotEmpty()) {
-                                item(key = "res_artists") {
-                                    Column {
-                                        EchoShelfHeader("Artists", modifier = sectionTop)
-                                        LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                            items(artistsToShow.take(12), key = { "art_$it" }) { artist ->
-                                                val knownAvatar = remember(artist) {
-                                                    WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
-                                                }
-                                                EchoShelfCard(
-                                                    title = artist,
-                                                    subtitle = null,
-                                                    artworkUrl = knownAvatar,
-                                                    shape = EchoShelfShape.Circle,
-                                                    onClick = { onArtistClick?.invoke(artist) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (albumsToShow.isNotEmpty()) {
-                                item(key = "res_albums") {
-                                    Column {
-                                        EchoShelfHeader("Albums & Playlists", modifier = sectionTop)
-                                        LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                            items(albumsToShow, key = { "alb_${it.id}" }) { album ->
-                                                EchoShelfCard(
-                                                    title = album.name,
-                                                    subtitle = album.ownerName.ifBlank { "Album" },
-                                                    artworkUrl = album.coverArtUrl,
-                                                    onClick = { onPlaylistClick?.invoke(album.id) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (tracksToShow.isNotEmpty()) {
-                                item(key = "res_songs_hdr") {
-                                    EchoShelfHeader(if (state.selectedTab == SearchTab.LOCAL) "Local Audio" else "Songs", modifier = sectionTop.animateItem())
-                                }
-                                itemsIndexed(tracksToShow, key = { _, t -> "res_${t.id}" }) { idx, track ->
-                                    EchoTrackRow(
-                                        track = track,
-                                        isPlaying = playbackState.currentTrack?.id == track.id,
-                                        onClick = { viewModel.dispatch(SearchEvent.PlayTrack(track, tracksToShow)) },
-                                        onMore = { selectedTrackForOptions = track },
-                                        showSeparator = idx < tracksToShow.lastIndex,
-                                        modifier = Modifier.animateItem(),
-                                    )
                                 }
                             }
                         }
@@ -579,34 +840,40 @@ fun SearchScreen(
                         }
 
                         if (state.recentSearches.isNotEmpty()) {
-                            item(key = "recent_hdr") {
-                                Row(sectionTop.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    EchoShelfHeader("Recent searches", modifier = Modifier.weight(1f))
-                                    EchoButton(
-                                        "Clear",
-                                        { viewModel.dispatch(SearchEvent.ClearRecentSearches) },
-                                        style = EchoButtonStyle.Plain,
-                                        size = EchoButtonSize.Compact,
-                                        modifier = Modifier.padding(end = s.s2),
-                                    )
-                                }
-                            }
-                            val recents = state.recentSearches.take(5)
-                            itemsIndexed(recents, key = { _, r -> "rec_$r" }) { idx, recent ->
-                                EchoRow(
-                                    leading = { Icon(Icons.Filled.History, null, tint = Echo.colors.textSecondary, modifier = Modifier.size(s.iconRowTrailing)) },
-                                    title = recent,
-                                    showSeparator = idx < recents.lastIndex,
-                                    onClick = { viewModel.dispatch(SearchEvent.ExecuteSearch(recent)) },
-                                    trailing = {
-                                        EchoIconButton(
-                                            Icons.Filled.Close,
-                                            "Remove $recent",
-                                            { viewModel.dispatch(SearchEvent.RemoveRecentSearch(recent)) },
-                                            tint = Echo.colors.textSecondary,
+                            item(key = "recent_grp") {
+                                val recents = state.recentSearches.take(5)
+                                Column {
+                                    Row(sectionTop.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        EchoShelfHeader("Recent searches", modifier = Modifier.weight(1f))
+                                        EchoButton(
+                                            "Clear",
+                                            { viewModel.dispatch(SearchEvent.ClearRecentSearches) },
+                                            style = EchoButtonStyle.Plain,
+                                            size = EchoButtonSize.Compact,
+                                            modifier = Modifier.padding(end = s.s2),
                                         )
-                                    },
-                                )
+                                    }
+                                    EchoGroupSection {
+                                        recents.forEachIndexed { idx, recent ->
+                                            custom {
+                                                EchoRow(
+                                                    leading = { Icon(Icons.Filled.History, null, tint = Echo.colors.textSecondary, modifier = Modifier.size(s.iconRowTrailing)) },
+                                                    title = recent,
+                                                    showSeparator = idx < recents.lastIndex,
+                                                    onClick = { viewModel.dispatch(SearchEvent.ExecuteSearch(recent)) },
+                                                    trailing = {
+                                                        EchoIconButton(
+                                                            Icons.Filled.Close,
+                                                            "Remove $recent",
+                                                            { viewModel.dispatch(SearchEvent.RemoveRecentSearch(recent)) },
+                                                            tint = Echo.colors.textSecondary,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -658,16 +925,24 @@ fun SearchScreen(
                         }
 
                         if (state.mostPlayedChart.isNotEmpty()) {
-                            item(key = "most_played_hdr") { EchoShelfHeader("Most played right now", modifier = sectionTop) }
-                            val topChart = state.mostPlayedChart.take(5)
-                            itemsIndexed(topChart, key = { _, t -> "mp_${t.id}" }) { idx, track ->
-                                EchoTrackRow(
-                                    track = track,
-                                    isPlaying = playbackState.currentTrack?.id == track.id,
-                                    onClick = { viewModel.dispatch(SearchEvent.PlayTrack(track, state.mostPlayedChart)) },
-                                    onMore = { selectedTrackForOptions = track },
-                                    showSeparator = idx < topChart.lastIndex,
-                                )
+                            item(key = "most_played_grp") {
+                                val topChart = state.mostPlayedChart.take(5)
+                                Column {
+                                    EchoShelfHeader("Most played right now", modifier = sectionTop)
+                                    EchoGroupSection {
+                                        topChart.forEachIndexed { idx, track ->
+                                            custom {
+                                                EchoTrackRow(
+                                                    track = track,
+                                                    isPlaying = playbackState.currentTrack?.id == track.id,
+                                                    onClick = { viewModel.dispatch(SearchEvent.PlayTrack(track, state.mostPlayedChart)) },
+                                                    onMore = { selectedTrackForOptions = track },
+                                                    showSeparator = idx < topChart.lastIndex,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -688,6 +963,7 @@ fun SearchScreen(
     selectedPodcastShow?.let { show ->
         LaunchedEffect(show.id) { PodcastProgressStore.init(context) }
         val subscribedIds by PodcastProgressStore.subscribedShowIds.collectAsState()
+        val progressMap by PodcastProgressStore.progressMap.collectAsState()
         val isFollowing = show.id in subscribedIds
         val showTracks = remember(show) { show.episodes.map { PodcastCatalog.episodeToTrack(show, it) } }
         EchoSheet(
@@ -710,14 +986,22 @@ fun SearchScreen(
                 )
                 show.episodes.forEachIndexed { idx, ep ->
                     val mins = (ep.durationMs / 60_000L).coerceAtLeast(1L)
+                    val epProgress = progressMap[ep.id]
                     EchoRow(
                         title = ep.title,
-                        subtitle = "${ep.releaseDate} · ${mins}m",
+                        subtitle = buildString {
+                            append("${ep.releaseDate} · ${mins}m")
+                            if (epProgress != null && epProgress.fraction > 0.02f) {
+                                append(" · ${(epProgress.fraction * 100).toInt()}%")
+                            }
+                        },
                         showSeparator = idx < show.episodes.lastIndex,
                         trailing = { Icon(Icons.Filled.PlayArrow, "Play episode", tint = Echo.colors.accent) },
                         onClick = {
                             val t = showTracks.getOrNull(idx) ?: PodcastCatalog.episodeToTrack(show, ep)
                             musicController.playTrack(t, showTracks)
+                            val resumeMs = if (epProgress != null && !epProgress.isCompleted) epProgress.positionMs else 0L
+                            if (resumeMs > 5_000L) musicController.seekTo(resumeMs)
                             selectedPodcastShow = null
                         },
                     )
@@ -725,4 +1009,25 @@ fun SearchScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SearchArtistItem(
+    artist: String,
+    fallbackUrl: String,
+    width: Dp? = null,
+    onClick: () -> Unit,
+) {
+    val knownAvatar = remember(artist) {
+        WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
+    }
+    EchoShelfCard(
+        title = artist,
+        subtitle = null,
+        artworkUrl = knownAvatar,
+        shape = EchoShelfShape.Circle,
+        width = width,
+        onClick = onClick,
+        fallbackArtworkUrl = fallbackUrl,
+    )
 }

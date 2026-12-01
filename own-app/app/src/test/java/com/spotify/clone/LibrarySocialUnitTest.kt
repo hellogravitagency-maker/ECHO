@@ -105,6 +105,12 @@ class LibrarySocialUnitTest {
         assertEquals(2, reimported.tracks.size)
         assertEquals("Starboy", reimported.tracks[0].title)
         assertEquals("The Weeknd", reimported.tracks[0].artistName)
+
+        val shareLink = PlaylistExporter.buildShareLink(playlist)
+        assertEquals("${PlaylistExporter.SHARE_BASE_URL}/playlist/echo-favorites", shareLink)
+        val shareMessage = PlaylistExporter.buildShareMessage(playlist)
+        assertTrue(shareMessage.contains(shareLink))
+        assertTrue(shareMessage.contains("2 songs"))
     }
 
     @Test

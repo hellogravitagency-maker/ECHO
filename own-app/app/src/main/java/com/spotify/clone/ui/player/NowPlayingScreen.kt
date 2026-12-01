@@ -188,9 +188,13 @@ private fun NowPlayingBody(
     var showVideo by remember { mutableStateOf(false) }
     var videoAspect by remember(track.id) { mutableFloatStateOf(16f / 9f) }
 
-    // Lyrics are resolved once per track id; the document is immutable and shared by every surface.
+    // Lyrics are resolved once per track id; retry if duration was 0ms initially.
     var doc by remember(track.id) { mutableStateOf(LyricsRepository.cachedDoc(track) ?: LyricsDoc.EMPTY) }
-    LaunchedEffect(track.id) { doc = LyricsRepository.getLyricsDoc(track, state.durationMs) }
+    LaunchedEffect(track.id, state.durationMs > 0L) {
+        if (doc.isEmpty) {
+            doc = LyricsRepository.getLyricsDoc(track, state.durationMs)
+        }
+    }
     val offsets = LyricsOffsetStore.shared()
     var lyricsOffset by remember(track.id) { mutableLongStateOf(offsets.offsetFor(track.id, globalOffset)) }
 
@@ -511,8 +515,9 @@ private fun NowPlayingBody(
 
 private fun qualityLabel(lossless: Boolean, codec: String, kbps: Int): String = when {
     lossless -> "Lossless"
-    codec.contains("MP4A", ignoreCase = true) -> "AAC ${kbps}k"
-    else -> "$codec ${kbps}k"
+    codec.contains("MP4A", ignoreCase = true) -> if (kbps > 0) "AAC ${kbps}k" else "AAC"
+    kbps > 0 -> "$codec ${kbps}k"
+    else -> codec
 }
 
 /** Compact header of lyrics mode: small art, title and artist, favourite, lyrics options. */

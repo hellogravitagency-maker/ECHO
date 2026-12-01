@@ -58,7 +58,7 @@ fun GenrePickerBottomSheet(
                     onCheckedChange = { musicController.setAutoMatchGenre(it) },
                     subtitle = if (inferredGenre != null) "Detected: ${inferredGenre.displayName}" else "Automatically match the current track's genre",
                 )
-                if (inferredGenre != null && currentTrack != null) {
+                if (inferredGenre != null) {
                     row(
                         Icons.Filled.Radio,
                         "Start ${inferredGenre.shortLabel} Radio from \"${currentTrack.title}\"",

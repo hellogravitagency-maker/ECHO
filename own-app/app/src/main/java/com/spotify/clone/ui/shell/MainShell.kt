@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -51,10 +53,16 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.designsystem.Echo
+import com.spotify.clone.core.designsystem.EchoAction
 import com.spotify.clone.core.designsystem.EchoAlert
 import com.spotify.clone.core.designsystem.EchoAvatar
+import com.spotify.clone.core.designsystem.EchoButton
+import com.spotify.clone.core.designsystem.EchoButtonSize
+import com.spotify.clone.core.designsystem.EchoButtonStyle
 import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.designsystem.EchoGroupSection
 import com.spotify.clone.core.designsystem.EchoMotion
@@ -65,20 +73,19 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.profile.PrismAvatarOption
 import com.spotify.clone.core.profile.UserProfileManager
-import com.spotify.clone.core.recommendation.TasteBlendEngine
-import com.spotify.clone.core.recommendation.TasteMatchResult
 import com.spotify.clone.core.settings.NavBarStyle
 import com.spotify.clone.core.social.jam.JamConnectionStatus
 import com.spotify.clone.core.social.jam.JamRepository
 import com.spotify.clone.ui.common.AmbientAnimationsGate
 import com.spotify.clone.ui.common.PredictiveBackScreen
-import com.spotify.clone.ui.components.TasteBlendBottomSheet
+import com.spotify.clone.ui.components.TasteBlendSheetHost
 import com.spotify.clone.ui.home.HomeEvent
 import com.spotify.clone.ui.home.HomeScreen
 import com.spotify.clone.ui.home.HomeViewModel
 import com.spotify.clone.ui.library.LibraryEvent
 import com.spotify.clone.ui.library.LibraryScreen
 import com.spotify.clone.ui.library.LibraryViewModel
+import com.spotify.clone.ui.navigation.Screen
 import com.spotify.clone.ui.player.LocalBottomNavSlot
 import com.spotify.clone.ui.player.LocalChromeCollapse
 import com.spotify.clone.ui.player.LocalMusicController
@@ -86,6 +93,7 @@ import com.spotify.clone.ui.player.collapsedNavPill
 import com.spotify.clone.ui.player.collapsingNavBar
 import com.spotify.clone.ui.search.SearchScreen
 import com.spotify.clone.ui.search.SearchViewModel
+import com.spotify.clone.ui.settings.EditProfileAlert
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -148,6 +156,7 @@ fun MainShell(
     }
 
     var showProfileShortcuts by remember { mutableStateOf(false) }
+    var showEditProfileDialog by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
@@ -217,6 +226,7 @@ fun MainShell(
                             scrollToTopTrigger = searchScrollTrigger,
                             showBack = false,
                             isActiveTab = isPageCurrent,
+                            onOpenPodcastShow = { showId -> onNavigateToRoute(Screen.PodcastShow.createRoute(showId)) },
                         )
                         MainTab.LIBRARY -> LibraryScreen(
                             viewModel = libraryViewModel,
@@ -434,70 +444,34 @@ fun MainShell(
         }
     }
 
-    // Taste Blend sheet (opened from Create). Engine calls are unchanged.
     if (showBlendSheet) {
         val repository = remember(context) { AudioRepository(context) }
         var favoriteTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
         var recentTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
         var catalogPool by remember { mutableStateOf<List<Track>>(emptyList()) }
-        var activeBlend by remember { mutableStateOf<TasteMatchResult?>(null) }
 
         LaunchedEffect(Unit) {
             favoriteTracks = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
             recentTracks = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-            val fresh = runCatching { repository.getBestNewSongs() }.getOrDefault(emptyList()).take(15)
-            val top = runCatching { repository.getMostPlayedChart(limit = 15) }.getOrDefault(emptyList())
+            val fresh = runCatching { repository.getBestNewSongs() }.getOrDefault(emptyList()).take(25)
+            val top = runCatching { repository.getMostPlayedChart(limit = 25) }.getOrDefault(emptyList())
             catalogPool = (fresh + top + favoriteTracks + recentTracks).distinctBy { it.id }
-            val defaultPreset = TasteBlendEngine.partnerPresets.firstOrNull()
-            if (defaultPreset != null && catalogPool.isNotEmpty()) {
-                activeBlend = TasteBlendEngine.computeBlendAsync(
-                    partnerName = defaultPreset.name,
-                    partnerVector = defaultPreset.tasteVector,
-                    favorites = favoriteTracks,
-                    recentlyPlayed = recentTracks,
-                    catalogPool = catalogPool,
-                )
-            }
         }
 
-        val tasteCode = remember(favoriteTracks, recentTracks) {
-            TasteBlendEngine.exportUserTasteCode(favoriteTracks, recentTracks)
-        }
-        TasteBlendBottomSheet(
-            userTasteCode = tasteCode,
-            activeResult = activeBlend,
-            onSelectPreset = { partnerName, vector ->
-                scope.launch {
-                    activeBlend = TasteBlendEngine.computeBlendAsync(
-                        partnerName = partnerName,
-                        partnerVector = vector,
-                        favorites = favoriteTracks,
-                        recentlyPlayed = recentTracks,
-                        catalogPool = catalogPool,
-                    )
-                }
-            },
-            onApplyCustomCode = { rawCode ->
-                val parsed = TasteBlendEngine.parseTasteCode(rawCode)
-                if (parsed == null) {
-                    Toast.makeText(context, "Invalid Blend code", Toast.LENGTH_SHORT).show()
-                } else {
-                    scope.launch {
-                        activeBlend = TasteBlendEngine.computeBlendAsync(
-                            partnerName = "Friend Match",
-                            partnerVector = parsed,
-                            favorites = favoriteTracks,
-                            recentlyPlayed = recentTracks,
-                            catalogPool = catalogPool,
-                        )
-                    }
-                }
-            },
-            onPlayBlend = { playlist ->
-                if (playlist.tracks.isNotEmpty()) {
-                    musicController.playTrack(playlist.tracks.first(), playlist.tracks)
-                    showBlendSheet = false
-                }
+        TasteBlendSheetHost(
+            favorites = favoriteTracks,
+            recentlyPlayed = recentTracks,
+            catalogPool = catalogPool,
+            onPlayTracks = { track, queue -> musicController.playTrack(track, queue) },
+            onSaveBlend = { blendResult ->
+                libraryViewModel.dispatch(
+                    LibraryEvent.CreatePlaylistWithTracks(
+                        name = blendResult.blendedPlaylist.name,
+                        description = blendResult.blendedPlaylist.description,
+                        tracks = blendResult.blendedPlaylist.tracks,
+                    ),
+                )
+                Toast.makeText(context, "Saved \"${blendResult.blendedPlaylist.name}\" to Library", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showBlendSheet = false },
         )
@@ -506,50 +480,103 @@ fun MainShell(
     if (showProfileShortcuts) {
         val userName by UserProfileManager.userName.collectAsState()
         val avatarId by UserProfileManager.avatarId.collectAsState()
+        val libraryState by libraryViewModel.uiState.collectAsState()
+        val jamRoom by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
+        val sleepRemainingSec by musicController.sleepTimerRemainingSeconds.collectAsState()
         val activeAvatar = PrismAvatarOption.fromId(avatarId)
-        val initial = remember(userName) { userName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E" }
+        val displayName = userName.ifBlank { "Listener" }
+        val initial = remember(displayName) { displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E" }
+        val jamIsLive = jamRoom.status == JamConnectionStatus.CONNECTED && jamRoom.roomCode.isNotBlank()
+        val playlistCount = libraryState.playlists.size
+        val likedCount = libraryState.likedTracks.size
+        val summaryLine = "$likedCount liked · $playlistCount ${if (playlistCount == 1) "playlist" else "playlists"}"
 
-        EchoSheet(onDismiss = { showProfileShortcuts = false }, title = userName.ifBlank { "Listener" }, detents = setOf(EchoSheetDetent.Large)) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    EchoAvatar(
-                        initial = initial,
-                        gradient = listOf(activeAvatar.startColor, activeAvatar.endColor),
-                        size = EchoSpacing.artRowLarge,
-                        onClick = {
-                            showProfileShortcuts = false
-                            onOpenSettings()
-                        },
-                        contentDescription = "Open settings",
-                    )
+        EchoSheet(
+            onDismiss = { showProfileShortcuts = false },
+            title = "Profile",
+            trailingAction = EchoAction("Done", onClick = { showProfileShortcuts = false }),
+            detents = setOf(EchoSheetDetent.Large),
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(EchoSpacing.s4),
+            ) {
+                EchoGroupSection {
+                    custom {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = EchoSpacing.s4, vertical = EchoSpacing.s3),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            EchoAvatar(
+                                initial = initial,
+                                gradient = listOf(activeAvatar.startColor, activeAvatar.endColor),
+                                size = EchoSpacing.artRowLarge,
+                                onClick = {
+                                    showProfileShortcuts = false
+                                    showEditProfileDialog = true
+                                },
+                                contentDescription = "Edit profile",
+                            )
+                            Spacer(Modifier.width(EchoSpacing.s3))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    style = Echo.type.title3,
+                                    color = Echo.colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = summaryLine,
+                                    style = Echo.type.footnote,
+                                    color = Echo.colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(EchoSpacing.s2))
+                            EchoButton(
+                                text = "Edit",
+                                onClick = {
+                                    showProfileShortcuts = false
+                                    showEditProfileDialog = true
+                                },
+                                style = EchoButtonStyle.Tinted,
+                                size = EchoButtonSize.Compact,
+                            )
+                        }
+                    }
                 }
-                val jamRoom by remember { JamRepository.getInstance(context) }.roomState.collectAsState()
-                val jamIsLive = jamRoom.status == JamConnectionStatus.CONNECTED && jamRoom.roomCode.isNotBlank()
-                EchoGroupSection(footer = "Profile, Sound Capsule & shortcuts") {
-                    row(
-                        icon = Icons.Rounded.GraphicEq,
-                        title = "Listen Together (Jam)",
-                        subtitle = if (jamIsLive) "Live · ${jamRoom.roomCode} · ${jamRoom.participants.size} listening"
-                        else "Start or join a synced listening session",
-                        value = if (jamIsLive) "Live" else null,
-                        onClick = {
-                            showProfileShortcuts = false
-                            onOpenJam()
-                        },
-                    )
+
+                EchoGroupSection(header = "Listening") {
                     row(
                         icon = Icons.Rounded.BarChart,
                         title = "Your Sound Capsule",
-                        subtitle = "Listening time, top artists & streaks",
+                        subtitle = "Top artists, genres & minutes",
                         onClick = {
                             showProfileShortcuts = false
                             onOpenStatsDetail()
                         },
                     )
                     row(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Listen Together (Jam)",
+                        subtitle = if (jamIsLive) "Room ${jamRoom.roomCode}" else "Start or join a synced session",
+                        value = if (jamIsLive) "Live · ${jamRoom.participants.size}" else null,
+                        onClick = {
+                            showProfileShortcuts = false
+                            onOpenJam()
+                        },
+                    )
+                }
+
+                EchoGroupSection(header = "Discover & Tools") {
+                    row(
                         icon = Icons.Rounded.Explore,
                         title = "Discover & Podcasts",
-                        subtitle = "Curated mixes, moods, genres & shows",
+                        subtitle = "Mixes, moods, genres & shows",
                         onClick = {
                             showProfileShortcuts = false
                             onOpenDiscover()
@@ -558,7 +585,7 @@ fun MainShell(
                     row(
                         icon = Icons.Rounded.Mic,
                         title = "Identify Song",
-                        subtitle = "Find out what's playing nearby",
+                        subtitle = "Recognize music playing nearby",
                         onClick = {
                             showProfileShortcuts = false
                             onOpenRecognition()
@@ -568,15 +595,19 @@ fun MainShell(
                         icon = Icons.Rounded.Bedtime,
                         title = "Sleep Timer",
                         subtitle = "Stop playback automatically",
+                        value = sleepRemainingSec?.let { "${it / 60}m ${it % 60}s" },
                         onClick = {
                             showProfileShortcuts = false
                             showSleepTimerSheet = true
                         },
                     )
+                }
+
+                EchoGroupSection(header = "Preferences") {
                     row(
                         icon = Icons.Rounded.Settings,
                         title = "Settings",
-                        subtitle = "Theme, playback, downloads & profile",
+                        subtitle = "Appearance, audio quality, lyrics & backup",
                         onClick = {
                             showProfileShortcuts = false
                             onOpenSettings()
@@ -585,6 +616,10 @@ fun MainShell(
                 }
             }
         }
+    }
+
+    if (showEditProfileDialog) {
+        EditProfileAlert(onDismiss = { showEditProfileDialog = false })
     }
 
     if (showSleepTimerSheet) {

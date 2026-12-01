@@ -41,6 +41,7 @@ import com.spotify.clone.core.signals.ExplicitSignal
 import com.spotify.clone.core.signals.PlaySource
 import com.spotify.clone.core.signals.SignalStoreProvider
 import com.spotify.clone.core.settings.SettingsManager
+import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import com.spotify.clone.core.social.discord.DiscordPresenceManager
 import com.spotify.clone.core.social.jam.JamConnectionStatus
 import com.spotify.clone.core.social.jam.JamHostServer
@@ -112,10 +113,14 @@ class MusicController private constructor(rawContext: Context) {
     val positionClock = ExtrapolatingPositionClock()
 
     private val signalStore by lazy { SignalStoreProvider.get(context) }
+    private val telemetryManager by lazy { EchoTelemetryManager.getInstance(context) }
 
     /** Exactly one PlayEvent per track start. Sinks leave Main (store hops itself, ML runs on Default). */
     private val tracker = ListeningTracker(
-        onPlay = { signalStore.recordPlayAsync(it) },
+        onPlay = { event ->
+            signalStore.recordPlayAsync(event)
+            telemetryManager.onPlayEvent(event)
+        },
         onOutcome = { scope.launch(Dispatchers.Default) { EchoTasteMlModel.recordOutcome(it) } }
     )
     private var pendingSource = PlaySource.USER
@@ -304,6 +309,7 @@ class MusicController private constructor(rawContext: Context) {
                 syncClock()
                 updateState()
                 val activeTrack = _playbackState.value.currentTrack
+                telemetryManager.onPlaybackStateChanged(activeTrack, isPlaying)
                 val posMs = player.currentPosition.coerceAtLeast(0L)
                 if (activeTrack != null) {
                     discordPresence.updatePresence(
@@ -446,6 +452,7 @@ class MusicController private constructor(rawContext: Context) {
                     SmartRadioQueue.recordTrackPlayed(track)
                     applyAutoGenreEqIfEnabled(track)
                     scrobbleManager.onTrackStarted(track)
+                    telemetryManager.onPlaybackStateChanged(track, player.isPlaying)
                     discordPresence.updatePresence(
                         track = track,
                         quality = TrackDownloadManager.getInstance(context).downloadQuality.value,
@@ -795,6 +802,7 @@ class MusicController private constructor(rawContext: Context) {
                 if (now - lastClockResyncMs >= 1_000L) {
                     lastClockResyncMs = now
                     positionClock.resync(pos, true, player.playbackParameters.speed)
+                    telemetryManager.onPlaybackStateChanged(_playbackState.value.currentTrack, true)
                 }
 
                 if (hasSubscribers || _playbackState.value.durationMs != dur) {
@@ -1343,6 +1351,11 @@ class MusicController private constructor(rawContext: Context) {
         applyShuffleMode(next)
     }
 
+    fun setShuffleMode(mode: ShuffleMode) {
+        if (isJamGuestSession() || currentShuffleMode == mode) return
+        applyShuffleMode(mode)
+    }
+
     private fun applyShuffleMode(nextMode: ShuffleMode) {
         currentShuffleMode = nextMode
         isSpotifyShuffleEnabled = nextMode != ShuffleMode.OFF
@@ -1588,6 +1601,8 @@ class MusicController private constructor(rawContext: Context) {
             controller?.removeMediaItem(index)
         }
         if (currentQueue.isEmpty()) {
+            controller?.stop()
+            controller?.clearMediaItems()
             _positionState.value = PositionState()
             _playbackState.update {
                 it.copy(
@@ -1666,9 +1681,13 @@ class MusicController private constructor(rawContext: Context) {
         }
         if (index !in currentQueue.indices) return
         autoplayRun = 0
-        controller?.seekTo(index, 0L)
+        controller?.let {
+            it.seekTo(index, 0L)
+            it.prepare()
+            it.play()
+        }
         if (isJamHostSession()) {
-            publishJamHostState(currentQueue[index], 0L, controller?.isPlaying == true)
+            publishJamHostState(currentQueue[index], 0L, true)
         }
     }
 

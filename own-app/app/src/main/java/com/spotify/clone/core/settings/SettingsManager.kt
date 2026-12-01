@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.spotify.clone.core.lyrics.LyricsTranslationService
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.player.AudioCacheManager
+import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +56,7 @@ object SettingsManager {
     private const val KEY_NOTIF_DOWNLOADS = "notif_downloads_enabled"
     private const val KEY_NOTIF_DISCOVER = "notif_discover_enabled"
     private const val KEY_NOTIF_SOCIAL = "notif_social_enabled"
+    private const val KEY_TELEMETRY_ENABLED = "telemetry_enabled"
 
     enum class AudioStreamQuality(
         val id: String,
@@ -148,6 +150,9 @@ object SettingsManager {
     private val _notifSocialEnabled = MutableStateFlow(true)
     val notifSocialEnabled: StateFlow<Boolean> = _notifSocialEnabled.asStateFlow()
 
+    private val _telemetryEnabled = MutableStateFlow(true)
+    val telemetryEnabled: StateFlow<Boolean> = _telemetryEnabled.asStateFlow()
+
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     @Synchronized
@@ -189,6 +194,7 @@ object SettingsManager {
             _notifDownloadsEnabled.value = p.getBoolean(KEY_NOTIF_DOWNLOADS, true)
             _notifDiscoverEnabled.value = p.getBoolean(KEY_NOTIF_DISCOVER, true)
             _notifSocialEnabled.value = p.getBoolean(KEY_NOTIF_SOCIAL, true)
+            _telemetryEnabled.value = p.getBoolean(KEY_TELEMETRY_ENABLED, true)
             LyricsTranslationService.onlineTranslationEnabled = _lyricsOnlineTranslation.value
         }
     }
@@ -303,6 +309,12 @@ object SettingsManager {
         prefs?.edit()?.putBoolean(KEY_NOTIF_SOCIAL, enabled)?.apply()
     }
 
+    fun setTelemetryEnabled(enabled: Boolean) {
+        _telemetryEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_TELEMETRY_ENABLED, enabled)?.apply()
+        EchoTelemetryManager.getInstanceIfInitialized()?.onOptOutToggled(enabled)
+    }
+
     fun notifyEqualizerChanged() {
         _eqUpdateSignal.value = System.currentTimeMillis()
     }
@@ -344,5 +356,6 @@ object SettingsManager {
         setNotifDownloadsEnabled(true)
         setNotifDiscoverEnabled(true)
         setNotifSocialEnabled(true)
+        setTelemetryEnabled(true)
     }
 }

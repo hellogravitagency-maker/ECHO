@@ -29,7 +29,10 @@ fun SignalPathDialog(
             EchoGroupSection(
                 footer = if (info.isLosslessPath) "Direct bit-perfect output" else "Enhanced sound active (${info.dspFormat})"
             ) {
-                row(title = "Source", value = "${info.sourceCodec} ${info.sourceBitrateKbps}k")
+                row(
+                    title = "Source",
+                    value = if (info.sourceBitrateKbps > 0) "${info.sourceCodec} ${info.sourceBitrateKbps}k" else info.sourceCodec,
+                )
                 row(title = "Processing", value = "${info.dspSampleRateHz / 1000f} kHz")
                 row(title = "Output", value = "${info.outputSampleRateHz / 1000f} kHz")
             }

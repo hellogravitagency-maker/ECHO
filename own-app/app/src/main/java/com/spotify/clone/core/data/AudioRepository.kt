@@ -315,7 +315,7 @@ class AudioRepository(
         globalCatalog.getRecommendedSearches(region)
 
     suspend fun getPlaylistById(id: String): Playlist? = withContext(Dispatchers.IO) {
-        if (id == "pl_liked_songs") {
+        if (id == "pl_liked_songs" || id == "liked-songs") {
             val favorites = trackDao.getFavoriteTracks().first().map { it.toDomainModel() }
             return@withContext Playlist(
                 id = "pl_liked_songs",
@@ -352,6 +352,52 @@ class AudioRepository(
             } else {
                 cached
             }
+        }
+
+        // Fast Room slug match for saved custom playlists/blends before any network lookups
+        val roomSlugMatch = runCatching {
+            playlistDao.getAllPlaylists().first().firstOrNull {
+                com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id
+            }
+        }.getOrNull()
+        if (roomSlugMatch != null) {
+            val tracks = playlistDao.getTracksForPlaylist(roomSlugMatch.id).first().map { it.toDomainModel() }
+            val pl = Playlist(
+                id = roomSlugMatch.id,
+                name = roomSlugMatch.name,
+                description = roomSlugMatch.description,
+                coverArtUrl = roomSlugMatch.coverArtUrl.ifBlank { tracks.firstOrNull()?.coverArtUrl ?: "" },
+                ownerName = roomSlugMatch.ownerName,
+                tracks = tracks,
+            )
+            return@withContext if (roomSlugMatch.id.startsWith("album_")) {
+                EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(pl)
+            } else {
+                pl
+            }
+        }
+
+        // Fast dynamic Taste Blend resolution before slower remote home-playlist fetches
+        val quickBlendPreset = com.spotify.clone.core.recommendation.TasteBlendEngine.resolvePresetFromSlug(id)
+        if (quickBlendPreset != null) {
+            val favs = runCatchingCancellable { trackDao.getFavoriteTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
+            val recents = runCatchingCancellable { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+            val fresh = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                runCatchingCancellable { getBestNewSongs() }.getOrDefault(emptyList())
+            }.orEmpty().take(25)
+            val top = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                runCatchingCancellable { getMostPlayedChart(limit = 25) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val pool = (fresh + top + favs + recents + SampleCatalog.sampleTracks).distinctBy { it.id }
+            val result = com.spotify.clone.core.recommendation.TasteBlendEngine.computeBlend(
+                partnerName = quickBlendPreset.name,
+                partnerVector = quickBlendPreset.tasteVector,
+                favorites = favs,
+                recentlyPlayed = recents,
+                catalogPool = pool,
+            )
+            playlistCache[id] = result.blendedPlaylist
+            return@withContext result.blendedPlaylist
         }
 
         if (id.startsWith("album_saavn_")) {
@@ -456,8 +502,24 @@ class AudioRepository(
         }
 
         val base = cached
-            ?: getHomePlaylists().find { it.id == id }
-            ?: SampleCatalog.samplePlaylists.find { it.id == id }
+            ?: getHomePlaylists().find { it.id == id || com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
+            ?: SampleCatalog.samplePlaylists.find { it.id == id || com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
+            ?: playlistCache.values.firstOrNull { com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
+            ?: runCatching {
+                playlistDao.getAllPlaylists().first().firstOrNull {
+                    com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id
+                }
+            }.getOrNull()?.let { matchedEntity ->
+                val tracks = playlistDao.getTracksForPlaylist(matchedEntity.id).first().map { it.toDomainModel() }
+                Playlist(
+                    id = matchedEntity.id,
+                    name = matchedEntity.name,
+                    description = matchedEntity.description,
+                    coverArtUrl = matchedEntity.coverArtUrl.ifBlank { tracks.firstOrNull()?.coverArtUrl ?: "" },
+                    ownerName = matchedEntity.ownerName,
+                    tracks = tracks,
+                )
+            }
 
         if (base != null && base.tracks.isEmpty()) {
             val query = "${base.name} ${base.ownerName}".trim()
@@ -487,7 +549,49 @@ class AudioRepository(
             return@withContext aligned
         }
 
-        base
+        if (base != null) return@withContext base
+
+        // Graceful fallback for other shared playlist / blend slugs
+        if (!id.startsWith("pl_") && !id.startsWith("album_") && id.contains("-")) {
+            val query = id.removePrefix("blend-you-").removePrefix("blend-").replace('-', ' ').trim()
+            val found = search(query).take(20)
+            if (found.isNotEmpty()) {
+                val title = query.split(" ").filter { it.isNotBlank() }.joinToString(" ") { w ->
+                    w.replaceFirstChar { it.uppercase() }
+                }
+                val pl = Playlist(
+                    id = id,
+                    name = if (id.startsWith("blend-")) "Blend: You + $title" else title,
+                    description = "Shared ECHO Playlist",
+                    coverArtUrl = found.first().coverArtUrl,
+                    ownerName = if (id.startsWith("blend-")) "echo Blend" else "ECHO",
+                    tracks = found,
+                )
+                playlistCache[id] = pl
+                return@withContext pl
+            }
+            if (id.startsWith("blend-")) {
+                val friendName = query.split(" ").filter { it.isNotBlank() }.joinToString(" ") { w ->
+                    w.replaceFirstChar { it.uppercase() }
+                }.ifBlank { "Friend" }
+                val favs = runCatchingCancellable { trackDao.getFavoriteTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
+                val recents = runCatchingCancellable { getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                val fresh = runCatchingCancellable { getBestNewSongs() }.getOrDefault(emptyList()).take(25)
+                val top = runCatchingCancellable { getMostPlayedChart(limit = 25) }.getOrDefault(emptyList())
+                val pool = (fresh + top + favs + recents + SampleCatalog.sampleTracks).distinctBy { it.id }
+                val result = com.spotify.clone.core.recommendation.TasteBlendEngine.computeBlend(
+                    partnerName = friendName,
+                    partnerVector = com.spotify.clone.core.recommendation.TasteBlendEngine.partnerPresets.first().tasteVector,
+                    favorites = favs,
+                    recentlyPlayed = recents,
+                    catalogPool = pool,
+                )
+                playlistCache[id] = result.blendedPlaylist
+                return@withContext result.blendedPlaylist
+            }
+        }
+
+        null
     }
 
     suspend fun addTrackToPlaylist(track: Track, playlistId: String) = withContext(Dispatchers.IO) {

@@ -12,9 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
- * Exports ECHO playlists to M3U / M3U8 files and shares them via Android FileProvider.
+ * Generates clean shareable links for ECHO playlists and optionally exports M3U/M3U8 files.
  */
 class PlaylistExporter(private val context: Context) {
 
@@ -24,6 +25,34 @@ class PlaylistExporter(private val context: Context) {
         formatM3u(playlist) { track -> resolveExportUri(track, resolveLocalFiles) }
 
     companion object {
+        const val SHARE_BASE_URL = "https://hellogravitagency-maker.github.io/ECHO"
+        private val NON_ALNUM_DASH = Regex("[^a-z0-9]+")
+
+        fun slugify(raw: String): String = raw
+            .lowercase(Locale.ROOT)
+            .replace(NON_ALNUM_DASH, "-")
+            .trim('-')
+            .take(48)
+
+        fun buildShareLink(playlist: Playlist): String {
+            val slug = slugify(playlist.name).ifEmpty {
+                slugify(playlist.id).ifEmpty { "mix" }
+            }
+            return "$SHARE_BASE_URL/playlist/$slug"
+        }
+
+        fun buildShareMessage(playlist: Playlist): String {
+            val count = playlist.tracks.size
+            val suffix = if (count == 1) "1 song" else "$count songs"
+            return "Listen to \"${playlist.name}\" ($suffix) on ECHO\n${buildShareLink(playlist)}"
+        }
+
+        fun createLinkShareIntent(playlist: Playlist): Intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${playlist.name} — ECHO Playlist")
+            putExtra(Intent.EXTRA_TEXT, buildShareMessage(playlist))
+        }
+
         fun formatM3u(
             playlist: Playlist,
             uriResolver: (Track) -> String = { t -> t.mediaUri.ifBlank { "echo://track/${t.id}" } }

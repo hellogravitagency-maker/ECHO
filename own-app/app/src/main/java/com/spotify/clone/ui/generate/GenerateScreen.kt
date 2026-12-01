@@ -35,7 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,9 +62,11 @@ import com.spotify.clone.core.designsystem.EchoShelfCard
 import com.spotify.clone.core.designsystem.EchoShelfHeader
 import com.spotify.clone.core.designsystem.EchoTrackRow
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.ui.components.EchoTextField
+import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 
 private val SpinnerSize = 20.dp
@@ -76,6 +80,7 @@ private val CollapseDistance = 52.dp
 @Composable
 fun GenerateScreen(
     onBack: () -> Unit,
+    onArtistClick: ((String) -> Unit)? = null,
     viewModel: GenerateViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
@@ -84,6 +89,7 @@ fun GenerateScreen(
     val musicController = remember { MusicController.getInstance(context) }
     val state by viewModel.uiState.collectAsState()
     val playbackState by musicController.playbackState.collectAsState()
+    var selectedTrackForOptions by remember { mutableStateOf<Track?>(null) }
     val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Echo.insets.navBarHeight
@@ -251,10 +257,7 @@ fun GenerateScreen(
                         track = track,
                         isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
                         onClick = { viewModel.dispatch(GenerateEvent.PlayTrack(track)) },
-                        onMore = {
-                            musicController.playNext(track)
-                            Toast.makeText(context, "Added to queue: ${track.title}", Toast.LENGTH_SHORT).show()
-                        },
+                        onMore = { selectedTrackForOptions = track },
                         onSwipeQueue = {
                             musicController.playNext(track)
                             Toast.makeText(context, "Playing next: ${track.title}", Toast.LENGTH_SHORT).show()
@@ -278,5 +281,14 @@ fun GenerateScreen(
             },
             progress = progress,
         )
+
+        selectedTrackForOptions?.let { track ->
+            TrackOptionsBottomSheet(
+                track = track,
+                musicController = musicController,
+                onDismiss = { selectedTrackForOptions = null },
+                onViewArtist = onArtistClick?.let { cb -> { artist -> selectedTrackForOptions = null; cb(artist) } },
+            )
+        }
     }
 }

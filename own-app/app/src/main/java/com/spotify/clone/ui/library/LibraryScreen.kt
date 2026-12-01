@@ -63,7 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.ContextCompat
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.PinnedLibraryStore
@@ -103,6 +105,7 @@ import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import com.spotify.clone.core.download.TrackDownloadManager
 import com.spotify.clone.ui.common.adaptiveContentWidth
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
+import com.spotify.clone.ui.components.TasteBlendSheetHost
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.library.sections.AddAlbumSheet
 import com.spotify.clone.ui.library.sections.ArtistMenuSheet
@@ -115,13 +118,13 @@ import com.spotify.clone.ui.library.sections.PlaylistMenuSheet
 import com.spotify.clone.ui.library.sections.PodcastSheet
 import com.spotify.clone.ui.library.sections.QualitySheet
 import com.spotify.clone.ui.library.sections.SortSheet
-import com.spotify.clone.ui.library.sections.TasteBlendCreatorSheet
 import com.spotify.clone.ui.library.sections.librarySection
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import com.spotify.clone.ui.podcast.PodcastCatalog
 import com.spotify.clone.ui.podcast.PodcastProgressStore
 import com.spotify.clone.ui.podcast.PodcastShow
 import com.spotify.clone.ui.shell.FloatingNavDefaults
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private sealed interface PinnedLibraryEntry {
@@ -167,6 +170,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val s = Echo.spacing
     val state by viewModel.uiState.collectAsState()
 
@@ -258,11 +262,19 @@ fun LibraryScreen(
             .sortedByDescending { PinnedLibraryStore.artistPinKey(it) in pinnedIds }
     }
 
-    val artistAvatars = remember(followedArtistsList, state.albums) {
+    val artistAvatars = remember(followedArtistsList) {
         followedArtistsList.associateWith { name ->
             SampleCatalog.sampleArtists.find { it.name.equals(name, ignoreCase = true) }?.avatarUrl
                 ?: WorldOnboardingCatalog.findOnboardingArtist(name)?.avatarUrl
-                ?: state.albums.firstOrNull { it.ownerName.contains(name, ignoreCase = true) }?.coverArtUrl
+                ?: ""
+        }
+    }
+    val artistFallbacks = remember(followedArtistsList, state.likedTracks, state.albums, state.playlists) {
+        followedArtistsList.associateWith { name ->
+            state.likedTracks.firstOrNull { it.coverArtUrl.isNotBlank() && it.artistName.contains(name, ignoreCase = true) }?.coverArtUrl
+                ?: state.albums.firstOrNull { it.coverArtUrl.isNotBlank() && it.ownerName.contains(name, ignoreCase = true) }?.coverArtUrl
+                ?: state.playlists.asSequence().flatMap { it.tracks.asSequence() }
+                    .firstOrNull { it.coverArtUrl.isNotBlank() && it.artistName.contains(name, ignoreCase = true) }?.coverArtUrl
                 ?: ""
         }
     }
@@ -429,6 +441,7 @@ fun LibraryScreen(
                             placeholder = "Search your library",
                             focused = true,
                             modifier = Modifier.padding(horizontal = s.screenMargin, vertical = s.s2),
+                            onCancel = { viewModel.dispatch(LibraryEvent.SetSearchVisible(false)) },
                         )
                     }
                 }
@@ -544,7 +557,7 @@ fun LibraryScreen(
                         EchoRow(
                             leading = { art(cover(p), p.name) },
                             title = p.name,
-                            subtitle = (if (p.id in pinnedIds) "Pinned · " else "") + "${p.tracks.size} ${if (p.tracks.size == 1) "song" else "songs"}",
+                            subtitle = (if (p.id in pinnedIds) "Pinned · " else "") + songCount(p.tracks.size),
                             showSeparator = sep,
                             onClick = { onPlaylistClick(p.id) },
                             onLongClick = { playlistContextMenuTarget = p },
@@ -566,11 +579,19 @@ fun LibraryScreen(
                             )
                         },
                         cell = { name, _ ->
-                            EchoShelfCard(name, null, artistAvatars[name].orEmpty(), { onArtistClick?.invoke(name) }, { artistContextMenuTarget = name }, shape = EchoShelfShape.Circle)
+                            EchoShelfCard(
+                                title = name,
+                                subtitle = null,
+                                artworkUrl = artistAvatars[name].orEmpty(),
+                                onClick = { onArtistClick?.invoke(name) },
+                                onLongClick = { artistContextMenuTarget = name },
+                                shape = EchoShelfShape.Circle,
+                                fallbackArtworkUrl = artistFallbacks[name].orEmpty(),
+                            )
                         },
                     ) { name, sep ->
                         EchoRow(
-                            leading = { EchoArtistAvatar(name, artistAvatars[name].orEmpty(), size = s.artRowLarge) },
+                            leading = { EchoArtistAvatar(name, artistAvatars[name].orEmpty(), size = s.artRowLarge, fallbackUrl = artistFallbacks[name].orEmpty()) },
                             title = name,
                             subtitle = if (PinnedLibraryStore.artistPinKey(name) in pinnedIds) "Pinned · Artist" else "Artist",
                             showSeparator = sep,
@@ -785,10 +806,25 @@ fun LibraryScreen(
     }
 
     if (showTasteBlendSheet) {
-        TasteBlendCreatorSheet(
+        val repository = remember(context) { AudioRepository(context) }
+        var recentTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+        var extraCatalog by remember { mutableStateOf<List<Track>>(emptyList()) }
+        LaunchedEffect(Unit) {
+            recentTracks = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+            val fresh = runCatching { repository.getBestNewSongs() }.getOrDefault(emptyList()).take(20)
+            val top = runCatching { repository.getMostPlayedChart(limit = 20) }.getOrDefault(emptyList())
+            extraCatalog = (fresh + top).distinctBy { it.id }
+        }
+        val pool = remember(state.likedTracks, state.localTracks, state.playlists, recentTracks, extraCatalog) {
+            (extraCatalog + state.likedTracks + recentTracks + state.localTracks + state.playlists.flatMap { it.tracks })
+                .distinctBy { it.id }
+        }
+        TasteBlendSheetHost(
             favorites = state.likedTracks,
-            onDismiss = { showTasteBlendSheet = false },
-            onSaveAndPlay = { blendResult ->
+            recentlyPlayed = recentTracks,
+            catalogPool = pool,
+            onPlayTracks = { track, queue -> musicController.playTrack(track, queue) },
+            onSaveBlend = { blendResult ->
                 viewModel.dispatch(
                     LibraryEvent.CreatePlaylistWithTracks(
                         name = blendResult.blendedPlaylist.name,
@@ -796,12 +832,9 @@ fun LibraryScreen(
                         tracks = blendResult.blendedPlaylist.tracks,
                     ),
                 )
-                if (blendResult.blendedPlaylist.tracks.isNotEmpty()) {
-                    musicController.playTrack(blendResult.blendedPlaylist.tracks.first(), blendResult.blendedPlaylist.tracks)
-                }
-                showTasteBlendSheet = false
                 toast("Saved \"${blendResult.blendedPlaylist.name}\" to Library")
             },
+            onDismiss = { showTasteBlendSheet = false },
         )
     }
 
@@ -817,13 +850,15 @@ fun LibraryScreen(
                 playlistToEdit = pl
                 playlistContextMenuTarget = null
             },
-            onExport = {
+            onShareLink = {
                 playlistContextMenuTarget = null
-                coroutineScope.launch {
-                    PlaylistExporter(context).createShareIntent(pl).onSuccess { intent ->
-                        context.startActivity(Intent.createChooser(intent, "Export ${pl.name}"))
-                    }.onFailure { err -> toast("Export failed: ${err.message}") }
-                }
+                val shareIntent = PlaylistExporter.createLinkShareIntent(pl)
+                context.startActivity(Intent.createChooser(shareIntent, "Share ${pl.name}"))
+            },
+            onCopyLink = {
+                playlistContextMenuTarget = null
+                clipboard.setText(AnnotatedString(PlaylistExporter.buildShareLink(pl)))
+                toast("Playlist link copied")
             },
             onDelete = { playlistToDelete = pl; playlistContextMenuTarget = null },
         )
@@ -970,19 +1005,60 @@ fun LibraryScreen(
             },
             onDismiss = { showImportDialog = false },
             onImport = {
+                val input = spotifyImportUrl.trim()
+                val echoPrefixes = listOf(
+                    "https://hellogravitagency-maker.github.io/ECHO/playlist/",
+                    "http://hellogravitagency-maker.github.io/ECHO/playlist/",
+                    "https://echomusic.app/playlist/",
+                    "https://echo.music/playlist/",
+                    "echo://playlist/",
+                    "echo:playlist:",
+                )
+                val matchedPlPrefix = echoPrefixes.firstOrNull { input.startsWith(it, ignoreCase = true) }
+                val echoSlug = if (matchedPlPrefix != null) {
+                    input.substring(matchedPlPrefix.length).trim('/').trim()
+                } else {
+                    ""
+                }
                 isImporting = true
                 coroutineScope.launch {
-                    val res = SpotifyPlaylistImporter(context).importFromUrl(
-                        urlOrUri = spotifyImportUrl,
-                        saveToLibrary = true,
-                        resolveStreams = false,
-                    )
-                    isImporting = false
-                    res.onSuccess { imported ->
-                        spotifyImportUrl = ""
-                        showImportDialog = false
-                        toast("Imported \"${imported.playlist.name}\" (${imported.totalFetched} tracks)")
-                    }.onFailure { err -> toast("Spotify import failed: ${err.message}") }
+                    if (echoSlug.isNotBlank()) {
+                        val resolved = runCatching { AudioRepository(context).getPlaylistById(echoSlug) }.getOrNull()
+                        if (resolved != null && resolved.tracks.isNotEmpty()) {
+                            val alreadyInLibrary = state.playlists.any {
+                                it.id == resolved.id || PlaylistExporter.slugify(it.name) == echoSlug
+                            }
+                            if (!alreadyInLibrary) {
+                                viewModel.dispatch(
+                                    LibraryEvent.CreatePlaylistWithTracks(
+                                        name = resolved.name,
+                                        description = resolved.description,
+                                        tracks = resolved.tracks,
+                                    ),
+                                )
+                            }
+                            isImporting = false
+                            spotifyImportUrl = ""
+                            showImportDialog = false
+                            toast(if (alreadyInLibrary) "Opened \"${resolved.name}\"" else "Saved \"${resolved.name}\" (${resolved.tracks.size} tracks)")
+                            onPlaylistClick(resolved.id)
+                        } else {
+                            isImporting = false
+                            toast("Could not open ECHO playlist link")
+                        }
+                    } else {
+                        val res = SpotifyPlaylistImporter(context).importFromUrl(
+                            urlOrUri = input,
+                            saveToLibrary = true,
+                            resolveStreams = false,
+                        )
+                        isImporting = false
+                        res.onSuccess { imported ->
+                            spotifyImportUrl = ""
+                            showImportDialog = false
+                            toast("Imported \"${imported.playlist.name}\" (${imported.totalFetched} tracks)")
+                        }.onFailure { err -> toast("Spotify import failed: ${err.message}") }
+                    }
                 }
             },
         )

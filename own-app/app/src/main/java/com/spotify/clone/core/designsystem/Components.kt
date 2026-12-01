@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import com.spotify.clone.core.data.ArtistImageResolver
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -579,7 +580,8 @@ private val FALLBACK_AVATAR_TONES = listOf(
 )
 
 /**
- * Circular artist portrait with deterministic monochrome monogram fallback whenever [avatarUrl] is blank.
+ * Circular artist portrait with deterministic monochrome monogram fallback whenever [avatarUrl] is blank
+ * or fails to load, resolving real portraits via [ArtistImageResolver] when missing.
  */
 @Composable
 fun EchoArtistAvatar(
@@ -588,9 +590,26 @@ fun EchoArtistAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 92.dp,
     borderColor: Color = Color.Transparent,
-    borderWidth: Dp = 0.dp
+    borderWidth: Dp = 0.dp,
+    fallbackUrl: String = ""
 ) {
     val c = Echo.colors
+    val initialUrl = remember(name, avatarUrl) {
+        avatarUrl.takeIf { ArtistImageResolver.isValidPortraitUrl(it) }
+            ?: ArtistImageResolver.peekCached(name).orEmpty()
+    }
+    var resolvedUrl by remember(name, initialUrl) { mutableStateOf(initialUrl) }
+    var imageFailed by remember(resolvedUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(name, initialUrl, fallbackUrl) {
+        if (resolvedUrl.isBlank() && name.isNotBlank()) {
+            val fetched = ArtistImageResolver.resolve(name, fallbackTrackArt = fallbackUrl)
+            if (fetched.isNotBlank()) {
+                resolvedUrl = fetched
+            }
+        }
+    }
+
     val fallbackBg = remember(name, c.isDark) {
         if (c.isDark) {
             val idx = kotlin.math.abs(name.lowercase().hashCode()) % FALLBACK_AVATAR_TONES.size
@@ -625,11 +644,12 @@ fun EchoArtistAvatar(
             fontSize = (size.value * 0.28f).sp,
             fontWeight = FontWeight.Bold
         )
-        if (avatarUrl.isNotBlank()) {
+        val displayUrl = if (!imageFailed) resolvedUrl else ""
+        if (displayUrl.isNotBlank()) {
             val context = LocalContext.current
-            val req = remember(avatarUrl, context) {
+            val req = remember(displayUrl, context) {
                 ImageRequest.Builder(context)
-                    .data(avatarUrl)
+                    .data(displayUrl)
                     .crossfade(true)
                     .build()
             }
@@ -637,6 +657,14 @@ fun EchoArtistAvatar(
                 model = req,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
+                onError = {
+                    val safeFallback = fallbackUrl.takeIf { it.isNotBlank() && it != displayUrl }.orEmpty()
+                    if (safeFallback.isNotBlank()) {
+                        resolvedUrl = safeFallback
+                    } else {
+                        imageFailed = true
+                    }
+                },
                 modifier = Modifier
                     .matchParentSize()
                     .clip(CircleShape)

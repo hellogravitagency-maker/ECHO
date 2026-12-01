@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -63,8 +64,6 @@ import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
-import com.spotify.clone.core.recommendation.TasteBlendEngine
-import com.spotify.clone.core.recommendation.TasteMatchResult
 import com.spotify.clone.ui.library.LibrarySort
 import com.spotify.clone.ui.podcast.PodcastEpisode
 import com.spotify.clone.ui.podcast.PodcastShow
@@ -128,14 +127,18 @@ internal fun PlaylistMenuSheet(
     onDismiss: () -> Unit,
     onPin: () -> Unit,
     onEdit: () -> Unit,
-    onExport: () -> Unit,
+    onShareLink: () -> Unit,
+    onCopyLink: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     EchoSheet(onDismiss, title = playlist.name, detents = setOf(EchoSheetDetent.Medium)) {
         EchoGroupSection {
             row(Icons.Filled.PushPin, if (isPinned) "Unpin from Library" else "Pin to Top", onClick = onPin)
             row(Icons.Filled.Edit, "Rename & Edit Details", onClick = onEdit)
-            row(Icons.Filled.Share, "Export Playlist (.m3u8)", onClick = onExport)
+            row(Icons.Filled.Share, "Share Playlist Link", onClick = onShareLink)
+            if (onCopyLink != null) {
+                row(Icons.Rounded.ContentCopy, "Copy Playlist Link", onClick = onCopyLink)
+            }
         }
         Spacer(Modifier.height(Echo.spacing.s4))
         EchoGroupSection {
@@ -192,108 +195,6 @@ internal fun PodcastSheet(
                     showSeparator = i < show.episodes.lastIndex,
                     onClick = { onEpisode(ep) },
                     trailing = { Icon(Icons.Filled.PlayArrow, "Play episode", tint = Echo.colors.accent) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun TasteBlendCreatorSheet(
-    favorites: List<Track>,
-    onDismiss: () -> Unit,
-    onSaveAndPlay: (TasteMatchResult) -> Unit,
-) {
-    val context = LocalContext.current
-    var partnerCode by remember { mutableStateOf("") }
-    var activeResult by remember { mutableStateOf<TasteMatchResult?>(null) }
-    val scope = rememberCoroutineScope()
-    var blendJob by remember { mutableStateOf<Job?>(null) }
-    // The blend runs off the main thread; the newest request wins.
-    fun blend(partnerName: String, vector: FloatArray) {
-        blendJob?.cancel()
-        blendJob = scope.launch {
-            activeResult = TasteBlendEngine.computeBlendAsync(
-                partnerName = partnerName,
-                partnerVector = vector,
-                favorites = favorites,
-                recentlyPlayed = emptyList(),
-                catalogPool = SampleCatalog.sampleTracks,
-            )
-        }
-    }
-    LaunchedEffect(Unit) {
-        val first = TasteBlendEngine.partnerPresets.first()
-        blend(first.name, first.tasteVector)
-    }
-    val s = Echo.spacing
-
-    EchoSheet(onDismiss, title = "Create Taste Blend", detents = setOf(EchoSheetDetent.Large)) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(s.s3)) {
-            Text(
-                "Mix your favorites with a friend's taste code or pick a music archetype.",
-                style = Echo.type.footnote,
-                color = Echo.colors.textSecondary,
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(s.s2)) {
-                items(TasteBlendEngine.partnerPresets, key = { it.name }) { preset ->
-                    EchoChip(preset.name, activeResult?.partnerName == preset.name, { blend(preset.name, preset.tasteVector) })
-                }
-            }
-            OutlinedTextField(
-                value = partnerCode,
-                onValueChange = { partnerCode = it },
-                label = { Text("Friend's echo://blend/... code (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                trailingIcon = {
-                    if (partnerCode.isNotBlank()) {
-                        EchoButton("Apply", {
-                            val parsed = TasteBlendEngine.parseTasteCode(partnerCode)
-                            if (parsed != null) {
-                                blend("Friend", parsed)
-                            } else {
-                                Toast.makeText(context, "Invalid taste code", Toast.LENGTH_SHORT).show()
-                            }
-                        }, style = EchoButtonStyle.Plain, size = EchoButtonSize.Compact)
-                    }
-                },
-            )
-            activeResult?.let { result ->
-                Column {
-                    Text(
-                        "${result.matchPercent}% Taste Match · ${result.tier.label}",
-                        style = Echo.type.headline.tabularFigures(),
-                        color = Echo.colors.textPrimary,
-                    )
-                    Text(
-                        "${result.blendedPlaylist.tracks.size} songs · Shared: ${result.sharedArtists.take(3).joinToString(", ")}",
-                        style = Echo.type.footnote,
-                        color = Echo.colors.textSecondary,
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(s.s3)) {
-                EchoButton(
-                    "Share My Code",
-                    {
-                        val myCode = TasteBlendEngine.exportUserTasteCode(favorites, emptyList())
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "Blend our music taste on ECHO: $myCode")
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Taste Code"))
-                    },
-                    style = EchoButtonStyle.Tinted,
-                    leadingIcon = Icons.Filled.Share,
-                    modifier = Modifier.weight(1f),
-                )
-                EchoButton(
-                    "Save & Play",
-                    { activeResult?.let(onSaveAndPlay) },
-                    enabled = activeResult != null,
-                    leadingIcon = Icons.Filled.PlayArrow,
-                    modifier = Modifier.weight(1f),
                 )
             }
         }

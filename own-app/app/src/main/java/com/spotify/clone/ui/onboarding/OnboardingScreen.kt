@@ -1,6 +1,5 @@
 package com.spotify.clone.ui.onboarding
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -34,17 +33,22 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +74,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.spotify.clone.core.data.ArtistImageResolver
 import com.spotify.clone.core.data.GlobalCatalogService
 import com.spotify.clone.core.data.OnboardingArtist
 import com.spotify.clone.core.data.WorldOnboardingCatalog
@@ -80,6 +87,7 @@ import com.spotify.clone.core.designsystem.EchoButton
 import com.spotify.clone.core.designsystem.EchoButtonSize
 import com.spotify.clone.core.designsystem.EchoButtonStyle
 import com.spotify.clone.core.designsystem.EchoChip
+import com.spotify.clone.core.designsystem.EchoColors
 import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
@@ -88,7 +96,9 @@ import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoSegmented
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.ThemeManager
+import com.spotify.clone.core.designsystem.echoColorsFor
 import com.spotify.clone.core.designsystem.echoStaggeredEntrance
+import com.spotify.clone.core.designsystem.emphasized
 import com.spotify.clone.core.designsystem.eyebrow
 import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.designsystem.tabular
@@ -115,7 +125,6 @@ private const val STEP_ARTISTS = 3
 
 private val DotSize = 6.dp
 private val RingWidth = 2.dp
-private val SwatchSize = 36.dp
 private val LogoSize = 96.dp
 private val ContentMaxWidth = 480.dp
 
@@ -130,9 +139,6 @@ fun OnboardingScreen(
 ) {
     val c = Echo.colors
     val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val accentId by ThemeManager.accentId.collectAsState()
-    val customAccent by ThemeManager.customAccentColor.collectAsState()
-    val isDynamicColor by ThemeManager.dynamicColorEnabled.collectAsState()
     val focusManager = LocalFocusManager.current
     val catalogService = remember { GlobalCatalogService() }
 
@@ -171,7 +177,7 @@ fun OnboardingScreen(
                 WorldOnboardingCatalog.extractArtistTokens(tr.artistName).map { token ->
                     OnboardingArtist(
                         name = token,
-                        avatarUrl = tr.coverArtUrl,
+                        avatarUrl = ArtistImageResolver.peekCached(token) ?: tr.coverArtUrl,
                         languages = selectedLanguages.ifEmpty { setOf("Global") },
                         genreIds = setOf(MusicGenre.inferGenre(tr).id),
                         region = WorldRegion.WORLD,
@@ -275,14 +281,7 @@ fun OnboardingScreen(
                     selectedAvatarId = selectedAvatarId,
                     onAvatarSelect = { selectedAvatarId = it },
                     isDarkMode = isDarkMode,
-                    selectedAccentId = if (customAccent == null && !isDynamicColor) accentId else null,
-                    isDynamicColor = isDynamicColor,
-                    onSelectAccent = { accent ->
-                        ThemeManager.setDynamicColorEnabled(false)
-                        ThemeManager.setAccent(accent)
-                    },
                     onToggleDarkMode = { ThemeManager.setDarkMode(it) },
-                    onToggleDynamicColor = { ThemeManager.setDynamicColorEnabled(it) },
                     onSubmit = { focusManager.clearFocus(); currentStep = STEP_TASTE },
                 )
                 STEP_TASTE -> TasteStep(
@@ -417,136 +416,313 @@ private fun ProfileStep(
     selectedAvatarId: String,
     onAvatarSelect: (String) -> Unit,
     isDarkMode: Boolean,
-    selectedAccentId: String?,
-    isDynamicColor: Boolean,
-    onSelectAccent: (EchoAccent) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
-    onToggleDynamicColor: (Boolean) -> Unit,
     onSubmit: () -> Unit,
 ) {
     val c = Echo.colors
     val activeAvatar = PrismAvatarOption.fromId(selectedAvatarId)
-    val initial = nameInput.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E"
+    val trimmedName = nameInput.trim()
+    val initial = trimmedName.firstOrNull()?.uppercaseChar()?.toString() ?: "E"
+    val previewName = trimmedName.ifBlank { "Listener" }
+    val lightPalette = remember { echoColorsFor(false, EchoAccent.Default.spec) }
+    val darkPalette = remember { echoColorsFor(true, EchoAccent.Default.spec) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(Echo.spacing.s5)
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4),
     ) {
-        StepHeading("Make it yours", "Add your name and pick a look.")
+        Column(
+            Modifier
+                .widthIn(max = ContentMaxWidth)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4),
+        ) {
+            StepHeading("Make it yours", "Set up your display name and theme.")
 
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
-            EchoAvatar(initial, listOf(activeAvatar.startColor, activeAvatar.endColor), size = Echo.spacing.avatarLarge, contentDescription = "Your avatar")
-            Row(horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s1)) {
-                PrismAvatarOption.entries.forEach { option ->
-                    val selected = option.id == selectedAvatarId
-                    Box(
-                        Modifier
-                            .size(Echo.spacing.minHitArea)
-                            .echoPress(haptic = EchoHapticType.Selection) { onAvatarSelect(option.id) }
-                            .semantics {
-                                contentDescription = "${option.label} avatar"
-                                this.selected = selected
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
+            // Live Profile Card
+            Column(
+                Modifier
+                    .padding(horizontal = Echo.spacing.screenMargin)
+                    .fillMaxWidth()
+                    .clip(Echo.shapes.card)
+                    .background(c.surface)
+                    .border(Echo.spacing.hairline, c.separator, Echo.shapes.card)
+                    .padding(Echo.spacing.s4),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3),
+            ) {
+                EchoAvatar(
+                    initial = initial,
+                    gradient = listOf(activeAvatar.startColor, activeAvatar.endColor),
+                    size = Echo.spacing.avatarLarge,
+                    contentDescription = "Your avatar",
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = previewName,
+                        style = Echo.type.title3,
+                        color = if (trimmedName.isBlank()) c.textSecondary else c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "ECHO Profile · ${activeAvatar.label}",
+                        style = Echo.type.caption1,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+
+                // Avatar shade selector
+                Row(horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s1)) {
+                    PrismAvatarOption.entries.forEach { option ->
+                        val selected = option.id == selectedAvatarId
                         Box(
                             Modifier
-                                .size(Echo.spacing.iconTransportSecondary)
-                                .clip(CircleShape)
-                                .background(option.startColor)
-                                .border(
-                                    if (selected) RingWidth else Echo.spacing.hairline,
-                                    if (selected) c.textPrimary else c.separator,
-                                    CircleShape,
-                                )
-                        )
-                    }
-                }
-            }
-        }
-
-        EchoTextField(
-            value = nameInput,
-            onValueChange = onNameChange,
-            placeholder = "Your name",
-            imeAction = ImeAction.Done,
-            capitalization = KeyboardCapitalization.Words,
-            onImeAction = onSubmit,
-            modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
-            SectionLabel("Appearance")
-            EchoSegmented(
-                options = listOf(false, true),
-                selected = isDarkMode,
-                label = { if (it) "Dark" else "Light" },
-                onSelect = onToggleDarkMode,
-                modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
-            SectionLabel("Accent color")
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Echo.spacing.s2),
-                horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s1)
-            ) {
-                EchoAccent.entries.forEach { accent ->
-                    Swatch(
-                        label = accent.label.removePrefix("Echo "),
-                        selected = selectedAccentId == accent.id,
-                        onClick = { onSelectAccent(accent) },
-                    ) {
-                        Box(Modifier.size(SwatchSize).clip(CircleShape).background(if (isDarkMode) accent.spec.dark else accent.spec.light)) {
-                            if (selectedAccentId == accent.id) {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = if (isDarkMode) accent.spec.onDark else accent.spec.onLight,
-                                    modifier = Modifier.align(Alignment.Center).size(Echo.spacing.iconInline)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Swatch(label = "Auto", selected = isDynamicColor, onClick = { onToggleDynamicColor(!isDynamicColor) }) {
-                        Box(Modifier.size(SwatchSize).clip(CircleShape).background(c.fill), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Outlined.ColorLens,
-                                contentDescription = null,
-                                tint = if (isDynamicColor) c.accent else c.textSecondary,
-                                modifier = Modifier.size(Echo.spacing.iconInline)
+                                .size(Echo.spacing.minHitArea)
+                                .echoPress(haptic = EchoHapticType.Selection) { onAvatarSelect(option.id) }
+                                .semantics {
+                                    contentDescription = "${option.label} avatar"
+                                    this.selected = selected
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(RingWidth, c.textPrimary, CircleShape).padding(3.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clip(CircleShape)
+                                    .background(option.startColor)
+                                    .border(Echo.spacing.hairline, c.separator, CircleShape)
                             )
                         }
                     }
                 }
+
+                HorizontalDivider(thickness = Echo.spacing.hairline, color = c.separator)
+
+                EchoTextField(
+                    value = nameInput,
+                    onValueChange = onNameChange,
+                    placeholder = "Enter your name",
+                    imeAction = ImeAction.Done,
+                    capitalization = KeyboardCapitalization.Words,
+                    onImeAction = onSubmit,
+                    trailing = if (nameInput.isNotEmpty()) {
+                        {
+                            EchoIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Clear name",
+                                onClick = { onNameChange("") },
+                                tint = c.textSecondary,
+                            )
+                        }
+                    } else null,
+                )
             }
+
+            // Visual Light / Dark Theme Selector
+            Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
+                SectionLabel("Theme", if (isDarkMode) "Dark" else "Light")
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Echo.spacing.screenMargin)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s3),
+                ) {
+                    ThemePreviewCard(
+                        title = "Light",
+                        icon = Icons.Rounded.LightMode,
+                        palette = lightPalette,
+                        selected = !isDarkMode,
+                        onClick = { onToggleDarkMode(false) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ThemePreviewCard(
+                        title = "Dark",
+                        icon = Icons.Rounded.DarkMode,
+                        palette = darkPalette,
+                        selected = isDarkMode,
+                        onClick = { onToggleDarkMode(true) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(Modifier.height(Echo.spacing.s2))
         }
-        Spacer(Modifier.height(Echo.spacing.s2))
     }
 }
 
-/** Accent swatch with a label; the whole column is the 44 dp+ tap target. */
 @Composable
-private fun Swatch(label: String, selected: Boolean, onClick: () -> Unit, circle: @Composable () -> Unit) {
+private fun ThemePreviewCard(
+    title: String,
+    icon: ImageVector,
+    palette: EchoColors,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = Echo.colors
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) c.accent else c.separator,
+        animationSpec = EchoMotion.effectsFast(),
+        label = "theme_border_$title",
+    )
+    val previewShape = Echo.shapes.squircle(Echo.radius.r12)
+    val barShape = Echo.shapes.pill
+
     Column(
-        Modifier
-            .echoPress(haptic = EchoHapticType.Selection, onClick = onClick)
-            .padding(horizontal = Echo.spacing.s2, vertical = Echo.spacing.s1)
-            .semantics {
-                this.contentDescription = label
+        modifier
+            .clip(Echo.shapes.card)
+            .background(if (selected) c.accentFill else c.surface)
+            .border(if (selected) 2.dp else Echo.spacing.hairline, borderColor, Echo.shapes.card)
+            .echoPress(haptic = EchoHapticType.Selection, role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) {
                 this.selected = selected
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Echo.spacing.s1)
+                this.contentDescription = "$title theme"
+            }
+            .padding(Echo.spacing.s3),
+        verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3),
     ) {
-        Box(
-            Modifier.then(if (selected) Modifier.border(RingWidth, c.textPrimary, CircleShape).padding(RingWidth) else Modifier.padding(RingWidth)).clip(CircleShape)
-        ) { circle() }
-        Text(label, style = Echo.type.caption1, color = if (selected) c.textPrimary else c.textSecondary, maxLines = 1)
+        // Miniature UI mockup illustrating Light vs Dark canvas
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .clip(previewShape)
+                .background(palette.bg)
+                .border(Echo.spacing.hairline, palette.separator, previewShape)
+                .padding(Echo.spacing.s2),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(16.dp)
+                        .clip(Echo.shapes.badge)
+                        .background(palette.accent)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        Modifier
+                            .width(46.dp)
+                            .height(5.dp)
+                            .clip(barShape)
+                            .background(palette.textPrimary)
+                    )
+                    Box(
+                        Modifier
+                            .width(30.dp)
+                            .height(4.dp)
+                            .clip(barShape)
+                            .background(palette.textSecondary.copy(alpha = 0.45f))
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(20.dp)
+                        .clip(Echo.shapes.badge)
+                        .background(palette.surface)
+                        .border(Echo.spacing.hairline, palette.separator, Echo.shapes.badge)
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(20.dp)
+                        .clip(Echo.shapes.badge)
+                        .background(palette.fill)
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .clip(barShape)
+                    .background(palette.surfaceRaised)
+                    .border(Echo.spacing.hairline, palette.separator, barShape)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    Modifier
+                        .width(34.dp)
+                        .height(4.dp)
+                        .clip(barShape)
+                        .background(palette.textPrimary.copy(alpha = 0.7f))
+                )
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                )
+            }
+        }
+
+        // Card footer: theme icon, label, and check indicator
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) c.accent else c.textSecondary,
+                    modifier = Modifier.size(Echo.spacing.iconInline),
+                )
+                Text(
+                    text = title,
+                    style = if (selected) Echo.type.subhead.emphasized() else Echo.type.subhead,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) c.accent else Color.Transparent)
+                    .then(
+                        if (!selected) Modifier.border(1.5.dp, c.separator, CircleShape) else Modifier
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = c.onAccent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

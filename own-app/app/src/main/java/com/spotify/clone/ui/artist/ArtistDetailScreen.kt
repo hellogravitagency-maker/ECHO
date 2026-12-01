@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import com.spotify.clone.core.data.ArtistImageResolver
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.PinnedLibraryStore
 import com.spotify.clone.core.data.SampleCatalog
@@ -151,18 +152,25 @@ fun ArtistDetailScreen(
             } else {
                 runCatching { repository.search(primaryName).take(15) }.getOrDefault(emptyList())
             }
-            val matched = homeArtists.find {
+            val trackCoverFallback = tracks.firstOrNull()?.coverArtUrl.orEmpty()
+            val resolvedMatch = homeArtists.find {
                 it.name.equals(activeArtistName, ignoreCase = true) ||
                     it.name.equals(primaryName, ignoreCase = true) ||
                     it.name.contains(primaryName, ignoreCase = true)
             } ?: SampleCatalog.sampleArtists.find {
                 it.name.contains(primaryName, ignoreCase = true)
-            } ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()?.let { onb ->
-                if (onb.avatarUrl.isBlank() && tracks.isNotEmpty()) onb.copy(avatarUrl = tracks.first().coverArtUrl) else onb
+            } ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()
+            val resolvedPortrait = if (resolvedMatch != null && ArtistImageResolver.isValidPortraitUrl(resolvedMatch.avatarUrl)) {
+                resolvedMatch.avatarUrl
+            } else {
+                ArtistImageResolver.resolve(primaryName, fallbackTrackArt = trackCoverFallback)
+            }
+            val matched = resolvedMatch?.let {
+                if (it.avatarUrl == resolvedPortrait) it else it.copy(avatarUrl = resolvedPortrait)
             } ?: Artist(
                 id = "art_${primaryName.lowercase().replace(" ", "_")}",
                 name = activeArtistName,
-                avatarUrl = tracks.firstOrNull()?.coverArtUrl.orEmpty(),
+                avatarUrl = resolvedPortrait,
                 monthlyListeners = 12_400_000L
             )
             artist = matched

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -216,7 +217,11 @@ private fun SettingsSlider(value: Float, range: ClosedFloatingPointRange<Float>,
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -> Unit) {
+internal fun AppearancePage(
+    onEditProfile: () -> Unit,
+    onRestartOnboarding: () -> Unit,
+    onHomeSections: () -> Unit,
+) {
     val c = Echo.colors
     val isDark by ThemeManager.isDarkMode.collectAsState()
     val reducedMotion by ThemeManager.reducedMotion.collectAsState()
@@ -234,6 +239,11 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
     var showCustomAccent by remember { mutableStateOf(false) }
     var showIconPicker by remember { mutableStateOf(false) }
     var showLanguages by remember { mutableStateOf(false) }
+    var selectedIcon by remember { mutableStateOf(currentLauncherIcon(context)) }
+    var selectedLangTag by remember { mutableStateOf(currentAppLanguageTag(context)) }
+    val selectedLangLabel = remember(selectedLangTag) {
+        AppLanguages.firstOrNull { it.first == selectedLangTag }?.second ?: "System Default"
+    }
 
     SettingsPage {
         EchoGroupSection(header = "Profile & Taste", footer = SettingsCategory.PROFILE_THEME.subtitle) {
@@ -249,9 +259,9 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
             }
             custom {
                 val detail = when {
-                    customAccent != null -> "Custom"
+                    customAccent != null -> "Custom · tap palette to adjust"
                     dynamic -> "Wallpaper colors"
-                    else -> (EchoAccent.fromId(accentId) ?: EchoAccent.Default).label
+                    else -> "${(EchoAccent.fromId(accentId) ?: EchoAccent.Default).label} · tap palette for custom"
                 }
                 ControlCell("Accent", detail) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -275,24 +285,20 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
                     }
                 }
             }
-            row(Icons.Outlined.ColorLens, "Custom accent...", onClick = { showCustomAccent = true })
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 switchRow(Icons.Outlined.ColorLens, "Match Wallpaper Colors", dynamic, ThemeManager::setDynamicColorEnabled, subtitle = "Use your device wallpaper palette")
             }
         }
 
-        EchoGroupSection(header = "Text & Motion") {
+        EchoGroupSection(header = "Text & Effects", footer = "Reduce Transparency swaps blurred bars for solid ones.") {
             switchRow(Icons.Outlined.TextFields, "Inter Font", useAppFont, ThemeManager::setUseAppFont, subtitle = "Off uses the system font")
             switchRow(Icons.Outlined.FormatSize, "Bold Text", boldFont, ThemeManager::setBoldFontEnabled)
             switchRow(Icons.Outlined.RestartAlt, "Reduce Motion", reducedMotion, ThemeManager::setReducedMotion, subtitle = "Fades instead of spring movement")
-        }
-
-        EchoGroupSection(header = "Effects", footer = "Reduce Transparency swaps blurred bars for solid ones.") {
             switchRow(Icons.Outlined.BlurOn, "Reduce Transparency", reduceTransparency, ThemeManager::setReduceTransparency)
             switchRow(Icons.Outlined.Vibration, "Haptic Feedback", uiHaptics, ThemeManager::setHapticsEnabled, subtitle = "Taps, toggles and gestures")
         }
 
-        EchoGroupSection(header = "Navigation") {
+        EchoGroupSection(header = "Navigation & Home") {
             custom {
                 ControlCell("Tab Bar Style") {
                     EchoSegmented(
@@ -310,11 +316,12 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
                 }
             }
             switchRow(Icons.Outlined.ViewCarousel, "Minimize Tab Bar on Scroll", collapsingNav, SettingsManager::setCollapsingNavBar, subtitle = "Compact the tabs while scrolling feeds")
+            row(Icons.Outlined.Home, "Customize Home Feed", subtitle = "Choose and reorder Home sections", onClick = onHomeSections)
         }
 
-        EchoGroupSection(header = "General") {
-            row(Icons.Outlined.AutoAwesome, "App Icon", onClick = { showIconPicker = true })
-            row(Icons.Outlined.Language, "App Language", onClick = { showLanguages = true })
+        EchoGroupSection(header = "App") {
+            row(Icons.Outlined.AutoAwesome, "App Icon", value = selectedIcon.label, onClick = { showIconPicker = true })
+            row(Icons.Outlined.Language, "App Language", value = selectedLangLabel, onClick = { showLanguages = true })
         }
     }
 
@@ -339,11 +346,18 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 EchoGroupSection {
                     LauncherIconOption.entries.forEach { option ->
-                        row(title = option.label, onClick = {
-                            applyLauncherIcon(context, option)
-                            showIconPicker = false
-                            Toast.makeText(context, "Icon switched to ${option.label}", Toast.LENGTH_SHORT).show()
-                        })
+                        row(
+                            title = option.label,
+                            trailing = if (selectedIcon == option) {
+                                { Icon(Icons.Filled.Check, "Selected", tint = Echo.colors.accent) }
+                            } else null,
+                            onClick = {
+                                applyLauncherIcon(context, option)
+                                selectedIcon = option
+                                showIconPicker = false
+                                Toast.makeText(context, "Icon switched to ${option.label}", Toast.LENGTH_SHORT).show()
+                            },
+                        )
                     }
                 }
             }
@@ -354,10 +368,17 @@ internal fun AppearancePage(onEditProfile: () -> Unit, onRestartOnboarding: () -
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 EchoGroupSection {
                     AppLanguages.forEach { (tag, label) ->
-                        row(title = label, onClick = {
-                            applyAppLanguage(context, tag)
-                            showLanguages = false
-                        })
+                        row(
+                            title = label,
+                            trailing = if (selectedLangTag == tag) {
+                                { Icon(Icons.Filled.Check, "Selected", tint = Echo.colors.accent) }
+                            } else null,
+                            onClick = {
+                                applyAppLanguage(context, tag)
+                                selectedLangTag = tag
+                                showLanguages = false
+                            },
+                        )
                     }
                 }
             }
@@ -433,7 +454,7 @@ internal fun PlaybackPage() {
     var showSpeed by remember { mutableStateOf(false) }
 
     SettingsPage {
-        EchoGroupSection(header = "Sound & Playback", footer = SettingsCategory.PLAYBACK_SOUND.subtitle) {
+        EchoGroupSection(header = "Streaming & Sound") {
             custom {
                 ControlCell("Streaming Audio Quality", streamQuality.subtitle) {
                     EchoSegmented(
@@ -454,14 +475,21 @@ internal fun PlaybackPage() {
             switchRow(
                 Icons.Outlined.AutoAwesome, "Auto-Match Sound to Genre", autoGenreEq,
                 { SettingsManager.setAutoGenreEq(it) },
-                subtitle = "Adjust sound automatically based on what's playing",
+                subtitle = "Adjust EQ automatically for the playing genre",
             )
+            switchRow(
+                Icons.Outlined.GraphicEq, "Consistent Volume", normalization,
+                SettingsManager::setAudioNormalization,
+                subtitle = "Normalize loudness across tracks",
+            )
+        }
+
+        EchoGroupSection(header = "Playback & Queue") {
             custom {
-                ControlCell("Crossfade", if (crossfade == 0) "Off: songs play end to end" else "Fade over ${crossfade}s between songs") {
+                ControlCell("Crossfade", if (crossfade == 0) "Off · songs play end to end" else "Fade over ${crossfade}s between songs") {
                     SettingsSlider(crossfade.toFloat(), 0f..12f, 11) { SettingsManager.setCrossfadeSeconds(it.roundToInt()) }
                 }
             }
-            switchRow(Icons.Outlined.GraphicEq, "Consistent Volume", normalization, SettingsManager::setAudioNormalization, subtitle = "Precision float loudness matching (off preserves raw master dynamics)")
             switchRow(Icons.Outlined.Radio, "Auto-Continue (Autoplay)", smartRadio, musicController::setSmartRadioEnabled, subtitle = "Keep playing similar tracks when the queue ends")
             switchRow(Icons.Outlined.MusicNote, "Match Queue to Current Vibe", autoMatchGenre, SettingsManager::setAutoMatchGenre, subtitle = "Keep Auto-Continue in the same genre")
             row(Icons.Outlined.Speed, "Playback Speed", value = if (playbackSpeed == 1.0f) "Normal" else "${playbackSpeed}x", onClick = { showSpeed = true })
@@ -493,10 +521,10 @@ internal fun PlaybackPage() {
             }
         }
 
-        EchoGroupSection(header = "Advanced / Pro Audio") {
+        EchoGroupSection(header = "Studio DSP") {
             row(
-                Icons.Outlined.Tune, "Advanced / Pro Audio",
-                subtitle = if (proExpanded) "Collapse studio tuning & AutoMix" else "15-band EQ, headphone tuning, clarity & AutoMix",
+                Icons.Outlined.Tune, "Pro EQ, Clarity & AutoMix",
+                subtitle = if (proExpanded) "Hide studio tuning & AutoMix" else "15-band EQ, headphone tuning, clarity & AutoMix",
                 trailing = { Icon(if (proExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Echo.colors.textTertiary) },
                 onClick = { proExpanded = !proExpanded },
             )
@@ -648,8 +676,14 @@ internal fun DownloadsPage() {
             )
             switchRow(Icons.Outlined.Subtitles, "Save Offline Lyrics (.lrc)", generateLrc, manager::setGenerateLrcCompanion, subtitle = "Keep synced lyrics beside downloaded songs")
         }
-        EchoGroupSection(header = "Cache", footer = "$cacheText cached. ${downloadedIds.size} offline songs are kept.") {
-            row(Icons.Outlined.DeleteOutline, "Clear Audio Cache", onClick = { showClearCache = true })
+        EchoGroupSection(header = "Storage & Cache") {
+            row(
+                Icons.Outlined.DeleteOutline,
+                "Clear Audio Cache",
+                subtitle = "${downloadedIds.size} offline songs kept",
+                value = cacheText,
+                onClick = { showClearCache = true },
+            )
         }
     }
 
@@ -674,7 +708,7 @@ internal fun DownloadsPage() {
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit, onHomeSections: () -> Unit) {
+internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit) {
     val context = LocalContext.current
     val discord = remember { DiscordPresenceManager.getInstance(context) }
     val discordState by discord.state.collectAsState()
@@ -689,12 +723,22 @@ internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit, onHomeSec
     val notifDiscover by SettingsManager.notifDiscoverEnabled.collectAsState()
     val notifSocial by SettingsManager.notifSocialEnabled.collectAsState()
 
+    val scrobbleSummary = remember(showScrobble) {
+        listOfNotNull(
+            "Last.fm".takeIf { scrobbler.lastFm.isEnabled },
+            "Libre.fm".takeIf { scrobbler.libreFm.isEnabled },
+            "ListenBrainz".takeIf { scrobbler.listenBrainz.isEnabled },
+        ).takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Last.fm, Libre.fm or ListenBrainz"
+    }
+
     SettingsPage {
-        EchoGroupSection(header = "Connect & Discover", footer = SettingsCategory.CONNECT_SOCIAL.subtitle) {
+        EchoGroupSection(header = "Listen & Identify") {
             row(Icons.Outlined.Group, "Listen Together (Jam)", subtitle = "Host or join a live synchronized room", onClick = onJam)
             row(Icons.Outlined.Mic, "Identify Music", subtitle = "Recognize songs playing around you", onClick = onRecognition)
-            row(Icons.Outlined.Home, "Customize Home Feed", subtitle = "Choose and reorder Home sections", onClick = onHomeSections)
-            row(Icons.Outlined.MusicNote, "Scrobbling Accounts", subtitle = "Last.fm, Libre.fm or ListenBrainz", onClick = { showScrobble = true })
+        }
+
+        EchoGroupSection(header = "Connected Services") {
+            row(Icons.Outlined.MusicNote, "Scrobbling Accounts", subtitle = scrobbleSummary, onClick = { showScrobble = true })
             switchRow(
                 Icons.Outlined.AutoAwesome, "Discord Rich Presence", discordState.isEnabled, discord::setEnabled,
                 subtitle = if (discordState.isConnected) "Connected to Discord" else "Share what you're listening to",
@@ -703,51 +747,45 @@ internal fun ConnectPage(onJam: () -> Unit, onRecognition: () -> Unit, onHomeSec
 
         EchoGroupSection(
             header = "Notifications",
-            footer = "Choose which echo alerts appear in your notification shade."
+            footer = "Choose which ECHO alerts appear in your notification shade."
         ) {
             switchRow(
                 Icons.Outlined.Notifications,
-                "All echo Notifications",
+                "ECHO Notifications",
                 notificationsEnabled,
                 SettingsManager::setNotificationsEnabled,
-                subtitle = "Master toggle for every alert category"
+                subtitle = "Master toggle for all alert categories"
             )
             if (notificationsEnabled) {
                 switchRow(
-                    title = "Music, Radio & Sleep Timer",
+                    title = "Playback, Radio & Sleep Timer",
                     checked = notifPlayback,
                     onCheckedChange = SettingsManager::setNotifPlaybackEnabled,
-                    subtitle = "Smart Radio additions, Cast, and Sleep Timer"
                 )
                 switchRow(
                     title = "Jam Sessions",
                     checked = notifJam,
                     onCheckedChange = SettingsManager::setNotifJamEnabled,
-                    subtitle = "Invites, listener joins, and Jam chat"
                 )
                 switchRow(
                     title = "Song Identification",
                     checked = notifRecognition,
                     onCheckedChange = SettingsManager::setNotifRecognitionEnabled,
-                    subtitle = "Shazam match results and offline queued clips"
                 )
                 switchRow(
-                    title = "Downloads",
+                    title = "Offline Downloads",
                     checked = notifDownloads,
                     onCheckedChange = SettingsManager::setNotifDownloadsEnabled,
-                    subtitle = "Track and playlist offline download completion"
                 )
                 switchRow(
                     title = "Discover & AI DJ",
                     checked = notifDiscover,
                     onCheckedChange = SettingsManager::setNotifDiscoverEnabled,
-                    subtitle = "Daily Mixes, Discover Weekly, and AI DJ drops"
                 )
                 switchRow(
-                    title = "Social, Scrobbling & Updates",
+                    title = "Scrobbling, Discord & Updates",
                     checked = notifSocial,
                     onCheckedChange = SettingsManager::setNotifSocialEnabled,
-                    subtitle = "Discord connection, scrobble syncs, and updates"
                 )
             }
         }
@@ -830,6 +868,7 @@ internal fun AboutPage() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val backup = remember { BackupRepository(context) }
+    val telemetryEnabled by SettingsManager.telemetryEnabled.collectAsState()
     var checking by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var legalTab by remember { mutableStateOf<LegalDocumentTab?>(null) }
@@ -851,9 +890,12 @@ internal fun AboutPage() {
     }
 
     SettingsPage {
-        EchoGroupSection(header = "Backup & Reset", footer = SettingsCategory.ABOUT_BACKUP.subtitle) {
+        EchoGroupSection(header = "Backup & Restore") {
             row(Icons.Outlined.Backup, "Export Backup", subtitle = "Playlists, preferences & taste as JSON", onClick = { exportLauncher.launch("echo_backup.json") })
             row(Icons.Outlined.Restore, "Restore Backup", subtitle = "Import from a backup file", onClick = { restoreLauncher.launch(arrayOf("application/json", "*/*")) })
+        }
+
+        EchoGroupSection(header = "Reset") {
             row(Icons.Outlined.RestartAlt, "Reset Music Taste", subtitle = "Recalibrate daily mixes and recommendations", onClick = {
                 EchoRecommendationEngine.clearTasteSignals()
                 Toast.makeText(context, "Taste profile recalibrated", Toast.LENGTH_SHORT).show()
@@ -861,7 +903,10 @@ internal fun AboutPage() {
             row(Icons.Outlined.DeleteOutline, "Reset App & Clear All Data", danger = true, onClick = { showReset = true })
         }
 
-        EchoGroupSection(header = "App Updates") {
+        EchoGroupSection(
+            header = "Updates & Privacy",
+            footer = "When enabled, ECHO shares anonymous play time, song completions, and your display name to help monitor app health and listening trends."
+        ) {
             row(
                 Icons.Outlined.SystemUpdate, "Check for Updates",
                 value = if (checking) "Checking..." else "v${BuildConfig.VERSION_NAME}",
@@ -876,6 +921,13 @@ internal fun AboutPage() {
                         }.onFailure { Toast.makeText(context, "Unable to check updates right now", Toast.LENGTH_SHORT).show() }
                     }
                 },
+            )
+            switchRow(
+                Icons.Outlined.Analytics,
+                "Share Listening Telemetry",
+                telemetryEnabled,
+                SettingsManager::setTelemetryEnabled,
+                subtitle = "Anonymous play time & active listener stats"
             )
         }
 
@@ -909,6 +961,21 @@ internal fun AboutPage() {
 }
 
 // ---------------------------------------------------------------------------------------------
+
+private fun currentLauncherIcon(context: Context): LauncherIconOption {
+    val pm = context.packageManager
+    val pkg = context.packageName
+    return LauncherIconOption.entries.firstOrNull { option ->
+        val suffix = option.aliasSuffix ?: return@firstOrNull false
+        pm.getComponentEnabledSetting(ComponentName(pkg, "com.spotify.clone$suffix")) ==
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    } ?: LauncherIconOption.DEFAULT
+}
+
+private fun currentAppLanguageTag(context: Context): String =
+    context.getSharedPreferences("echo_locale_prefs", Context.MODE_PRIVATE)
+        .getString("app_locale_tag", "")
+        .orEmpty()
 
 private fun applyLauncherIcon(context: Context, selected: LauncherIconOption) {
     val pm = context.packageManager

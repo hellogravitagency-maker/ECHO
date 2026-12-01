@@ -89,7 +89,9 @@ data class PlayEvent(
     val queuePosition: Int = -1,
     val wasShuffled: Boolean = false,
     val sessionId: String = "",
-    val repeat: Boolean = false
+    val repeat: Boolean = false,
+    val trackTitle: String = "",
+    val artistName: String = ""
 )
 
 /** Reward classification (audit 6.3). Pure, no I/O. */

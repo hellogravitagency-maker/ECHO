@@ -47,7 +47,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -65,11 +70,9 @@ import com.spotify.clone.core.designsystem.EchoChromeFontScale
 import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoInsets
 import com.spotify.clone.core.designsystem.EchoMaterialEdge
-import com.spotify.clone.core.designsystem.EchoMaterialKind
 import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.EchoSpacing
 import com.spotify.clone.core.designsystem.LocalReducedMotion
-import com.spotify.clone.core.designsystem.echoMaterial
 import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.designsystem.emphasized
 import com.spotify.clone.core.settings.NavBarStyle
@@ -121,9 +124,9 @@ object FloatingNavDefaults {
 }
 
 /**
- * Tab bar (spec 4.4) in the two kept styles. Both are translucent `Chrome` over the screen backdrop with the
- * solid fallback under reduce transparency. `LIQUID_PILL` floats as a capsule with a fluid sliding pill
- * indicator; `MATERIAL_DOCK` docks full width.
+ * Solid bottom tab bar chrome in both styles to avoid translucent blur/solid fallback switching.
+ * `LIQUID_PILL` floats as a solid capsule with a sliding pill indicator; `MATERIAL_DOCK` docks
+ * full width.
  */
 @Composable
 internal fun EchoTabBar(
@@ -152,7 +155,7 @@ internal fun EchoTabBar(
 
     EchoChromeFontScale {
         if (navBarStyle == NavBarStyle.MATERIAL_DOCK) {
-            Column(modifier.fillMaxWidth().echoMaterial(EchoMaterialKind.Chrome, RectangleShape, edge = EchoMaterialEdge.Top)) {
+            Column(modifier.fillMaxWidth().solidNavChrome(RectangleShape, edge = EchoMaterialEdge.Top)) {
                 Row(
                     Modifier.then(insets).fillMaxWidth().height(EchoInsets.tabBarHeight).selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +179,7 @@ internal fun EchoTabBar(
                     Modifier
                         .weight(1f)
                         .height(EchoSpacing.s10)
-                        .echoMaterial(EchoMaterialKind.Chrome, CircleShape),
+                        .solidNavChrome(CircleShape),
                 ) {
                     // Sliding accent-tinted capsule behind the active tab
                     val count = tabs.size.coerceAtLeast(1)
@@ -214,7 +217,7 @@ internal fun EchoTabBar(
                     Box(
                         Modifier
                             .size(EchoSpacing.s10)
-                            .echoMaterial(EchoMaterialKind.Chrome, CircleShape)
+                            .solidNavChrome(CircleShape)
                             .echoPress(haptic = EchoHapticType.Selection, onClickLabel = "Create", onClick = onOpenCreate),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -336,7 +339,7 @@ private fun TabItem(
     }
 }
 
-/** The collapsed tab bar: one round chrome pill showing the current tab; tap expands the bar. */
+/** The collapsed tab bar: one solid round pill showing the current tab; tap expands the bar. */
 @Composable
 internal fun EchoTabPill(
     tab: MainTab,
@@ -345,10 +348,29 @@ internal fun EchoTabPill(
 ) {
     Box(
         modifier
-            .echoMaterial(EchoMaterialKind.Chrome, CircleShape)
+            .solidNavChrome(CircleShape)
             .echoPress(haptic = EchoHapticType.Selection, onClickLabel = "Show tab bar", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(tab.selectedIcon, contentDescription = tab.title, tint = Echo.colors.accent, modifier = Modifier.size(EchoSpacing.iconDefault))
     }
+}
+
+@Composable
+private fun Modifier.solidNavChrome(
+    shape: Shape,
+    edge: EchoMaterialEdge = EchoMaterialEdge.Full,
+): Modifier {
+    val c = Echo.colors
+    val edgeColor = if (c.isDark) Color.White.copy(alpha = 0.10f) else c.separator
+    val hairlinePx = with(LocalDensity.current) { 0.5.dp.toPx() }
+    return this
+        .clip(shape)
+        .background(c.surfaceRaised, shape)
+        .then(if (edge == EchoMaterialEdge.Full) Modifier.border(0.5.dp, edgeColor, shape) else Modifier)
+        .drawBehind {
+            if (edge == EchoMaterialEdge.Top) {
+                drawRect(edgeColor, topLeft = Offset.Zero, size = Size(size.width, hairlinePx))
+            }
+        }
 }

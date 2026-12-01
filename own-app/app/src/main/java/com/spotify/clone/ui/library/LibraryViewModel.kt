@@ -179,6 +179,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     event.tracks.forEach { track ->
                         repository.addTrackToPlaylist(track, created.id)
                     }
+                    val populated = created.copy(tracks = event.tracks)
+                    _uiState.update { current ->
+                        current.copy(playlists = (listOf(populated) + current.playlists).distinctBy { it.id })
+                    }
                 }
             }
             is LibraryEvent.CreateAlbum -> {

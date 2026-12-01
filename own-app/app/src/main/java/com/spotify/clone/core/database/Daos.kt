@@ -140,6 +140,9 @@ interface PlayEventDao {
     @Query("SELECT * FROM play_event ORDER BY startedAt DESC, id DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<PlayEventEntity>
 
+    @Query("SELECT * FROM play_event WHERE startedAt >= :sinceMs ORDER BY startedAt DESC, id DESC")
+    suspend fun since(sinceMs: Long): List<PlayEventEntity>
+
     @Query("SELECT * FROM play_event ORDER BY startedAt DESC, id DESC LIMIT 1")
     suspend fun last(): PlayEventEntity?
 
@@ -190,6 +193,9 @@ interface TrackStatDao {
 
     @Query("SELECT COUNT(*) FROM track_stat")
     suspend fun count(): Int
+
+    @Query("SELECT * FROM track_stat")
+    suspend fun getAll(): List<TrackStatEntity>
 
     @Query("DELETE FROM track_stat WHERE scoreAt < :cutoffMs AND likedAt = 0 AND snoozedUntil < :nowMs")
     suspend fun deleteStale(cutoffMs: Long, nowMs: Long)

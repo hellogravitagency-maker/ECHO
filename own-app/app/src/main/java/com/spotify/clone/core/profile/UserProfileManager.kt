@@ -3,6 +3,7 @@ package com.spotify.clone.core.profile
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
+import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +103,7 @@ object UserProfileManager {
         val finalName = name.trim().ifBlank { DEFAULT_FALLBACK }
         _userName.value = finalName
         prefs?.edit()?.putString(KEY_USER_NAME, finalName)?.apply()
+        EchoTelemetryManager.getInstanceIfInitialized()?.onProfileUpdated()
     }
 
     fun setAvatarId(id: String) {
@@ -140,6 +142,7 @@ object UserProfileManager {
             ?.putStringSet(KEY_ARTISTS, cleanArtists)
             ?.putStringSet(KEY_SONGS, cleanSongs)
             ?.apply()
+        EchoTelemetryManager.getInstanceIfInitialized()?.onProfileUpdated()
     }
 
     fun resetOnboarding() {

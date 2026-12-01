@@ -125,7 +125,7 @@ fun Modifier.echoBackdropSource(state: EchoBackdropState): Modifier =
     this
         .onGloballyPositioned { state.hostOrigin = it.positionInWindow() }
         .drawWithContent {
-            if (state.consumers > 0 && state.blurAllowed && !EchoMaterialDebug.forceFallback) {
+            if (state.consumers > 0 && state.blurAllowed && !EchoMaterialDebug.forceFallback && size.width >= 1f && size.height >= 1f) {
                 val scope = this
                 state.layer.record(this, layoutDirection, IntSize(size.width.toInt(), size.height.toInt())) {
                     scope.drawContent()
@@ -195,7 +195,7 @@ fun Modifier.echoMaterial(
         .then(if (edge == EchoMaterialEdge.Full) Modifier.border(0.5.dp, edgeColor, shape) else Modifier)
         .onGloballyPositioned { origin.value = it.positionInWindow() }
         .drawBehind {
-            if (blurOk) {
+            if (blurOk && size.width >= 1f && size.height >= 1f) {
                 val activeBackdrop = backdrop!!
                 val margin = (radiusPx * 2f).toInt()
                 val rel = origin.value - activeBackdrop.hostOrigin

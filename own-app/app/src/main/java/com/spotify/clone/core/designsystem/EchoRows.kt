@@ -351,6 +351,10 @@ fun EchoGroupSection(
 ) {
     val c = Echo.colors
     val s = Echo.spacing
+    val inSheet = LocalEchoInSheet.current
+    val outerPad = if (inSheet) 0.dp else s.screenMargin
+    val labelPad = if (inSheet) s.s1 else s.screenMargin
+    val cardBg = if (inSheet && c.isDark) c.surfaceRaised else c.surface
     val cells = EchoGroupScope().apply(content).cells
     Column(modifier.fillMaxWidth()) {
         if (header != null) {
@@ -358,14 +362,14 @@ fun EchoGroupSection(
                 header.uppercase(),
                 style = Echo.type.footnote.eyebrow(),
                 color = c.textSecondary,
-                modifier = Modifier.padding(horizontal = s.screenMargin, vertical = s.s2).semantics { heading() },
+                modifier = Modifier.padding(horizontal = labelPad, vertical = s.s2).semantics { heading() },
             )
         }
-        Column(Modifier.padding(horizontal = s.screenMargin).fillMaxWidth().clip(Echo.shapes.card).background(c.surface)) {
+        Column(Modifier.padding(horizontal = outerPad).fillMaxWidth().clip(Echo.shapes.card).background(cardBg)) {
             cells.forEachIndexed { i, cell -> cell(i < cells.lastIndex) }
         }
         if (footer != null) {
-            Text(footer, style = Echo.type.footnote, color = c.textSecondary, modifier = Modifier.padding(horizontal = s.screenMargin, vertical = s.s2))
+            Text(footer, style = Echo.type.footnote, color = c.textSecondary, modifier = Modifier.padding(horizontal = labelPad, vertical = s.s2))
         }
     }
 }

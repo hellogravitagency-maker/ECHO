@@ -162,12 +162,20 @@ fun StatsTabScreen(
                                         val avatarUrl = remember(artist.name) {
                                             WorldOnboardingCatalog.findOnboardingArtist(artist.name)?.avatarUrl.orEmpty()
                                         }
+                                        val trackFallback = remember(artist.name, state.recentTracks) {
+                                            state.recentTracks.firstOrNull { tr ->
+                                                tr.coverArtUrl.isNotBlank() &&
+                                                    WorldOnboardingCatalog.extractArtistTokens(tr.artistName)
+                                                        .any { it.equals(artist.name, ignoreCase = true) }
+                                            }?.coverArtUrl.orEmpty()
+                                        }
                                         EchoShelfCard(
                                             title = artist.name,
                                             subtitle = null,
                                             artworkUrl = avatarUrl,
                                             onClick = { onArtistClick(artist.name) },
                                             shape = EchoShelfShape.Circle,
+                                            fallbackArtworkUrl = trackFallback,
                                         )
                                     }
                                 }

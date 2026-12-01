@@ -8,9 +8,12 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.spotify.clone.core.data.recognition.IdentifiedSongPopupManager
+import com.spotify.clone.core.database.AppDatabase
 import com.spotify.clone.core.lyrics.LyricsRepository
 import com.spotify.clone.core.notifications.EchoNotificationChannels
+import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.core.signals.SignalStoreProvider
+import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,11 +25,14 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // Register all notification channels (idempotent, O+)
         EchoNotificationChannels.registerAll(this)
+        SettingsManager.init(this)
         LyricsRepository.init(applicationContext)
+        val telemetry = EchoTelemetryManager.getInstance(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
             override fun onActivityStarted(activity: Activity) {
                 IdentifiedSongPopupManager.onActivityStarted()
+                telemetry.onAppForegrounded()
             }
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
@@ -36,8 +42,11 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
-        // Open the signal DB off Main so the first play event does not pay for it.
-        CoroutineScope(Dispatchers.IO).launch { SignalStoreProvider.get(this@SpotifyCloneApp) }
+        // Open the signal DB off Main so the first play event does not pay for it, and backfill legacy history once.
+        CoroutineScope(Dispatchers.IO).launch {
+            SignalStoreProvider.get(this@SpotifyCloneApp)
+            telemetry.backfillLocalHistoryIfNeeded(AppDatabase.getDatabase(this@SpotifyCloneApp))
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

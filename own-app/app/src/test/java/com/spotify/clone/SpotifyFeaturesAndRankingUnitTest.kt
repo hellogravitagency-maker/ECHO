@@ -188,7 +188,7 @@ class SpotifyFeaturesAndRankingUnitTest {
         assertEquals("1", smartQueue.first().id)
 
         val code = TasteBlendEngine.exportUserTasteCode(listOf(pool[1]), listOf(pool[3]))
-        assertTrue(code.startsWith("echo://blend/"))
+        assertTrue(code.startsWith("${TasteBlendEngine.SHARE_BASE_URL}/blend/"))
         val parsed = TasteBlendEngine.parseTasteCode(code)
         assertNotNull(parsed)
 
@@ -256,5 +256,65 @@ class SpotifyFeaturesAndRankingUnitTest {
         assertTrue(result.album.id.startsWith("album_custom_genre_"))
         assertTrue(result.album.tracks.all { it.genre.equals(MusicGenre.TOL_TELUGU.shortLabel, ignoreCase = true) })
         assertEquals("suggested_by_genre_album", result.formatAttributes["format_type"])
+    }
+
+    @Test
+    fun tasteBlendEngine_parsesNamedCodesRejectsZeroesAndBuildsOverlap() {
+        val acousticFav = track("a1", "Soft Rain", "Arijit Singh", genre = "Bollywood")
+        val synthRecent = track("s1", "Midnight Neon", "The Weeknd", genre = "Pop")
+        val pool = listOf(
+            acousticFav,
+            synthRecent,
+            track("e1", "Mass Anthem", "Anirudh Ravichander", genre = "Telugu"),
+            track("l1", "Lofi Study", "Nujabes", genre = "Lo-Fi"),
+        )
+
+        val namedCode = TasteBlendEngine.exportUserTasteCode(
+            favorites = listOf(acousticFav),
+            recentlyPlayed = listOf(synthRecent),
+            ownerName = "Ananya R",
+        )
+        assertTrue(namedCode.startsWith("${TasteBlendEngine.SHARE_BASE_URL}/blend/ananya-r/"))
+        assertTrue(!namedCode.contains(","))
+        val parsedNamed = TasteBlendEngine.parseTasteCodeWithName(namedCode)
+        assertNotNull(parsedNamed)
+        assertEquals("Ananya R", parsedNamed?.label)
+        assertEquals(12, parsedNamed?.vector?.size)
+
+        val shortCode = TasteBlendEngine.exportUserShortCode(listOf(acousticFav), listOf(synthRecent))
+        assertTrue(Regex("^\\d{3}-\\d{3}$").matches(shortCode))
+        assertEquals(12, TasteBlendEngine.parseTasteCode(shortCode)?.size)
+
+        // Legacy 12-float codes must continue to parse cleanly
+        val legacyParsed = TasteBlendEngine.parseTasteCodeWithName(
+            "echo://blend/0.41,0.35,0.20,0.38,0.42,0.12,0.55,0.60,0.15,0.44,0.31,0.28?name=Rahul",
+        )
+        assertEquals("Rahul", legacyParsed?.label)
+        assertEquals(12, legacyParsed?.vector?.size)
+
+        // Zero-only or malformed taste codes must be rejected
+        assertEquals(null, TasteBlendEngine.parseTasteCode("echo://blend/0,0,0,0,0,0,0,0,0,0,0,0"))
+        assertEquals(null, TasteBlendEngine.parseTasteCode("000-000"))
+        assertEquals(null, TasteBlendEngine.parseTasteCode("not-a-blend-code"))
+
+        val preset = TasteBlendEngine.partnerPresets.first()
+        val youBiased = TasteBlendEngine.computeBlend(
+            partnerName = preset.name,
+            partnerVector = preset.tasteVector,
+            favorites = listOf(acousticFav),
+            recentlyPlayed = listOf(synthRecent),
+            catalogPool = pool,
+            blendBalance = 0.25f,
+        )
+        assertEquals(4, youBiased.dimensionOverlap.size)
+        assertEquals(4, youBiased.blendedPlaylist.tracks.size)
+        assertEquals(youBiased.blendedPlaylist.tracks.size, youBiased.trackSources.size)
+        assertEquals(0.25f, youBiased.blendBalance, 0.001f)
+        assertTrue(youBiased.blendStory.isNotBlank())
+
+        val playlistLink = TasteBlendEngine.buildPlaylistShareLink(youBiased, "Ananya R")
+        assertEquals("${TasteBlendEngine.SHARE_BASE_URL}/playlist/blend-you-hyderabad-cinema-buff", playlistLink)
+        assertEquals("tollywood_cinema", TasteBlendEngine.resolvePresetFromSlug("blend-you-hyderabad-cinema-buff")?.id)
+        assertEquals("tollywood_cinema", TasteBlendEngine.resolvePresetFromSlug("you-and-hyderabad-cinema-buff")?.id)
     }
 }

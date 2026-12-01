@@ -42,7 +42,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +124,7 @@ fun EchoShelfCard(
     shape: EchoShelfShape = EchoShelfShape.Square,
     width: Dp? = null,
     modifier: Modifier = Modifier,
+    fallbackArtworkUrl: String = "",
 ) {
     val c = Echo.colors
     val circle = shape == EchoShelfShape.Circle
@@ -131,7 +134,12 @@ fun EchoShelfCard(
         horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         if (circle) {
-            EchoArtistAvatar(name = title, avatarUrl = artworkUrl.orEmpty(), size = w)
+            EchoArtistAvatar(
+                name = title,
+                avatarUrl = artworkUrl.orEmpty(),
+                size = w,
+                fallbackUrl = fallbackArtworkUrl,
+            )
         } else {
             EchoArtworkImage(
                 imageUrl = artworkUrl,
@@ -239,6 +247,7 @@ fun EchoSearchField(
     focused: Boolean = false,
     onFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    onCancel: (() -> Unit)? = null,
 ) {
     val c = Echo.colors
     val reduced = LocalReducedMotion.current
@@ -293,7 +302,7 @@ fun EchoSearchField(
         ) {
             EchoButton(
                 "Cancel",
-                { onValueChange(""); focusManager.clearFocus(); keyboard?.hide() },
+                { onValueChange(""); focusManager.clearFocus(); keyboard?.hide(); onCancel?.invoke() },
                 style = EchoButtonStyle.Plain,
                 size = EchoButtonSize.Compact,
                 modifier = Modifier.padding(start = Echo.spacing.s1),
@@ -301,6 +310,8 @@ fun EchoSearchField(
         }
     }
 }
+
+val LocalEchoInSheet = compositionLocalOf { false }
 
 /**
  * Bottom sheet over M3 [ModalBottomSheet] (spec 4.8): drag, velocity hand-off and interruption come
@@ -321,7 +332,7 @@ fun EchoSheet(
         modifier = modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = EchoSheetDetent.Medium !in detents),
         shape = Echo.shapes.sheetTop,
-        containerColor = c.surface,
+        containerColor = if (c.isDark) c.surface else c.bgGrouped,
         contentColor = c.textPrimary,
         scrimColor = c.scrim,
         dragHandle = {
@@ -335,38 +346,40 @@ fun EchoSheet(
         },
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = Echo.spacing.screenMargin)
-                .padding(bottom = Echo.spacing.s4),
-        ) {
-            if (title != null || trailingAction != null) {
-                Box(Modifier.fillMaxWidth().heightIn(min = Echo.spacing.minHitArea), contentAlignment = Alignment.Center) {
-                    if (title != null) {
-                        Text(
-                            title,
-                            style = Echo.type.headline,
-                            color = c.textPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = Echo.spacing.s9).semantics { heading() },
-                        )
-                    }
-                    if (trailingAction != null) {
-                        EchoButton(
-                            trailingAction.label,
-                            trailingAction.onClick,
-                            style = EchoButtonStyle.Plain,
-                            size = EchoButtonSize.Compact,
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                        )
+        CompositionLocalProvider(LocalEchoInSheet provides true) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = Echo.spacing.screenMargin)
+                    .padding(bottom = Echo.spacing.s4),
+            ) {
+                if (title != null || trailingAction != null) {
+                    Box(Modifier.fillMaxWidth().heightIn(min = Echo.spacing.minHitArea), contentAlignment = Alignment.Center) {
+                        if (title != null) {
+                            Text(
+                                title,
+                                style = Echo.type.headline,
+                                color = c.textPrimary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = Echo.spacing.s9).semantics { heading() },
+                            )
+                        }
+                        if (trailingAction != null) {
+                            EchoButton(
+                                trailingAction.label,
+                                trailingAction.onClick,
+                                style = EchoButtonStyle.Plain,
+                                size = EchoButtonSize.Compact,
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
                     }
                 }
+                content()
             }
-            content()
         }
     }
 }

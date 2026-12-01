@@ -20,17 +20,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,22 +79,19 @@ import com.spotify.clone.core.data.recognition.MusicRecognitionService
 import com.spotify.clone.core.data.recognition.RecognitionAudioSource
 import com.spotify.clone.core.data.recognition.RecognitionState
 import com.spotify.clone.core.designsystem.Echo
-import com.spotify.clone.core.designsystem.EchoAction
-import com.spotify.clone.core.designsystem.EchoActionPair
 import com.spotify.clone.core.designsystem.EchoArtworkImage
 import com.spotify.clone.core.designsystem.EchoButton
 import com.spotify.clone.core.designsystem.EchoButtonSize
 import com.spotify.clone.core.designsystem.EchoButtonStyle
-import com.spotify.clone.core.designsystem.EchoChip
 import com.spotify.clone.core.designsystem.EchoGroupSection
 import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoNavBar
 import com.spotify.clone.core.designsystem.EchoRow
-import com.spotify.clone.core.designsystem.EchoSegmented
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.echoPress
+import com.spotify.clone.core.designsystem.eyebrow
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
@@ -128,7 +128,6 @@ fun RecognitionScreen(
     var headphonesConnected by remember { mutableStateOf(service.isHeadphoneConnected()) }
     var externalAudioActive by remember { mutableStateOf(service.isExternalMusicPlaying()) }
     var canOverlay by remember { mutableStateOf(IdentifiedSongPopupManager.canDrawOverlays(context)) }
-    var popupOverAppsEnabled by remember { mutableStateOf(IdentifiedSongPopupManager.isPopupOverAppsEnabled(context)) }
     var selectedMode by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -144,7 +143,11 @@ fun RecognitionScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                canOverlay = IdentifiedSongPopupManager.canDrawOverlays(context)
+                val nowCanOverlay = IdentifiedSongPopupManager.canDrawOverlays(context)
+                if (!canOverlay && nowCanOverlay) {
+                    IdentifiedSongPopupManager.setPopupOverAppsEnabled(context, true)
+                }
+                canOverlay = nowCanOverlay
                 headphonesConnected = service.isHeadphoneConnected()
                 externalAudioActive = service.isExternalMusicPlaying()
             }
@@ -235,357 +238,395 @@ fun RecognitionScreen(
 
     val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
     Box(modifier.fillMaxSize().background(c.bg)) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(top = Echo.insets.navBarHeight)
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = Echo.spacing.screenMargin,
-                    end = Echo.spacing.screenMargin,
-                    top = Echo.spacing.s4,
-                    bottom = Echo.spacing.s4 + miniPlayerClearance
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4)
         ) {
-            // 1. Source selector (Microphone vs Device Audio for other apps)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                EchoSegmented(
-                    options = CaptureInputMode.entries,
-                    selected = selectedMode,
-                    label = { it.label },
-                    onSelect = { mode ->
-                        if (mode == CaptureInputMode.DEVICE_AUDIO) {
-                            listenInternalAudio()
-                        } else {
-                            listenMic()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            val minBodyHeight = (maxHeight - Echo.spacing.s4 * 2 - miniPlayerClearance).coerceAtLeast(0.dp)
+            val centerVertically = isListening || history.isEmpty()
 
-            // 2. Main recognition stage
-            when (val current = state) {
-                is RecognitionState.Matched -> Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = Echo.spacing.screenMargin,
+                        end = Echo.spacing.screenMargin,
+                        top = Echo.spacing.s4,
+                        bottom = Echo.spacing.s4 + miniPlayerClearance
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
                     modifier = Modifier
+                        .widthIn(max = 480.dp)
                         .fillMaxWidth()
-                        .clip(Echo.shapes.card)
-                        .background(c.surface)
-                        .border(Echo.spacing.hairline, c.separator, Echo.shapes.card)
-                        .padding(Echo.spacing.s4),
-                    verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .heightIn(min = minBodyHeight),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = if (centerVertically) {
+                        Arrangement.spacedBy(Echo.spacing.s6, Alignment.CenterVertically)
+                    } else {
+                        Arrangement.spacedBy(Echo.spacing.s5)
+                    }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EchoChip(
-                            text = "${(current.confidence * 100).toInt()}% Match",
-                            selected = true,
-                            onClick = {},
-                        )
-                        Text(
-                            text = if (current.isPlayableStreamReady) "Stream ready" else "Resolving stream…",
-                            style = Echo.type.caption1,
-                            color = c.textSecondary,
-                        )
-                    }
+                    // Main centered recognition stage
+                    when (val current = state) {
+                        is RecognitionState.Matched -> Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(Echo.shapes.card)
+                                .background(c.surface)
+                                .border(Echo.spacing.hairline, c.separator, Echo.shapes.card)
+                                .padding(Echo.spacing.s5),
+                            verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "MATCHED · ${(current.confidence * 100).toInt()}%",
+                                style = Echo.type.caption1.eyebrow(),
+                                color = c.textSecondary,
+                            )
 
-                    EchoArtworkImage(
-                        imageUrl = current.track.coverArtUrl,
-                        contentDescription = current.track.title,
-                        seedKey = "${current.track.title}_${current.track.artistName}",
-                        iconSize = Echo.spacing.s10,
-                        modifier = Modifier
-                            .size(164.dp)
-                            .shadow(16.dp, Echo.shapes.art, clip = false, ambientColor = Color.Black.copy(alpha = 0.25f))
-                            .clip(Echo.shapes.art)
-                    )
+                            EchoArtworkImage(
+                                imageUrl = current.track.coverArtUrl,
+                                contentDescription = current.track.title,
+                                seedKey = "${current.track.title}_${current.track.artistName}",
+                                iconSize = Echo.spacing.s10,
+                                modifier = Modifier
+                                    .size(180.dp)
+                                    .shadow(16.dp, Echo.shapes.art, clip = false, ambientColor = Color.Black.copy(alpha = 0.22f))
+                                    .clip(Echo.shapes.art)
+                            )
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = current.track.title,
-                            style = Echo.type.title2,
-                            color = c.textPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildList {
-                                add(current.track.artistName.ifBlank { "Unknown Artist" })
-                                current.album?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                current.track.releaseYear.takeIf { it.isNotBlank() }?.let { add(it) }
-                            }.joinToString(" · "),
-                            style = Echo.type.subhead,
-                            color = c.textSecondary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = current.track.title,
+                                    style = Echo.type.title2,
+                                    color = c.textPrimary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildList {
+                                        add(current.track.artistName.ifBlank { "Unknown Artist" })
+                                        current.album?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                        current.track.releaseYear.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    }.joinToString(" · "),
+                                    style = Echo.type.subhead,
+                                    color = c.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EchoButton(
-                            text = stringResource(R.string.action_play),
-                            onClick = { onPlayTrack(current.track) },
-                            leadingIcon = Icons.Filled.PlayArrow,
-                            modifier = Modifier.weight(1f),
-                        )
-                        EchoIconButton(
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            contentDescription = "Add to queue",
-                            onClick = {
-                                musicController.addToQueue(current.track)
-                                Toast.makeText(context, "Added ${current.track.title} to queue", Toast.LENGTH_SHORT).show()
-                            },
-                            style = EchoIconButtonStyle.Tinted,
-                        )
-                        EchoIconButton(
-                            icon = Icons.Rounded.Share,
-                            contentDescription = "Share song",
-                            onClick = {
-                                val text = "${current.track.title} by ${current.track.artistName}" +
-                                    (current.shazamUrl?.let { "\n$it" } ?: "")
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
+                            EchoButton(
+                                text = stringResource(R.string.action_play),
+                                onClick = { onPlayTrack(current.track) },
+                                leadingIcon = Icons.Filled.PlayArrow,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s4, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                EchoIconButton(
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = "Add to queue",
+                                    onClick = {
+                                        musicController.addToQueue(current.track)
+                                        Toast.makeText(context, "Added ${current.track.title} to queue", Toast.LENGTH_SHORT).show()
+                                    },
+                                    style = EchoIconButtonStyle.Tinted,
+                                )
+                                EchoIconButton(
+                                    icon = Icons.Rounded.Share,
+                                    contentDescription = "Share song",
+                                    onClick = {
+                                        val text = "${current.track.title} by ${current.track.artistName}" +
+                                            (current.shazamUrl?.let { "\n$it" } ?: "")
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, text)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(share, "Share Song"))
+                                        }
+                                    },
+                                    style = EchoIconButtonStyle.Tinted,
+                                )
+                                EchoIconButton(
+                                    icon = Icons.Filled.Refresh,
+                                    contentDescription = stringResource(R.string.recognition_try_again),
+                                    onClick = {
+                                        if (selectedMode == CaptureInputMode.DEVICE_AUDIO) listenInternalAudio() else listenMic()
+                                    },
+                                    style = EchoIconButtonStyle.Tinted,
+                                )
+                            }
+                        }
+
+                        else -> Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = Echo.spacing.s3),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)
+                        ) {
+                            Box(Modifier.size(CircleSize + 24.dp), contentAlignment = Alignment.Center) {
+                                if (isListening) {
+                                    for (phaseOffset in listOf(0f, 0.33f, 0.66f)) {
+                                        Box(
+                                            Modifier
+                                                .size(CircleSize)
+                                                .graphicsLayer {
+                                                    val t = if (reduced) 0.5f else (ring + phaseOffset) % 1f
+                                                    val ampBoost = if (reduced) 0f else liveAmp * 0.16f
+                                                    val s = RING_START_SCALE + ampBoost + (RING_END_SCALE - RING_START_SCALE) * t
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    alpha = RING_START_ALPHA * (1f - t)
+                                                }
+                                                .border(RingWidth, c.accent, CircleShape)
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        Modifier
+                                            .size(CircleSize + 20.dp)
+                                            .border(Echo.spacing.hairline, c.separator, CircleShape)
+                                    )
                                 }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(share, "Share Song"))
-                                }
-                            },
-                            style = EchoIconButtonStyle.Tinted,
-                        )
-                    }
-
-                    EchoActionPair(
-                        EchoAction(stringResource(R.string.recognition_try_again), {
-                            if (selectedMode == CaptureInputMode.DEVICE_AUDIO) listenInternalAudio() else listenMic()
-                        }, Icons.Filled.Refresh),
-                        EchoAction("Device Audio", { listenInternalAudio() }, Icons.Filled.Headphones),
-                    )
-                }
-
-                else -> {
-                    Spacer(Modifier.height(Echo.spacing.s2))
-                    Box(Modifier.size(CircleSize), contentAlignment = Alignment.Center) {
-                        if (isListening) {
-                            for (phaseOffset in listOf(0f, 0.33f, 0.66f)) {
                                 Box(
                                     Modifier
                                         .size(CircleSize)
                                         .graphicsLayer {
-                                            val t = if (reduced) 0.5f else (ring + phaseOffset) % 1f
-                                            val ampBoost = if (reduced) 0f else liveAmp * 0.16f
-                                            val s = RING_START_SCALE + ampBoost + (RING_END_SCALE - RING_START_SCALE) * t
-                                            scaleX = s
-                                            scaleY = s
-                                            alpha = RING_START_ALPHA * (1f - t)
+                                            scaleX = buttonPulse
+                                            scaleY = buttonPulse
                                         }
-                                        .border(RingWidth, c.accent, CircleShape)
-                                )
-                            }
-                        }
-                        Box(
-                            Modifier
-                                .size(CircleSize)
-                                .graphicsLayer {
-                                    scaleX = buttonPulse
-                                    scaleY = buttonPulse
-                                }
-                                .echoPress(haptic = EchoHapticType.Light, role = Role.Button) {
-                                    if (isListening) service.cancel()
-                                    else if (selectedMode == CaptureInputMode.DEVICE_AUDIO) listenInternalAudio()
-                                    else listenMic()
-                                }
-                                .clip(CircleShape)
-                                .background(c.accent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (current is RecognitionState.Listening) {
-                                SpectrumVisualizer(bands = current.spectrum, barColor = c.onAccent)
-                            } else {
-                                Icon(
-                                    if (selectedMode == CaptureInputMode.DEVICE_AUDIO) Icons.Filled.Headphones else Icons.Filled.Mic,
-                                    contentDescription = stringResource(R.string.recognition_title),
-                                    tint = c.onAccent,
-                                    modifier = Modifier.size(MicGlyph)
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        when (current) {
-                            RecognitionState.Idle -> stringResource(R.string.recognition_tap_to_listen)
-                            is RecognitionState.Listening -> {
-                                if (current.attemptCount > 0) {
-                                    "Listening… ${current.elapsedSeconds}s · Pass ${current.attemptCount}"
-                                } else {
-                                    stringResource(R.string.recognition_listening_seconds, current.elapsedSeconds)
+                                        .echoPress(haptic = EchoHapticType.Light, role = Role.Button) {
+                                            if (isListening) service.cancel()
+                                            else if (selectedMode == CaptureInputMode.DEVICE_AUDIO) listenInternalAudio()
+                                            else listenMic()
+                                        }
+                                        .clip(CircleShape)
+                                        .background(c.accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (current is RecognitionState.Listening) {
+                                        SpectrumVisualizer(bands = current.spectrum, barColor = c.onAccent)
+                                    } else {
+                                        Icon(
+                                            if (selectedMode == CaptureInputMode.DEVICE_AUDIO) Icons.Filled.Headphones else Icons.Filled.Mic,
+                                            contentDescription = stringResource(R.string.recognition_title),
+                                            tint = c.onAccent,
+                                            modifier = Modifier.size(MicGlyph)
+                                        )
+                                    }
                                 }
                             }
-                            is RecognitionState.Matching -> "Identifying track (pass ${current.attemptCount})…"
-                            RecognitionState.NoMatch -> stringResource(R.string.recognition_no_match)
-                            is RecognitionState.Error -> current.message
-                            is RecognitionState.Matched -> ""
-                        },
-                        style = Echo.type.title2,
-                        color = c.textPrimary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = Echo.spacing.s3)
-                    )
-                    Text(
-                        when (current) {
-                            RecognitionState.Idle -> "Fast progressive Shazam fingerprinting with instant song popup."
-                            is RecognitionState.Listening -> current.stageHint ?: when (current.audioSource) {
-                                RecognitionAudioSource.INTERNAL -> "Capturing device audio — you can switch to YouTube, Reels, or any app."
-                                RecognitionAudioSource.HEADPHONES -> "Headphones detected — switch to Device Audio above to capture directly."
-                                RecognitionAudioSource.MICROPHONE -> "Listening closely and matching progressively..."
-                            }
-                            is RecognitionState.Matching -> "Refining acoustic fingerprint match..."
-                            RecognitionState.NoMatch -> "Move closer to the speaker, or switch to Device Audio for in-phone playback."
-                            is RecognitionState.Error -> if (current.isPermissionError) {
-                                "Grant microphone permission in Settings to listen."
-                            } else if (current.savedOffline) {
-                                "Your captured audio signature is saved locally."
-                            } else {
-                                "Check connection and try listening again."
-                            }
-                            is RecognitionState.Matched -> ""
-                        },
-                        style = Echo.type.subhead,
-                        color = c.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = Echo.spacing.s4)
-                    )
 
-                    if (isListening) {
-                        EchoButton(
-                            text = "Stop Listening",
-                            onClick = { service.cancel() },
-                            leadingIcon = Icons.Rounded.Stop,
-                            style = EchoButtonStyle.Tinted,
-                            size = EchoButtonSize.Compact,
-                        )
-                    } else if ((headphonesConnected || externalAudioActive) && selectedMode == CaptureInputMode.MICROPHONE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        EchoButton(
-                            text = "Identify Playing Device Audio",
-                            onClick = { listenInternalAudio() },
-                            leadingIcon = Icons.Filled.Headphones,
-                            style = EchoButtonStyle.Tinted,
-                            size = EchoButtonSize.Compact,
-                        )
-                    }
-                }
-            }
+                            Spacer(Modifier.height(Echo.spacing.s2))
 
-            // 3. Cross-app Instant Popup Card
-            EchoGroupSection(
-                header = "Instant Song Popup",
-                footer = if (canOverlay && popupOverAppsEnabled) {
-                    "Identified songs pop up instantly inside Echo and over any other app."
-                } else if (!canOverlay) {
-                    "Allow 'Display over other apps' so Echo can show the song popup while you watch YouTube, Reels, or other apps."
-                } else {
-                    "Popups appear inside Echo; turn on to show over other apps too."
-                }
-            ) {
-                if (canOverlay) {
-                    switchRow(
-                        icon = Icons.Rounded.Layers,
-                        title = "Popup over other apps",
-                        checked = popupOverAppsEnabled,
-                        onCheckedChange = { enabled ->
-                            popupOverAppsEnabled = enabled
-                            IdentifiedSongPopupManager.setPopupOverAppsEnabled(context, enabled)
-                        },
-                        subtitle = "Floating song card on top of any app"
-                    )
-                } else {
-                    row(
-                        icon = Icons.Rounded.Layers,
-                        title = "Enable popup over other apps",
-                        subtitle = "Grant overlay permission in Android settings",
-                        value = "Allow",
-                        onClick = {
-                            runCatching {
-                                context.startActivity(IdentifiedSongPopupManager.buildOverlayPermissionIntent(context))
-                            }
-                        }
-                    )
-                }
-            }
-
-            if (!isListening && pendingCount > 0) {
-                EchoButton(
-                    text = "Retry offline clip ($pendingCount)",
-                    onClick = { service.retryPendingTags() },
-                    leadingIcon = Icons.Filled.CloudUpload,
-                    style = EchoButtonStyle.Tinted,
-                    size = EchoButtonSize.Compact,
-                )
-            }
-
-            // 4. Recent matches history
-            if (!isListening && history.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = Echo.spacing.s2),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Recent matches", style = Echo.type.headline, color = c.textPrimary)
-                    Text(
-                        text = "Clear",
-                        style = Echo.type.caption1,
-                        color = c.textTertiary,
-                        modifier = Modifier.echoPress(role = Role.Button) { service.clearHistory() }
-                    )
-                }
-                EchoGroupSection {
-                    history.take(10).forEachIndexed { idx, item ->
-                        val track = item.toTrack()
-                        custom {
-                            EchoRow(
-                                leading = {
-                                    EchoArtworkImage(
-                                        imageUrl = item.coverUrl,
-                                        contentDescription = null,
-                                        seedKey = "${item.title}_${item.artist}",
-                                        modifier = Modifier.size(Echo.spacing.artRow).clip(Echo.shapes.art)
-                                    )
+                            Text(
+                                when (current) {
+                                    RecognitionState.Idle -> stringResource(R.string.recognition_tap_to_listen)
+                                    is RecognitionState.Listening -> stringResource(R.string.recognition_listening_seconds, current.elapsedSeconds)
+                                    is RecognitionState.Matching -> "Identifying song…"
+                                    RecognitionState.NoMatch -> stringResource(R.string.recognition_no_match)
+                                    is RecognitionState.Error -> current.message
+                                    is RecognitionState.Matched -> ""
                                 },
-                                title = item.title,
-                                subtitle = buildList {
-                                    add(item.artist)
-                                    if (item.album.isNotBlank()) add(item.album)
-                                    add("${(item.confidence * 100).toInt()}%")
-                                }.joinToString(" · "),
-                                trailing = {
-                                    EchoIconButton(
-                                        icon = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play ${item.title}",
-                                        onClick = { onPlayTrack(track) },
-                                        style = EchoIconButtonStyle.Tinted,
-                                    )
-                                },
-                                showSeparator = idx < minOf(history.size, 10) - 1,
-                                onClick = { onPlayTrack(track) }
+                                style = Echo.type.title2,
+                                color = c.textPrimary,
+                                textAlign = TextAlign.Center,
                             )
+                            Text(
+                                when (current) {
+                                    RecognitionState.Idle -> if ((headphonesConnected || externalAudioActive) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        "Tap Device Audio to identify songs playing in your phone."
+                                    } else {
+                                        "Listen for music nearby or inside any app."
+                                    }
+                                    is RecognitionState.Listening -> current.stageHint ?: when (current.audioSource) {
+                                        RecognitionAudioSource.INTERNAL -> "Capturing device audio — you can switch apps."
+                                        RecognitionAudioSource.HEADPHONES -> "Headphones detected — switch to Device Audio."
+                                        RecognitionAudioSource.MICROPHONE -> "Listening for music…"
+                                    }
+                                    is RecognitionState.Matching -> "Matching track details…"
+                                    RecognitionState.NoMatch -> "Move closer or switch to Device Audio."
+                                    is RecognitionState.Error -> if (current.isPermissionError) {
+                                        "Grant microphone access in Settings to listen."
+                                    } else if (current.savedOffline) {
+                                        "Saved locally for offline retry."
+                                    } else {
+                                        "Check connection and try again."
+                                    }
+                                    is RecognitionState.Matched -> ""
+                                },
+                                style = Echo.type.subhead,
+                                color = c.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = Echo.spacing.s3)
+                            )
+
+                            Spacer(Modifier.height(Echo.spacing.s1))
+
+                            // Centered control icons right below status
+                            if (isListening) {
+                                EchoButton(
+                                    text = "Stop",
+                                    onClick = { service.cancel() },
+                                    leadingIcon = Icons.Rounded.Stop,
+                                    style = EchoButtonStyle.Tinted,
+                                    size = EchoButtonSize.Compact,
+                                )
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s3, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    EchoButton(
+                                        text = CaptureInputMode.MICROPHONE.label,
+                                        onClick = { listenMic() },
+                                        leadingIcon = Icons.Filled.Mic,
+                                        style = if (selectedMode == CaptureInputMode.MICROPHONE) EchoButtonStyle.Filled else EchoButtonStyle.Tinted,
+                                        size = EchoButtonSize.Compact,
+                                    )
+                                    EchoButton(
+                                        text = CaptureInputMode.DEVICE_AUDIO.label,
+                                        onClick = { listenInternalAudio() },
+                                        leadingIcon = Icons.Filled.Headphones,
+                                        style = if (selectedMode == CaptureInputMode.DEVICE_AUDIO) EchoButtonStyle.Filled else EchoButtonStyle.Tinted,
+                                        size = EchoButtonSize.Compact,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Conditional overlay permission prompt (removed completely once granted)
+                    if (!canOverlay) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(Echo.shapes.card)
+                                .background(c.surface)
+                                .border(Echo.spacing.hairline, c.separator, Echo.shapes.card)
+                                .padding(horizontal = Echo.spacing.s4, vertical = Echo.spacing.s3),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s3)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(c.fill),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = null,
+                                    tint = c.textPrimary,
+                                    modifier = Modifier.size(Echo.spacing.iconInline)
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Floating song popup",
+                                    style = Echo.type.subhead,
+                                    color = c.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Show matches over other apps",
+                                    style = Echo.type.caption1,
+                                    color = c.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            EchoButton(
+                                text = "Allow",
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(IdentifiedSongPopupManager.buildOverlayPermissionIntent(context))
+                                    }
+                                },
+                                style = EchoButtonStyle.Tinted,
+                                size = EchoButtonSize.Compact,
+                            )
+                        }
+                    }
+
+                    if (!isListening && pendingCount > 0) {
+                        EchoButton(
+                            text = "Retry offline clip ($pendingCount)",
+                            onClick = { service.retryPendingTags() },
+                            leadingIcon = Icons.Filled.CloudUpload,
+                            style = EchoButtonStyle.Tinted,
+                            size = EchoButtonSize.Compact,
+                        )
+                    }
+
+                    // Recent matches history
+                    if (!isListening && history.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("RECENT", style = Echo.type.footnote.eyebrow(), color = c.textSecondary)
+                                Text(
+                                    text = "Clear",
+                                    style = Echo.type.footnote,
+                                    color = c.textSecondary,
+                                    modifier = Modifier.echoPress(role = Role.Button) { service.clearHistory() }
+                                )
+                            }
+                            EchoGroupSection {
+                                val recent = history.take(8)
+                                recent.forEachIndexed { idx, item ->
+                                    val track = item.toTrack()
+                                    custom {
+                                        EchoRow(
+                                            leading = {
+                                                EchoArtworkImage(
+                                                    imageUrl = item.coverUrl,
+                                                    contentDescription = null,
+                                                    seedKey = "${item.title}_${item.artist}",
+                                                    modifier = Modifier.size(Echo.spacing.artRow).clip(Echo.shapes.art)
+                                                )
+                                            },
+                                            title = item.title,
+                                            subtitle = buildList {
+                                                add(item.artist)
+                                                add("${(item.confidence * 100).toInt()}%")
+                                            }.joinToString(" · "),
+                                            trailing = {
+                                                EchoIconButton(
+                                                    icon = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Play ${item.title}",
+                                                    onClick = { onPlayTrack(track) },
+                                                    style = EchoIconButtonStyle.Tinted,
+                                                )
+                                            },
+                                            showSeparator = idx < recent.lastIndex,
+                                            onClick = { onPlayTrack(track) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

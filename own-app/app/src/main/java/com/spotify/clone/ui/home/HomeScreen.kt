@@ -412,11 +412,6 @@ fun HomeScreen(
                                         HomeFilter.entries.forEach { filter ->
                                             EchoChip(filter.label, selected = selectedFilter == filter, onClick = { selectedFilter = filter })
                                         }
-                                        EchoChip(
-                                            text = if (jamActive) "Live Jam · ${jamState.participants.size}" else "Jam",
-                                            selected = jamActive,
-                                            onClick = { onNavigateToRoute(Screen.Jam.route) },
-                                        )
                                     }
 
                                     if (jamActive) {

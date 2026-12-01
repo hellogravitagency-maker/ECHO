@@ -46,6 +46,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.notifications.EchoNotificationManager
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.UserProfileManager
@@ -62,12 +63,14 @@ import com.spotify.clone.core.designsystem.echoBackdropSource
 import com.spotify.clone.core.designsystem.rememberEchoBackdrop
 import com.spotify.clone.ui.common.PredictiveBackScreen
 import com.spotify.clone.ui.components.AppUpdateDialog
+import com.spotify.clone.ui.components.TasteBlendSheetHost
 import com.spotify.clone.ui.discover.DiscoverScreen
 import com.spotify.clone.ui.generate.GenerateScreen
 import com.spotify.clone.ui.genres.GenresScreen
 import com.spotify.clone.ui.home.HomeEvent
 import com.spotify.clone.ui.home.HomeSectionsScreen
 import com.spotify.clone.ui.home.HomeViewModel
+import com.spotify.clone.ui.library.LibraryEvent
 import com.spotify.clone.ui.library.LibraryViewModel
 import com.spotify.clone.ui.moods.MoodsScreen
 import com.spotify.clone.ui.onboarding.OnboardingScreen
@@ -84,6 +87,7 @@ import com.spotify.clone.ui.shell.MainShell
 import com.spotify.clone.ui.social.JamScreen
 import com.spotify.clone.ui.stats.ListeningStatsScreen
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -126,6 +130,7 @@ fun AppNavHost(
 
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var requestedTabIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingBlendUri by remember { mutableStateOf<String?>(null) }
     var availableLiveUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var hasCheckedUpdateInSession by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -241,16 +246,39 @@ fun AppNavHost(
                         isPlayerExpanded = false
                         navController.navigate(Screen.Settings.route) { launchSingleTop = true }
                     }
+                    "stats" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Stats.route) { launchSingleTop = true }
+                    }
+                    "podcasts" -> {
+                        isPlayerExpanded = false
+                        navController.navigate(Screen.Podcasts.route) { launchSingleTop = true }
+                    }
                     "home" -> returnToMainShellTab(0)
                 }
             }
 
             val dataUri = intent.data
-            if (dataUri != null && dataUri.scheme == "echo") {
-                val (linkType, decodedArg) = if (!dataUri.host.isNullOrBlank()) {
+            val isEchoScheme = dataUri?.scheme.equals("echo", ignoreCase = true)
+            val isWebScheme = dataUri?.scheme.equals("https", ignoreCase = true) ||
+                dataUri?.scheme.equals("http", ignoreCase = true)
+            val isEchoWebHost = isWebScheme &&
+                (dataUri?.host.equals("hellogravitagency-maker.github.io", ignoreCase = true) ||
+                    dataUri?.host.equals("echomusic.app", ignoreCase = true) ||
+                    dataUri?.host.equals("echo.music", ignoreCase = true))
+            if (dataUri != null && (isEchoScheme || isEchoWebHost)) {
+                val (linkType, decodedArg) = if (isEchoWebHost) {
+                    val segs = dataUri.pathSegments.let { list ->
+                        if (list.firstOrNull().equals("ECHO", ignoreCase = true)) list.drop(1) else list
+                    }
+                    val type = segs.firstOrNull()?.lowercase().orEmpty()
+                    val arg = segs.drop(1).joinToString("/").trim('/')
+                    type to arg
+                } else if (!dataUri.host.isNullOrBlank()) {
                     val host = dataUri.host!!.lowercase()
+                    val fullPath = dataUri.path?.trimStart('/')?.takeIf { it.isNotBlank() }
                     val firstSeg = dataUri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() }
-                    val seg = firstSeg ?: run {
+                    val seg = fullPath ?: firstSeg ?: run {
                         val raw = dataUri.schemeSpecificPart.substringAfter(':', "").substringAfter('/', "")
                         runCatching { Uri.decode(raw) }.getOrDefault(raw)
                     }
@@ -280,6 +308,10 @@ fun AppNavHost(
                     "playlist" -> if (decodedArg.isNotBlank()) {
                         isPlayerExpanded = false
                         navigateToPlaylist(decodedArg)
+                    }
+                    "blend" -> {
+                        isPlayerExpanded = false
+                        pendingBlendUri = dataUri.toString()
                     }
                     "home" -> returnToMainShellTab(0)
                     "search" -> returnToMainShellTab(1)
@@ -362,6 +394,37 @@ fun AppNavHost(
                 AppUpdateDialog(
                     update = update,
                     onDismiss = { availableLiveUpdate = null },
+                )
+            }
+
+            pendingBlendUri?.let { deepBlendLink ->
+                var favoriteTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+                var recentTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+                var catalogPool by remember { mutableStateOf<List<Track>>(emptyList()) }
+                LaunchedEffect(deepBlendLink) {
+                    favoriteTracks = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
+                    recentTracks = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                    val fresh = runCatching { repository.getBestNewSongs() }.getOrDefault(emptyList()).take(25)
+                    val top = runCatching { repository.getMostPlayedChart(limit = 25) }.getOrDefault(emptyList())
+                    catalogPool = (fresh + top + favoriteTracks + recentTracks).distinctBy { it.id }
+                }
+                TasteBlendSheetHost(
+                    favorites = favoriteTracks,
+                    recentlyPlayed = recentTracks,
+                    catalogPool = catalogPool,
+                    initialPartnerCode = deepBlendLink,
+                    onPlayTracks = { track, queue -> musicController.playTrack(track, queue) },
+                    onSaveBlend = { blendResult ->
+                        libraryViewModel.dispatch(
+                            LibraryEvent.CreatePlaylistWithTracks(
+                                name = blendResult.blendedPlaylist.name,
+                                description = blendResult.blendedPlaylist.description,
+                                tracks = blendResult.blendedPlaylist.tracks,
+                            ),
+                        )
+                        Toast.makeText(context, "Saved \"${blendResult.blendedPlaylist.name}\" to Library", Toast.LENGTH_SHORT).show()
+                    },
+                    onDismiss = { pendingBlendUri = null },
                 )
             }
         }
@@ -497,6 +560,9 @@ private fun RootNavHost(
                     onArtistClick = onOpenArtist,
                     onPlaylistClick = onOpenPlaylist,
                     onOpenRecognition = { navController.navigate(Screen.Recognition.route) { launchSingleTop = true } },
+                    onOpenPodcastShow = { showId ->
+                        navController.navigate(Screen.PodcastShow.createRoute(showId)) { launchSingleTop = true }
+                    },
                 )
             }
         }
@@ -560,7 +626,10 @@ private fun RootNavHost(
 
         composable(Screen.Generate.route) { backStackEntry ->
             PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
-                GenerateScreen(onBack = { navController.safePopBackStack(backStackEntry) })
+                GenerateScreen(
+                    onBack = { navController.safePopBackStack(backStackEntry) },
+                    onArtistClick = onOpenArtist,
+                )
             }
         }
 
@@ -605,6 +674,7 @@ private fun RootNavHost(
                     onNavigateToStats = { navController.navigate(Screen.Stats.route) { launchSingleTop = true } },
                     onNavigateToHomeSections = { navController.navigate(Screen.HomeSections.route) { launchSingleTop = true } },
                     onNavigateToRecognition = { navController.navigate(Screen.Recognition.route) { launchSingleTop = true } },
+                    onArtistClick = onOpenArtist,
                 )
             }
         }

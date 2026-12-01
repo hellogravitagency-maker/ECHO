@@ -29,6 +29,7 @@ class FakePlayEventDao : PlayEventDao {
 
     override suspend fun insertAll(events: List<PlayEventEntity>) { events.forEach { insert(it) } }
     override suspend fun recent(limit: Int) = sorted().take(limit)
+    override suspend fun since(sinceMs: Long) = sorted().filter { it.startedAt >= sinceMs }
     override suspend fun last() = sorted().firstOrNull()
     override suspend fun lastForTrack(trackKey: String) = sorted().firstOrNull { it.trackKey == trackKey }
     override suspend fun count() = rows.size
@@ -52,6 +53,7 @@ class FakeTrackStatDao : TrackStatDao {
     override suspend fun snoozedKeys(nowMs: Long) = rows.values.filter { it.snoozedUntil > nowMs }.map { it.trackKey }
     override suspend fun newest(limit: Int) = rows.values.sortedByDescending { it.scoreAt }.take(limit)
     override suspend fun count() = rows.size
+    override suspend fun getAll() = rows.values.toList()
     override suspend fun deleteStale(cutoffMs: Long, nowMs: Long) {
         rows.values.removeAll { it.scoreAt < cutoffMs && it.likedAt == 0L && it.snoozedUntil < nowMs }
     }

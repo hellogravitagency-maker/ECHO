@@ -49,12 +49,10 @@ import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.AiDjState
 import com.spotify.clone.core.recommendation.DjPersona
 import com.spotify.clone.core.recommendation.EchoAiDjEngine
-import com.spotify.clone.core.recommendation.TasteBlendEngine
-import com.spotify.clone.core.recommendation.TasteMatchResult
 import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.AiDjBottomSheet
-import com.spotify.clone.ui.components.TasteBlendBottomSheet
+import com.spotify.clone.ui.components.TasteBlendSheetHost
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import kotlinx.coroutines.CancellationException
@@ -83,6 +81,7 @@ fun DiscoverScreen(
     onNavigateToStats: () -> Unit,
     onNavigateToHomeSections: () -> Unit,
     onNavigateToRecognition: () -> Unit = {},
+    onArtistClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -99,9 +98,7 @@ fun DiscoverScreen(
     var showAiDjSheet by remember { mutableStateOf(false) }
     var showBlendSheet by remember { mutableStateOf(false) }
     var aiDjState by remember { mutableStateOf(AiDjState()) }
-    var activeBlend by remember { mutableStateOf<TasteMatchResult?>(null) }
     var djJob by remember { mutableStateOf<Job?>(null) }
-    var blendJob by remember { mutableStateOf<Job?>(null) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(Unit) {
@@ -147,19 +144,6 @@ fun DiscoverScreen(
             if (speakFirst && aiDjState.voiceEnabled) {
                 segments.firstOrNull()?.let { EchoAiDjEngine.speakCommentary(it.commentary, persona) }
             }
-        }
-    }
-
-    fun computeBlend(partnerName: String, vector: FloatArray) {
-        blendJob?.cancel()
-        blendJob = scope.launch {
-            activeBlend = TasteBlendEngine.computeBlendAsync(
-                partnerName = partnerName,
-                partnerVector = vector,
-                favorites = favoriteTracks,
-                recentlyPlayed = recentTracks,
-                catalogPool = combinedPool
-            )
         }
     }
 
@@ -211,8 +195,6 @@ fun DiscoverScreen(
                     })
                     row(Icons.Rounded.Group, "Taste Blend", subtitle = "Shared playlist with a friend", onClick = {
                         showBlendSheet = true
-                        val preset = TasteBlendEngine.partnerPresets.firstOrNull()
-                        if (activeBlend == null && preset != null) computeBlend(preset.name, preset.tasteVector)
                     })
                     row(Icons.Rounded.GraphicEq, "Identify Song", subtitle = "Listen to music nearby", onClick = onNavigateToRecognition)
                     row(Icons.Rounded.Category, "Genres", subtitle = "Explore by sound", onClick = onNavigateToGenres)
@@ -303,28 +285,28 @@ fun DiscoverScreen(
     }
 
     if (showBlendSheet) {
-        val tasteCode = remember(favoriteTracks, recentTracks) {
-            TasteBlendEngine.exportUserTasteCode(favoriteTracks, recentTracks)
-        }
-        TasteBlendBottomSheet(
-            userTasteCode = tasteCode,
-            activeResult = activeBlend,
-            onSelectPreset = { partnerName, vector -> computeBlend(partnerName, vector) },
-            onApplyCustomCode = { rawCode ->
-                val parsed = TasteBlendEngine.parseTasteCode(rawCode)
-                if (parsed == null) {
-                    Toast.makeText(context, "Invalid Echo Blend code format", Toast.LENGTH_SHORT).show()
-                } else {
-                    computeBlend("Friend Match", parsed)
+        TasteBlendSheetHost(
+            favorites = favoriteTracks,
+            recentlyPlayed = recentTracks,
+            catalogPool = combinedPool,
+            onPlayTracks = { track, queue -> musicController.playTrack(track, queue) },
+            onSaveBlend = { blendResult ->
+                scope.launch {
+                    val created = repository.createPlaylist(
+                        blendResult.blendedPlaylist.name,
+                        blendResult.blendedPlaylist.description,
+                    )
+                    blendResult.blendedPlaylist.tracks.forEach { tr ->
+                        repository.addTrackToPlaylist(tr, created.id)
+                    }
+                    Toast.makeText(
+                        context,
+                        "Saved \"${blendResult.blendedPlaylist.name}\" to Library",
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             },
-            onPlayBlend = { playlist ->
-                if (playlist.tracks.isNotEmpty()) {
-                    musicController.playTrack(playlist.tracks.first(), playlist.tracks)
-                    showBlendSheet = false
-                }
-            },
-            onDismiss = { showBlendSheet = false }
+            onDismiss = { showBlendSheet = false },
         )
     }
 
@@ -333,6 +315,7 @@ fun DiscoverScreen(
             track = selected,
             musicController = musicController,
             onDismiss = { optionsTrack = null },
+            onViewArtist = onArtistClick?.let { cb -> { artist -> optionsTrack = null; cb(artist) } },
         )
     }
 }

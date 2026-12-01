@@ -15,10 +15,26 @@ android {
         applicationId = "com.echo.musicplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.6.5"
+        versionCode = 18
+        versionName = "2.6.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val telemetryProps = Properties().apply {
+            val f = rootProject.file("local.properties")
+            if (f.isFile) f.inputStream().use { load(it) }
+        }
+        fun telemetryProp(name: String): String =
+            (System.getenv(name)
+                ?: (project.findProperty(name) as? String)
+                ?: telemetryProps.getProperty(name))
+                ?.trim()
+                .orEmpty()
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+
+        buildConfigField("String", "TELEMETRY_BASE_URL", "\"${telemetryProp("ECHO_TELEMETRY_URL")}\"")
+        buildConfigField("String", "TELEMETRY_APP_KEY", "\"${telemetryProp("ECHO_TELEMETRY_APP_KEY")}\"")
     }
 
     signingConfigs {

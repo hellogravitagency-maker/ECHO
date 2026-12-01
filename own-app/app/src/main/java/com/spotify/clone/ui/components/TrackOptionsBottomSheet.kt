@@ -328,9 +328,10 @@ private fun TrackHeader(track: Track) {
 }
 
 private fun shareTrack(context: Context, track: Track) {
+    val link = "${com.spotify.clone.core.data.export.PlaylistExporter.SHARE_BASE_URL}/track/${android.net.Uri.encode(track.id)}"
     val sendIntent = Intent().apply {
         action = Intent.ACTION_SEND
-        putExtra(Intent.EXTRA_TEXT, "Listen to \"${track.title}\" by ${track.artistName} on ECHO (echo:track:${track.id})")
+        putExtra(Intent.EXTRA_TEXT, "Listen to \"${track.title}\" by ${track.artistName} on ECHO\n$link")
         type = "text/plain"
     }
     context.startActivity(Intent.createChooser(sendIntent, "Share Song"))

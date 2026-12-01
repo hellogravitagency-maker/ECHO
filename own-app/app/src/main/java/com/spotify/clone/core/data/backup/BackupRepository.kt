@@ -27,6 +27,7 @@ import com.spotify.clone.core.recommendation.EchoTasteMlModel
 import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.core.signals.SignalStore
 import com.spotify.clone.core.signals.SignalStoreProvider
+import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -337,6 +338,7 @@ class BackupRepository(
             runCatching { SearchHistoryRepository.getInstance(appContext).clear() }
             runCatching { RecognitionHistoryStore(appContext).clear() }
             runCatching { PendingTagStore(appContext).clear() }
+            runCatching { EchoTelemetryManager.getInstanceIfInitialized()?.resetIdentity() }
             AudioRepository.clearAllCaches()
 
             listOf(
@@ -346,7 +348,8 @@ class BackupRepository(
                 PREFS_DAILY_FEED,
                 "echo_scrobble_prefs",
                 "echo_jam_prefs",
-                "echo_discord_prefs"
+                "echo_discord_prefs",
+                "echo_telemetry_prefs"
             ).forEach { name ->
                 appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
             }

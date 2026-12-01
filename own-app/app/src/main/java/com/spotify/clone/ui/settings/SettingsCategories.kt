@@ -15,14 +15,39 @@ import androidx.compose.ui.graphics.vector.ImageVector
  */
 internal enum class SettingsCategory(
     val title: String,
+    val summary: String,
     val subtitle: String,
 ) {
-    PROFILE_THEME("Profile & Appearance", "Name, badge, accent, dark mode, text, transparency, haptics & navigation"),
-    PLAYBACK_SOUND("Playback & Sound", "Sound presets, crossfade, autoplay, speed & music haptics"),
-    LYRICS_DISPLAY("Lyrics & Display", "Pronunciation, word sync, translation, text size & artwork video"),
-    DOWNLOADS_STORAGE("Downloads & Storage", "Offline quality, folders, lyrics files & cache"),
-    CONNECT_SOCIAL("Connect & Social", "Listen Together, song recognition, notifications, feed & scrobbling"),
-    ABOUT_BACKUP("About, Backup & Updates", "Backups, reset taste, app updates & legal"),
+    PROFILE_THEME(
+        title = "Appearance & Layout",
+        summary = "Theme, accent, typography & Home feed",
+        subtitle = "Name, badge, accent, dark mode, text, tab bar & Home feed",
+    ),
+    LYRICS_DISPLAY(
+        title = "Lyrics & Now Playing",
+        summary = "Word sync, translation, seekbar & video",
+        subtitle = "Pronunciation, word sync, translation, text size & artwork video",
+    ),
+    PLAYBACK_SOUND(
+        title = "Playback & Sound",
+        summary = "Quality, equalizer, crossfade & haptics",
+        subtitle = "Streaming quality, presets, crossfade, autoplay, speed & haptics",
+    ),
+    DOWNLOADS_STORAGE(
+        title = "Downloads & Storage",
+        summary = "Offline quality, folder & cache",
+        subtitle = "Offline quality, folders, lyrics files & cache",
+    ),
+    CONNECT_SOCIAL(
+        title = "Connect & Alerts",
+        summary = "Jam, song ID, Discord, scrobbling & alerts",
+        subtitle = "Listen Together, song recognition, scrobbling & notifications",
+    ),
+    ABOUT_BACKUP(
+        title = "Backup, Updates & About",
+        summary = "Backups, reset, updates & legal",
+        subtitle = "Backups, reset taste, app updates & legal",
+    ),
 }
 
 internal fun SettingsCategory.icon(): ImageVector = when (this) {
@@ -49,9 +74,10 @@ internal val SettingsSearchIndex = listOf(
     SettingsSearchItem("Haptic Feedback", "vibration touch tick", SettingsCategory.PROFILE_THEME),
     SettingsSearchItem("Text, Font & Reduce Motion", "typography bold readability animation", SettingsCategory.PROFILE_THEME),
     SettingsSearchItem("Navigation Bar", "bottom tabs dock floating hide minimize scroll", SettingsCategory.PROFILE_THEME),
+    SettingsSearchItem("Customize Home Feed", "home sections cards reorder layout", SettingsCategory.PROFILE_THEME),
     SettingsSearchItem("App Icon & Language", "launcher localization translation", SettingsCategory.PROFILE_THEME),
-    SettingsSearchItem("Sound Presets & Equalizer", "audio bass treble eq preset", SettingsCategory.PLAYBACK_SOUND),
-    SettingsSearchItem("Advanced / Pro Audio", "dsp 15-band parametric headphone clarity automix signal path lufs", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Streaming Quality & Equalizer", "audio bass treble eq preset bitrate 320k", SettingsCategory.PLAYBACK_SOUND),
+    SettingsSearchItem("Studio DSP & AutoMix", "dsp 15-band parametric headphone clarity automix signal path lufs", SettingsCategory.PLAYBACK_SOUND),
     SettingsSearchItem("Playback Speed", "tempo slow fast podcast", SettingsCategory.PLAYBACK_SOUND),
     SettingsSearchItem("Crossfade", "gapless smooth transition", SettingsCategory.PLAYBACK_SOUND),
     SettingsSearchItem("Consistent Volume & Autoplay", "normalization loudness radio auto-continue", SettingsCategory.PLAYBACK_SOUND),
@@ -64,9 +90,9 @@ internal val SettingsSearchIndex = listOf(
     SettingsSearchItem("Listen Together (Jam)", "social party room sync", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Identify Music", "shazam mic listen recognition", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Notifications & Alerts", "push alerts jam recognition downloads discover scrobble", SettingsCategory.CONNECT_SOCIAL),
-    SettingsSearchItem("Customize Home Feed", "home sections cards reorder", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Scrobbling & Discord Presence", "lastfm librefm listenbrainz discord activity", SettingsCategory.CONNECT_SOCIAL),
     SettingsSearchItem("Backup, Restore & Reset", "import export reset profile taste", SettingsCategory.ABOUT_BACKUP),
+    SettingsSearchItem("Share Listening Telemetry", "analytics privacy usage play time stats opt out", SettingsCategory.ABOUT_BACKUP),
     SettingsSearchItem("App Updates & Legal", "version privacy terms license copyright", SettingsCategory.ABOUT_BACKUP),
 )
 

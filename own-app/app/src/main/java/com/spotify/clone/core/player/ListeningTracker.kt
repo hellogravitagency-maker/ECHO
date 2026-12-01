@@ -101,7 +101,9 @@ class ListeningTracker(
             source = source,
             queuePosition = queuePosition,
             wasShuffled = shuffled,
-            repeat = repeat
+            repeat = repeat,
+            trackTitle = t.title,
+            artistName = t.artistName
         )
         onPlay(event)
         val kind = when (RewardClassifier.classify(event)) {

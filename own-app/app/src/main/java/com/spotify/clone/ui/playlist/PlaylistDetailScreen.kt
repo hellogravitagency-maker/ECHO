@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Reorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,9 +57,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.spotify.clone.core.data.AudioRepository
@@ -115,6 +118,7 @@ fun PlaylistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val s = Echo.spacing
     val playbackState by musicController.playbackState.collectAsState()
 
@@ -267,9 +271,7 @@ fun PlaylistDetailScreen(
     fun smartShuffle() {
         if (!hasTracks) return
         if (isAlbum && dominantGenre != MusicGenre.ALL) musicController.setGenreLock(dominantGenre)
-        repeat(2) {
-            if (musicController.playbackState.value.smartShuffleMode != ShuffleMode.SMART_SHUFFLE) musicController.cycleShuffleMode()
-        }
+        musicController.setShuffleMode(ShuffleMode.SMART_SHUFFLE)
         musicController.playTrack(currentPlaylist.tracks.first(), currentPlaylist.tracks)
         Toast.makeText(
             context,
@@ -442,15 +444,10 @@ fun PlaylistDetailScreen(
                         }
                         EchoIconButton(
                             Icons.Filled.Share,
-                            "Export playlist",
+                            "Share playlist",
                             {
-                                scope.launch {
-                                    PlaylistExporter(context).createShareIntent(currentPlaylist).onSuccess { intent ->
-                                        context.startActivity(Intent.createChooser(intent, "Export ${currentPlaylist.name} (.m3u8)"))
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                val shareIntent = PlaylistExporter.createLinkShareIntent(currentPlaylist)
+                                context.startActivity(Intent.createChooser(shareIntent, "Share ${currentPlaylist.name}"))
                             },
                             tint = Echo.colors.accent,
                             enabled = hasTracks,
@@ -591,6 +588,15 @@ fun PlaylistDetailScreen(
                         },
                     )
                 }
+                row(
+                    Icons.Rounded.ContentCopy,
+                    "Copy Playlist Link",
+                    onClick = {
+                        clipboard.setText(AnnotatedString(PlaylistExporter.buildShareLink(currentPlaylist)))
+                        showMoreSheet = false
+                        Toast.makeText(context, "Playlist link copied", Toast.LENGTH_SHORT).show()
+                    },
+                )
             }
         }
     }

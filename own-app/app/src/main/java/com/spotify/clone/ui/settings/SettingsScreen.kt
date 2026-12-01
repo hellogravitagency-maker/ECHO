@@ -155,11 +155,15 @@ fun SettingsScreen(
                     } else {
                         item(key = category.name) {
                             when (category) {
-                                SettingsCategory.PROFILE_THEME -> AppearancePage({ showEditProfile = true }, onRestartOnboarding)
+                                SettingsCategory.PROFILE_THEME -> AppearancePage(
+                                    onEditProfile = { showEditProfile = true },
+                                    onRestartOnboarding = onRestartOnboarding,
+                                    onHomeSections = onNavigateToHomeSections,
+                                )
                                 SettingsCategory.PLAYBACK_SOUND -> PlaybackPage()
                                 SettingsCategory.LYRICS_DISPLAY -> LyricsPage()
                                 SettingsCategory.DOWNLOADS_STORAGE -> DownloadsPage()
-                                SettingsCategory.CONNECT_SOCIAL -> ConnectPage(onNavigateToJam, onNavigateToRecognition, onNavigateToHomeSections)
+                                SettingsCategory.CONNECT_SOCIAL -> ConnectPage(onNavigateToJam, onNavigateToRecognition)
                                 SettingsCategory.ABOUT_BACKUP -> AboutPage()
                             }
                         }
@@ -196,16 +200,38 @@ private fun LazyListScope.rootItems(
                 )
             } else {
                 EchoGroupSection(header = "Results") {
-                    matches.forEach { m -> row(m.category.icon(), m.title, value = m.category.title, onClick = { onOpen(m.category) }) }
+                    matches.forEach { m ->
+                        row(
+                            icon = m.category.icon(),
+                            title = m.title,
+                            subtitle = m.category.title,
+                            onClick = { onOpen(m.category) },
+                        )
+                    }
                 }
             }
         }
         return
     }
     item(key = "profile") { ProfileCell(onEditProfile) }
-    item(key = "categories") {
-        EchoGroupSection {
-            SettingsCategory.entries.forEach { cat -> row(cat.icon(), cat.title, onClick = { onOpen(cat) }) }
+    item(key = "personalize") {
+        EchoGroupSection(header = "Personalize") {
+            listOf(SettingsCategory.PROFILE_THEME, SettingsCategory.LYRICS_DISPLAY).forEach { cat ->
+                row(cat.icon(), cat.title, subtitle = cat.summary, onClick = { onOpen(cat) })
+            }
+        }
+    }
+    item(key = "audio_offline") {
+        EchoGroupSection(header = "Audio & Offline") {
+            listOf(SettingsCategory.PLAYBACK_SOUND, SettingsCategory.DOWNLOADS_STORAGE).forEach { cat ->
+                row(cat.icon(), cat.title, subtitle = cat.summary, onClick = { onOpen(cat) })
+            }
+        }
+    }
+    item(key = "connected_app") {
+        EchoGroupSection(header = "Connected & App") {
+            row(SettingsCategory.CONNECT_SOCIAL.icon(), SettingsCategory.CONNECT_SOCIAL.title, subtitle = SettingsCategory.CONNECT_SOCIAL.summary, onClick = { onOpen(SettingsCategory.CONNECT_SOCIAL) })
+            row(SettingsCategory.ABOUT_BACKUP.icon(), SettingsCategory.ABOUT_BACKUP.title, subtitle = SettingsCategory.ABOUT_BACKUP.summary, value = "v${BuildConfig.VERSION_NAME}", onClick = { onOpen(SettingsCategory.ABOUT_BACKUP) })
         }
     }
     item(key = "footer") {
@@ -236,7 +262,10 @@ private fun ProfileCell(onClick: () -> Unit) {
                     size = EchoSpacing.artRowLarge,
                 )
                 Spacer(Modifier.width(EchoSpacing.s3))
-                Text(userName, style = Echo.type.headline, color = Echo.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(userName, style = Echo.type.headline, color = Echo.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Display name & badge color", style = Echo.type.footnote, color = Echo.colors.textSecondary, maxLines = 1)
+                }
                 Text("Edit", style = Echo.type.body, color = Echo.colors.accent)
             }
         }
@@ -244,7 +273,7 @@ private fun ProfileCell(onClick: () -> Unit) {
 }
 
 @Composable
-private fun EditProfileAlert(onDismiss: () -> Unit) {
+internal fun EditProfileAlert(onDismiss: () -> Unit) {
     val c = Echo.colors
     val userName by UserProfileManager.userName.collectAsState()
     val avatarId by UserProfileManager.avatarId.collectAsState()
