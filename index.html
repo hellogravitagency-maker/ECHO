@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Opening in ECHO…</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0b0c;
+      --card: #161618;
+      --border: rgba(255, 255, 255, 0.10);
+      --text: #f5f5f7;
+      --muted: #9b9ba2;
+      --accent: #ffffff;
+      --on-accent: #0b0b0c;
+      --pill: rgba(255, 255, 255, 0.08);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .logo {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 18px;
+      border-radius: 16px;
+      background: var(--accent);
+      color: var(--on-accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 22px;
+      letter-spacing: -0.04em;
+    }
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    h1 {
+      font-size: 22px;
+      line-height: 1.25;
+      font-weight: 700;
+      margin-bottom: 10px;
+      word-break: break-word;
+    }
+    .sub {
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--muted);
+      margin-bottom: 24px;
+    }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: 999px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      margin-bottom: 10px;
+      cursor: pointer;
+      border: none;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--on-accent);
+    }
+    .btn-secondary {
+      background: var(--pill);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .code-box {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">e</div>
+    <div id="eyebrow" class="eyebrow">ECHO MUSIC</div>
+    <h1 id="title">Opening in ECHO</h1>
+    <p id="subtitle" class="sub">Redirecting you directly to the app…</p>
+    <a id="openBtn" class="btn btn-primary" href="echo://home">Open in ECHO</a>
+    <a id="directBtn" class="btn btn-secondary" href="echo://home">Direct App Link</a>
+    <a id="downloadBtn" class="btn btn-secondary" href="https://github.com/hellogravitagency-maker/ECHO/releases/latest">Download ECHO App</a>
+    <div id="uriPreview" class="code-box">echo://home</div>
+  </div>
+
+  <script>
+    (function () {
+      var rawPath = window.location.pathname || "/";
+      var stripped = rawPath.replace(/^\/ECHO\/?/i, "").replace(/^\/+/, "");
+      var search = window.location.search || "";
+      var parts = stripped.split("/").filter(Boolean);
+      var type = (parts[0] || "home").toLowerCase();
+      var rest = parts.slice(1).join("/");
+
+      var supported = ["playlist", "blend", "track", "artist", "jam", "home", "search", "library", "stats"];
+      if (supported.indexOf(type) === -1) {
+        type = "home";
+        rest = "";
+      }
+
+      var echoPath = type + (rest ? "/" + rest : "") + search;
+      var echoUri = "echo://" + echoPath;
+      var fallbackUrl = "https://github.com/hellogravitagency-maker/ECHO/releases/latest";
+      var intentUri = "intent://" + echoPath + "#Intent;scheme=echo;S.browser_fallback_url=" + encodeURIComponent(fallbackUrl) + ";end";
+
+      function prettySlug(s) {
+        return decodeURIComponent(s || "")
+          .replace(/^blend-you-/i, "Blend: You + ")
+          .replace(/-/g, " ")
+          .replace(/\b\w/g, function (c) { return c.toUpperCase(); })
+          .trim();
+      }
+
+      var eyebrowEl = document.getElementById("eyebrow");
+      var titleEl = document.getElementById("title");
+      var subEl = document.getElementById("subtitle");
+      var openBtn = document.getElementById("openBtn");
+      var directBtn = document.getElementById("directBtn");
+      var uriPreview = document.getElementById("uriPreview");
+
+      if (type === "playlist" && rest) {
+        eyebrowEl.textContent = "ECHO PLAYLIST";
+        titleEl.textContent = prettySlug(rest);
+        subEl.textContent = "Tap below if ECHO didn't open automatically.";
+      } else if (type === "blend" && rest) {
+        eyebrowEl.textContent = "TASTE BLEND INVITE";
+        titleEl.textContent = parts[1] ? ("Blend with " + prettySlug(parts[1])) : "Join Taste Blend";
+        subEl.textContent = "Open in ECHO to match your music taste.";
+      } else if (type === "track" && rest) {
+        eyebrowEl.textContent = "ECHO SONG";
+        titleEl.textContent = "Play Track in ECHO";
+        subEl.textContent = "Tap below to start listening.";
+      } else if (type === "artist" && rest) {
+        eyebrowEl.textContent = "ECHO ARTIST";
+        titleEl.textContent = prettySlug(rest);
+        subEl.textContent = "Open artist page in ECHO.";
+      }
+
+      openBtn.href = intentUri;
+      directBtn.href = echoUri;
+      uriPreview.textContent = echoUri;
+
+      var isAndroid = /Android/i.test(navigator.userAgent || "");
+      if (isAndroid && echoPath !== "home") {
+        setTimeout(function () {
+          window.location.href = echoUri;
+        }, 80);
+      }
+    })();
+  </script>
+</body>
+</html>
