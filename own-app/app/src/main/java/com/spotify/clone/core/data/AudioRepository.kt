@@ -22,6 +22,7 @@ import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.GenreAlbumBuildResult
 import com.spotify.clone.core.recommendation.GenreAlbumCreator
 import com.spotify.clone.core.recommendation.SongUpgradeEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -491,27 +492,31 @@ class AudioRepository(
 
     suspend fun addTrackToPlaylist(track: Track, playlistId: String) = withContext(Dispatchers.IO) {
         database.withTransaction {
-            val existing = trackDao.getTrackById(track.id)
-            trackDao.insertTrack(
-                TrackEntity.fromDomainModel(
-                    track.copy(isFavorite = existing?.isFavorite ?: track.isFavorite),
-                    lastPlayed = existing?.lastPlayedTimestamp ?: 0L
+            addTrackToPlaylistInTx(track, playlistId)
+        }
+    }
+
+    private suspend fun addTrackToPlaylistInTx(track: Track, playlistId: String) {
+        val existing = trackDao.getTrackById(track.id)
+        trackDao.insertTrack(
+            TrackEntity.fromDomainModel(
+                track.copy(isFavorite = existing?.isFavorite ?: track.isFavorite),
+                lastPlayed = existing?.lastPlayedTimestamp ?: 0L
+            )
+        )
+        if (playlistDao.countTrackInPlaylist(playlistId, track.id) == 0) {
+            val nextPos = playlistDao.getMaxPositionForPlaylist(playlistId) + 1
+            playlistDao.addTrackToPlaylist(
+                PlaylistTrackCrossRef(
+                    playlistId = playlistId,
+                    trackId = track.id,
+                    position = nextPos
                 )
             )
-            if (playlistDao.countTrackInPlaylist(playlistId, track.id) == 0) {
-                val nextPos = playlistDao.getMaxPositionForPlaylist(playlistId) + 1
-                playlistDao.addTrackToPlaylist(
-                    PlaylistTrackCrossRef(
-                        playlistId = playlistId,
-                        trackId = track.id,
-                        position = nextPos
-                    )
-                )
-            }
-            val pl = playlistDao.getPlaylistById(playlistId)
-            if (pl != null && pl.coverArtUrl.isBlank() && track.coverArtUrl.isNotBlank()) {
-                playlistDao.updatePlaylistCover(playlistId, track.coverArtUrl)
-            }
+        }
+        val pl = playlistDao.getPlaylistById(playlistId)
+        if (pl != null && pl.coverArtUrl.isBlank() && track.coverArtUrl.isNotBlank()) {
+            playlistDao.updatePlaylistCover(playlistId, track.coverArtUrl)
         }
     }
 
@@ -686,9 +691,11 @@ class AudioRepository(
             coverArtUrl = raw.coverArtUrl,
             ownerName = raw.ownerName
         )
-        playlistDao.insertPlaylist(entity)
-        raw.tracks.forEach { track ->
-            addTrackToPlaylist(track, raw.id)
+        database.withTransaction {
+            playlistDao.insertPlaylist(entity)
+            raw.tracks.forEach { track ->
+                addTrackToPlaylistInTx(track, raw.id)
+            }
         }
         playlistCache[raw.id] = raw
         raw
@@ -758,9 +765,11 @@ class AudioRepository(
             coverArtUrl = result.album.coverArtUrl,
             ownerName = result.album.ownerName
         )
-        playlistDao.insertPlaylist(entity)
-        result.album.tracks.forEach { tr ->
-            addTrackToPlaylist(tr, result.album.id)
+        database.withTransaction {
+            playlistDao.insertPlaylist(entity)
+            result.album.tracks.forEach { tr ->
+                addTrackToPlaylistInTx(tr, result.album.id)
+            }
         }
         playlistCache[result.album.id] = result.album
         result
@@ -836,11 +845,14 @@ class AudioRepository(
 
         val isRoomEntity = playlistDao.getPlaylistById(playlistId) != null
         if (isRoomEntity) {
-            additionalTracks.forEach { track ->
-                addTrackToPlaylist(track, playlistId)
-            }
-            if (updated.description.isNotBlank()) {
-                playlistDao.updatePlaylistDetails(playlistId, updated.name, updated.description)
+            database.withTransaction {
+                playlistDao.clearPlaylistTracks(playlistId)
+                updated.tracks.forEach { track ->
+                    addTrackToPlaylistInTx(track, playlistId)
+                }
+                if (updated.description.isNotBlank()) {
+                    playlistDao.updatePlaylistDetails(playlistId, updated.name, updated.description)
+                }
             }
         }
         playlistCache[playlistId] = updated
@@ -858,7 +870,7 @@ class AudioRepository(
             album
         }
         val synced = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(hydrated, reorderByFlow = false)
-        val stableId = "album_custom_saved_${kotlin.math.abs(synced.name.lowercase().hashCode())}"
+        val stableId = "album_custom_saved_${synced.name.lowercase().hashCode().toLong() and 0x7FFFFFFFL}"
         val saved = synced.copy(id = stableId)
         val entity = PlaylistEntity(
             id = saved.id,
@@ -870,9 +882,9 @@ class AudioRepository(
         database.withTransaction {
             playlistDao.insertPlaylist(entity)
             playlistDao.clearPlaylistTracks(saved.id)
-        }
-        saved.tracks.forEach { track ->
-            addTrackToPlaylist(track, saved.id)
+            saved.tracks.forEach { track ->
+                addTrackToPlaylistInTx(track, saved.id)
+            }
         }
         playlistCache[saved.id] = saved
         saved
@@ -973,11 +985,14 @@ class AudioRepository(
                         )
                     }
                 }
+                cachedLocalTracks = localTracks
+                lastLocalScanMs = System.currentTimeMillis()
+                localTracks
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
+                cached ?: emptyList()
             }
-            cachedLocalTracks = localTracks
-            lastLocalScanMs = System.currentTimeMillis()
-            localTracks
         }
     }
 
@@ -1115,6 +1130,14 @@ class AudioRepository(
 
         fun forceInvalidateHomeCache() {
             cachedHomePlaylists = null
+        }
+
+        fun clearAllCaches() {
+            cachedHomePlaylists = null
+            cachedHomeDateKey = null
+            playlistCache.clear()
+            cachedLocalTracks = null
+            lastLocalScanMs = 0L
         }
 
         fun registerGeneratedPlaylists(playlists: List<Playlist>) {

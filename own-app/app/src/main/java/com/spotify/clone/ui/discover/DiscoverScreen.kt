@@ -55,9 +55,12 @@ import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.AiDjBottomSheet
 import com.spotify.clone.ui.components.TasteBlendBottomSheet
+import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -97,24 +100,41 @@ fun DiscoverScreen(
     var showBlendSheet by remember { mutableStateOf(false) }
     var aiDjState by remember { mutableStateOf(AiDjState()) }
     var activeBlend by remember { mutableStateOf<TasteMatchResult?>(null) }
-    var engineJob by remember { mutableStateOf<Job?>(null) }
+    var djJob by remember { mutableStateOf<Job?>(null) }
+    var blendJob by remember { mutableStateOf<Job?>(null) }
+    var optionsTrack by remember { mutableStateOf<Track?>(null) }
 
     LaunchedEffect(Unit) {
         EchoAiDjEngine.initTts(context)
-        freshTracks = orDefault(emptyList()) { repository.getBestNewSongs() }.take(10)
-        mostPlayedTracks = orDefault(emptyList()) { repository.getMostPlayedChart(limit = 10) }
-        favoriteTracks = orDefault(emptyList()) { repository.getFavoriteTracks().first() }
-        recentTracks = orDefault(emptyList()) { repository.getRecentlyPlayedTracks().first() }
+        launch {
+            repository.getFavoriteTracks().collect { favoriteTracks = it }
+        }
+        coroutineScope {
+            val freshDef = async { orDefault(emptyList()) { repository.getBestNewSongs() }.take(10) }
+            val topDef = async { orDefault(emptyList()) { repository.getMostPlayedChart(limit = 10) } }
+            val recentDef = async { orDefault(emptyList()) { repository.getRecentlyPlayedTracks().first() } }
+            freshTracks = freshDef.await()
+            mostPlayedTracks = topDef.await()
+            recentTracks = recentDef.await()
+        }
     }
 
-    val combinedPool = remember(freshTracks, mostPlayedTracks, favoriteTracks, recentTracks) {
-        (freshTracks + mostPlayedTracks + favoriteTracks + recentTracks).distinctBy { it.id }
+    val favIds = remember(favoriteTracks) { favoriteTracks.mapTo(HashSet()) { it.id } }
+    val syncedMostPlayed = remember(mostPlayedTracks, favIds) {
+        mostPlayedTracks.map { t -> val f = t.id in favIds; if (t.isFavorite == f) t else t.copy(isFavorite = f) }
+    }
+    val syncedFresh = remember(freshTracks, favIds) {
+        freshTracks.map { t -> val f = t.id in favIds; if (t.isFavorite == f) t else t.copy(isFavorite = f) }
+    }
+
+    val combinedPool = remember(syncedFresh, syncedMostPlayed, favoriteTracks, recentTracks) {
+        (syncedFresh + syncedMostPlayed + favoriteTracks + recentTracks).distinctBy { it.id }
     }
 
     // The engines run only when their sheet asks for a result, off the main thread, newest request wins.
     fun rebuildDj(persona: DjPersona, prompt: String, speakFirst: Boolean = false) {
-        engineJob?.cancel()
-        engineJob = scope.launch {
+        djJob?.cancel()
+        djJob = scope.launch {
             val segments = EchoAiDjEngine.buildDjSessionAsync(
                 persona = persona,
                 userName = UserProfileManager.userName.value,
@@ -131,8 +151,8 @@ fun DiscoverScreen(
     }
 
     fun computeBlend(partnerName: String, vector: FloatArray) {
-        engineJob?.cancel()
-        engineJob = scope.launch {
+        blendJob?.cancel()
+        blendJob = scope.launch {
             activeBlend = TasteBlendEngine.computeBlendAsync(
                 partnerName = partnerName,
                 partnerVector = vector,
@@ -164,20 +184,22 @@ fun DiscoverScreen(
                 top = topInset,
                 bottom = LocalMiniPlayerScrollClearance.current + safeDrawingBottomPadding() + s.s6,
             ),
-            verticalArrangement = Arrangement.spacedBy(s.sectionGap)
         ) {
             item(key = "disc_title") {
-                Text(
-                    text = "Discover",
-                    style = Echo.type.largeTitle,
-                    color = Echo.colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = s.screenMargin)
-                        .semantics { heading() },
-                )
+                androidx.compose.foundation.layout.Column {
+                    Text(
+                        text = "Discover",
+                        style = Echo.type.largeTitle,
+                        color = Echo.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = s.screenMargin)
+                            .semantics { heading() },
+                    )
+                    Spacer(Modifier.height(s.sectionGap))
+                }
             }
 
             item(key = "disc_hub") {
@@ -201,34 +223,40 @@ fun DiscoverScreen(
                 }
             }
 
-            if (mostPlayedTracks.isNotEmpty()) {
+            if (syncedMostPlayed.isNotEmpty()) {
                 item(key = "disc_most_played") {
-                    EchoShelfHeader(title = "Most Played")
-                    Spacer(Modifier.height(s.sectionHeaderGap))
+                    androidx.compose.foundation.layout.Column {
+                        Spacer(Modifier.height(s.sectionGap))
+                        EchoShelfHeader(title = "Most Played")
+                        Spacer(Modifier.height(s.sectionHeaderGap))
+                    }
                 }
-                items(mostPlayedTracks, key = { "disc_top_${it.id}" }) { track ->
+                items(syncedMostPlayed, key = { "disc_top_${it.id}" }) { track ->
                     EchoTrackRow(
                         track = track,
                         isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
-                        onClick = { musicController.playTrack(track, mostPlayedTracks) },
-                        onMore = { musicController.playNext(track) },
+                        onClick = { musicController.playTrack(track, syncedMostPlayed) },
+                        onMore = { optionsTrack = track },
                         onSwipeQueue = { musicController.playNext(track) },
                         onSwipeFavorite = { musicController.toggleFavorite(track) }
                     )
                 }
             }
 
-            if (freshTracks.isNotEmpty()) {
+            if (syncedFresh.isNotEmpty()) {
                 item(key = "disc_fresh") {
-                    EchoShelfHeader(title = "Fresh Releases")
-                    Spacer(Modifier.height(s.sectionHeaderGap))
+                    androidx.compose.foundation.layout.Column {
+                        Spacer(Modifier.height(s.sectionGap))
+                        EchoShelfHeader(title = "Fresh Releases")
+                        Spacer(Modifier.height(s.sectionHeaderGap))
+                    }
                 }
-                items(freshTracks, key = { "disc_${it.id}" }) { track ->
+                items(syncedFresh, key = { "disc_${it.id}" }) { track ->
                     EchoTrackRow(
                         track = track,
                         isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
-                        onClick = { musicController.playTrack(track, freshTracks) },
-                        onMore = { musicController.playNext(track) },
+                        onClick = { musicController.playTrack(track, syncedFresh) },
+                        onMore = { optionsTrack = track },
                         onSwipeQueue = { musicController.playNext(track) },
                         onSwipeFavorite = { musicController.toggleFavorite(track) }
                     )
@@ -297,6 +325,14 @@ fun DiscoverScreen(
                 }
             },
             onDismiss = { showBlendSheet = false }
+        )
+    }
+
+    optionsTrack?.let { selected ->
+        TrackOptionsBottomSheet(
+            track = selected,
+            musicController = musicController,
+            onDismiss = { optionsTrack = null },
         )
     }
 }

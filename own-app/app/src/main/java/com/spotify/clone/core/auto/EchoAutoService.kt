@@ -2,11 +2,14 @@ package com.spotify.clone.core.auto
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
@@ -17,6 +20,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.spotify.clone.MainActivity
 import com.spotify.clone.core.player.MusicController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,6 +58,50 @@ class EchoAutoService : MediaLibraryService() {
         backingPlayer = exoPlayer
 
         val forwardingPlayer = object : ForwardingPlayer(exoPlayer) {
+            override fun getPlaybackState(): Int {
+                val st = musicController.playbackState.value
+                return when {
+                    st.isLoading -> Player.STATE_BUFFERING
+                    st.currentTrack != null -> Player.STATE_READY
+                    else -> Player.STATE_IDLE
+                }
+            }
+
+            override fun isPlaying(): Boolean = musicController.playbackState.value.isPlaying
+
+            override fun getPlayWhenReady(): Boolean = musicController.playbackState.value.isPlaying
+
+            override fun getCurrentPosition(): Long =
+                musicController.positionState.value.currentPositionMs.coerceAtLeast(0L)
+
+            override fun getDuration(): Long =
+                musicController.positionState.value.durationMs.takeIf { it > 0L }
+                    ?: musicController.playbackState.value.currentTrack?.durationMs?.takeIf { it > 0L }
+                    ?: C.TIME_UNSET
+
+            override fun getMediaMetadata(): MediaMetadata {
+                val track = musicController.playbackState.value.currentTrack
+                    ?: return super.getMediaMetadata()
+                return MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artistName)
+                    .setAlbumTitle(track.albumName)
+                    .apply {
+                        if (track.coverArtUrl.isNotBlank()) {
+                            runCatching { setArtworkUri(Uri.parse(track.coverArtUrl)) }
+                        }
+                    }
+                    .build()
+            }
+
+            override fun getCurrentMediaItem(): MediaItem? {
+                val track = musicController.playbackState.value.currentTrack ?: return null
+                return MediaItem.Builder()
+                    .setMediaId(track.id)
+                    .setMediaMetadata(getMediaMetadata())
+                    .build()
+            }
+
             override fun play() {
                 if (!musicController.playbackState.value.isPlaying) {
                     musicController.togglePlayPause()
@@ -126,10 +174,20 @@ class EchoAutoService : MediaLibraryService() {
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-            serviceScope.launch(Dispatchers.IO) {
-                val items = runCatching { mediaLibrary.getChildren(parentId) }
-                    .getOrDefault(emptyList())
-                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+            val job = serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val items = mediaLibrary.getChildren(parentId)
+                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+                } catch (_: CancellationException) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (_: Exception) {
+                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                }
+            }
+            job.invokeOnCompletion { cause ->
+                if (cause != null && !future.isDone) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                }
             }
             return future
         }
@@ -140,12 +198,23 @@ class EchoAutoService : MediaLibraryService() {
             mediaId: String
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val future = SettableFuture.create<LibraryResult<MediaItem>>()
-            serviceScope.launch(Dispatchers.IO) {
-                val item = runCatching { mediaLibrary.resolveItem(mediaId) }.getOrNull()
-                if (item != null) {
-                    future.set(LibraryResult.ofItem(item, null))
-                } else {
+            val job = serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val item = mediaLibrary.resolveItem(mediaId)
+                    if (item != null) {
+                        future.set(LibraryResult.ofItem(item, null))
+                    } else {
+                        future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                    }
+                } catch (_: CancellationException) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (_: Exception) {
                     future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                }
+            }
+            job.invokeOnCompletion { cause ->
+                if (cause != null && !future.isDone) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
                 }
             }
             return future
@@ -158,10 +227,21 @@ class EchoAutoService : MediaLibraryService() {
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<Void>> {
             val future = SettableFuture.create<LibraryResult<Void>>()
-            serviceScope.launch(Dispatchers.IO) {
-                val results = runCatching { mediaLibrary.search(query) }.getOrDefault(emptyList())
-                session.notifySearchResultChanged(browser, query, results.size, params)
-                future.set(LibraryResult.ofVoid())
+            val job = serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val results = mediaLibrary.search(query)
+                    session.notifySearchResultChanged(browser, query, results.size, params)
+                    future.set(LibraryResult.ofVoid())
+                } catch (_: CancellationException) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (_: Exception) {
+                    future.set(LibraryResult.ofVoid())
+                }
+            }
+            job.invokeOnCompletion { cause ->
+                if (cause != null && !future.isDone) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                }
             }
             return future
         }
@@ -175,9 +255,20 @@ class EchoAutoService : MediaLibraryService() {
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
-            serviceScope.launch(Dispatchers.IO) {
-                val results = runCatching { mediaLibrary.search(query) }.getOrDefault(emptyList())
-                future.set(LibraryResult.ofItemList(ImmutableList.copyOf(results), params))
+            val job = serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val results = mediaLibrary.search(query)
+                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(results), params))
+                } catch (_: CancellationException) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (_: Exception) {
+                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                }
+            }
+            job.invokeOnCompletion { cause ->
+                if (cause != null && !future.isDone) {
+                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                }
             }
             return future
         }
@@ -190,15 +281,21 @@ class EchoAutoService : MediaLibraryService() {
             val future = SettableFuture.create<MutableList<MediaItem>>()
             val firstId = mediaItems.firstOrNull()?.mediaId
             if (!firstId.isNullOrBlank()) {
-                serviceScope.launch(Dispatchers.IO) {
-                    val resolved = mediaLibrary.resolveTrackAndQueue(firstId)
-                    if (resolved != null) {
-                        val (track, queue) = resolved
-                        serviceScope.launch(Dispatchers.Main) {
-                            musicController.playTrack(track, queue)
+                val job = serviceScope.launch(Dispatchers.IO) {
+                    try {
+                        val resolved = mediaLibrary.resolveTrackAndQueue(firstId)
+                        if (resolved != null) {
+                            val (track, queue) = resolved
+                            serviceScope.launch(Dispatchers.Main) {
+                                musicController.playTrack(track, queue)
+                            }
                         }
+                    } finally {
+                        if (!future.isDone) future.set(mediaItems)
                     }
-                    future.set(mediaItems)
+                }
+                job.invokeOnCompletion {
+                    if (!future.isDone) future.set(mediaItems)
                 }
             } else {
                 future.set(mediaItems)

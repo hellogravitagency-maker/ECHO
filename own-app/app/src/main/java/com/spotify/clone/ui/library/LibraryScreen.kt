@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -396,6 +397,7 @@ fun LibraryScreen(
             actions = {
                 EchoIconButton(Icons.Filled.Search, "Search library", { viewModel.dispatch(LibraryEvent.SetSearchVisible(!state.isSearchVisible)) }, EchoIconButtonStyle.Tinted)
                 EchoIconButton(Icons.Filled.Add, "Create", { showCreateSheet = true }, EchoIconButtonStyle.Tinted)
+                EchoIconButton(Icons.Outlined.Settings, "Settings", onSettingsClick, EchoIconButtonStyle.Tinted)
             },
         ) { padding ->
             LazyColumn(
@@ -858,10 +860,13 @@ fun LibraryScreen(
             onDismiss = { selectedPodcastShow = null },
             onToggleSubscribe = { PodcastProgressStore.toggleSubscribe(show.id) },
             onEpisode = { ep ->
+                val epTracks = show.episodes.map { PodcastCatalog.episodeToTrack(show, it) }
+                val idx = show.episodes.indexOfFirst { it.id == ep.id }.coerceAtLeast(0)
+                val target = epTracks.getOrNull(idx) ?: PodcastCatalog.episodeToTrack(show, ep)
                 val prog = podcastProgressMap[ep.id]
-                val nextPos = ((prog?.positionMs ?: 0L) + 5 * 60_000L).coerceAtMost(ep.durationMs)
-                PodcastProgressStore.updateProgress(ep.id, nextPos, ep.durationMs)
-                toast("Resuming ${ep.title}")
+                val resumePos = (prog?.positionMs ?: 0L).takeIf { prog?.isCompleted != true } ?: 0L
+                musicController.playTrack(target, epTracks.ifEmpty { listOf(target) }, startPositionMs = resumePos)
+                selectedPodcastShow = null
             },
         )
     }

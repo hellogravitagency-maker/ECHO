@@ -98,10 +98,10 @@ fun HomeSectionsScreen(
                                         onCheckedChange = { HomeSectionsManager.toggleSectionVisibility(section.id) },
                                         colors = SwitchDefaults.colors(
                                             checkedTrackColor = c.accent,
-                                            checkedThumbColor = c.onArt,
+                                            checkedThumbColor = c.onAccent,
                                             checkedBorderColor = Color.Transparent,
-                                            uncheckedTrackColor = c.separatorOpaque,
-                                            uncheckedThumbColor = c.onArt,
+                                            uncheckedTrackColor = if (c.isDark) c.fillPressed else c.textTertiary.copy(alpha = 0.45f),
+                                            uncheckedThumbColor = Color.White,
                                             uncheckedBorderColor = Color.Transparent,
                                         ),
                                     )

@@ -104,7 +104,8 @@ object TasteBlendEngine {
         catalogPool: List<Track>
     ): TasteMatchResult {
         val userVec = buildUserVector(favorites, recentlyPlayed)
-        val cos = EchoTasteMlModel.cosineSimilarity(userVec, normalize(partnerVector))
+        val normPartner = normalize(partnerVector)
+        val cos = EchoTasteMlModel.cosineSimilarity(userVec, normPartner)
         val matchPercent = (cos.coerceIn(0f, 1f) * 100f).roundToInt()
         val tier = when {
             matchPercent >= 88 -> TasteMatchTier.VERY_HIGH
@@ -115,7 +116,7 @@ object TasteBlendEngine {
 
         // Midpoint centroid vector between User and Partner
         val midpoint = FloatArray(EchoTasteMlModel.EMBEDDING_DIM) { i ->
-            (userVec[i] + partnerVector.getOrElse(i) { 0f }) * 0.5f
+            (userVec[i] + normPartner.getOrElse(i) { 0f }) * 0.5f
         }
         val normMid = normalize(midpoint)
 
@@ -127,7 +128,7 @@ object TasteBlendEngine {
             val v = EchoTasteMlModel.embedTrack(track)
             val simMid = EchoTasteMlModel.cosineSimilarity(v, normMid)
             val simUser = EchoTasteMlModel.cosineSimilarity(v, userVec)
-            val simPartner = EchoTasteMlModel.cosineSimilarity(v, partnerVector)
+            val simPartner = EchoTasteMlModel.cosineSimilarity(v, normPartner)
             // Balance tracks that sit near BOTH listeners (high midpoint, low imbalance)
             val balance = 1f - kotlin.math.abs(simUser - simPartner) * 0.5f
             track to (simMid * 0.65f + balance * 0.35f)

@@ -384,6 +384,7 @@ fun EchoAlert(
     onConfirm: () -> Unit,
     dismissLabel: String? = "Cancel",
     destructive: Boolean = false,
+    confirmEnabled: Boolean = true,
     content: (@Composable () -> Unit)? = null,
 ) {
     val c = Echo.colors
@@ -395,6 +396,7 @@ fun EchoAlert(
                 onConfirm,
                 style = if (destructive) EchoButtonStyle.Destructive else EchoButtonStyle.Plain,
                 size = EchoButtonSize.Compact,
+                enabled = confirmEnabled,
             )
         },
         dismissButton = dismissLabel?.let { label ->

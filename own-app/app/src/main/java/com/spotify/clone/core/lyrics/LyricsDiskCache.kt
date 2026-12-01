@@ -27,11 +27,12 @@ class LyricsDiskCache(
     private val negativeTtlMs: Long = DEFAULT_NEGATIVE_TTL_MS,
     private val nowMs: () -> Long = System::currentTimeMillis
 ) {
+    private val lock = Any()
 
-    fun read(key: String): LyricsDoc? {
+    fun read(key: String): LyricsDoc? = synchronized(lock) {
         val f = file(key, ".lyr")
-        if (!f.isFile) return null
-        return try {
+        if (!f.isFile) return@synchronized null
+        try {
             DataInputStream(BufferedInputStream(GZIPInputStream(FileInputStream(f)))).use { readDoc(it) }
                 ?.also { f.setLastModified(nowMs()) }
         } catch (e: Exception) {
@@ -42,26 +43,30 @@ class LyricsDiskCache(
 
     fun write(key: String, doc: LyricsDoc) {
         if (doc.isEmpty) return
-        try {
-            dir.mkdirs()
-            val target = file(key, ".lyr")
-            val tmp = File(dir, target.name + ".tmp")
-            DataOutputStream(BufferedOutputStream(GZIPOutputStream(FileOutputStream(tmp)))).use { writeDoc(it, doc) }
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) tmp.delete()
+        synchronized(lock) {
+            var tmp: File? = null
+            try {
+                dir.mkdirs()
+                val target = file(key, ".lyr")
+                tmp = File.createTempFile(target.name, ".tmp", dir)
+                DataOutputStream(BufferedOutputStream(GZIPOutputStream(FileOutputStream(tmp)))).use { writeDoc(it, doc) }
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) tmp.delete()
+                }
+                file(key, ".neg").delete()
+                trim()
+            } catch (e: Exception) {
+                tmp?.delete()
+                // Cache is best effort; a failed write only costs one refetch.
             }
-            file(key, ".neg").delete()
-            trim()
-        } catch (e: Exception) {
-            // Cache is best effort; a failed write only costs one refetch.
         }
     }
 
-    fun isNegative(key: String): Boolean {
+    fun isNegative(key: String): Boolean = synchronized(lock) {
         val f = file(key, ".neg")
-        if (!f.isFile) return false
-        return try {
+        if (!f.isFile) return@synchronized false
+        try {
             val expiry = DataInputStream(FileInputStream(f)).use { it.readLong() }
             if (nowMs() < expiry) true else { f.delete(); false }
         } catch (e: Exception) {
@@ -71,21 +76,27 @@ class LyricsDiskCache(
     }
 
     fun writeNegative(key: String) {
-        try {
-            dir.mkdirs()
-            DataOutputStream(FileOutputStream(file(key, ".neg"))).use { it.writeLong(nowMs() + negativeTtlMs) }
-        } catch (e: Exception) {
-            // best effort
+        synchronized(lock) {
+            try {
+                dir.mkdirs()
+                DataOutputStream(FileOutputStream(file(key, ".neg"))).use { it.writeLong(nowMs() + negativeTtlMs) }
+            } catch (e: Exception) {
+                // best effort
+            }
         }
     }
 
     fun remove(key: String) {
-        file(key, ".lyr").delete()
-        file(key, ".neg").delete()
+        synchronized(lock) {
+            file(key, ".lyr").delete()
+            file(key, ".neg").delete()
+        }
     }
 
     fun clear() {
-        dir.listFiles()?.forEach { it.delete() }
+        synchronized(lock) {
+            dir.listFiles()?.forEach { it.delete() }
+        }
     }
 
     private fun file(key: String, ext: String) = File(dir, sha1(key) + ext)

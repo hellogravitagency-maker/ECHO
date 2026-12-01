@@ -40,7 +40,7 @@ fun PredictiveBackScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    backgroundColor: Color = Echo.colors.bg,
+    backgroundColor: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
     val isReducedMotion = LocalReducedMotion.current

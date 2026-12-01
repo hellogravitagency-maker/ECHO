@@ -72,6 +72,7 @@ class LoudnessNormalizer : BaseAudioProcessor() {
     private var smoothedGainLinear: Double = 1.0
     private var gainAlpha: Double = 0.0005
     private var meterSampleCounter: Int = 0
+    private var frameScratch: DoubleArray = DoubleArray(2)
 
     fun setNormalizationEnabled(enabled: Boolean) {
         normalizationEnabled = enabled
@@ -85,9 +86,10 @@ class LoudnessNormalizer : BaseAudioProcessor() {
     fun setMode(mode: LoudnessMode) {
         _mode.value = mode
         DspPreferences.setLoudnessMode(mode.name)
+        val effectiveMode = if (normalizationEnabled) mode else LoudnessMode.OFF
         SignalPathInspector.refreshStages(
-            loudnessMode = mode.name,
-            loudnessDetail = if (mode == LoudnessMode.OFF) "Bypassed" else "${_targetLufs.value} LUFS (${mode.name})"
+            loudnessMode = effectiveMode.name,
+            loudnessDetail = if (effectiveMode == LoudnessMode.OFF) "Bypassed" else "${_targetLufs.value} LUFS (${effectiveMode.name})"
         )
     }
 
@@ -113,9 +115,10 @@ class LoudnessNormalizer : BaseAudioProcessor() {
         _mode.value = mode
         _preampDb.value = DspPreferences.loudnessPreampDb.value
         _targetLufs.value = DspPreferences.loudnessTargetLufs.value
+        val effectiveMode = if (normalizationEnabled) mode else LoudnessMode.OFF
         SignalPathInspector.refreshStages(
-            loudnessMode = mode.name,
-            loudnessDetail = if (mode == LoudnessMode.OFF) "Bypassed" else "${_targetLufs.value} LUFS (${mode.name})"
+            loudnessMode = effectiveMode.name,
+            loudnessDetail = if (effectiveMode == LoudnessMode.OFF) "Bypassed" else "${_targetLufs.value} LUFS (${effectiveMode.name})"
         )
     }
 
@@ -134,6 +137,9 @@ class LoudnessNormalizer : BaseAudioProcessor() {
         kShelfZ2 = DoubleArray(channelCount)
         kHpZ1 = DoubleArray(channelCount)
         kHpZ2 = DoubleArray(channelCount)
+        if (frameScratch.size != channelCount) {
+            frameScratch = DoubleArray(channelCount)
+        }
 
         // ~400ms loudness integration window and ~250ms gain smoothing
         energyAlpha = 1.0 - exp(-1.0 / (0.400 * sampleRate))
@@ -172,9 +178,9 @@ class LoudnessNormalizer : BaseAudioProcessor() {
         val bytesPerFrame = (if (isFloat) 4 else 2) * chCount
         val frameCount = remaining / bytesPerFrame
         val targetLufs = _targetLufs.value.toDouble()
+        val frameSamples = if (frameScratch.size >= chCount) frameScratch else DoubleArray(chCount).also { frameScratch = it }
 
         for (frame in 0 until frameCount) {
-            val frameSamples = DoubleArray(chCount)
             var frameKWeightedSq = 0.0
 
             for (ch in 0 until chCount) {
@@ -215,8 +221,11 @@ class LoudnessNormalizer : BaseAudioProcessor() {
                 meterSampleCounter++
                 if (meterSampleCounter >= sampleRate / 10) {
                     meterSampleCounter = 0
-                    _measuredLufs.value = lufs.toFloat()
-                    _appliedGainDb.value = (20.0 * (ln(smoothedGainLinear.coerceAtLeast(1e-6)) / ln(10.0))).toFloat()
+                    val lufsF = lufs.toFloat()
+                    val gainDbF = (20.0 * (ln(smoothedGainLinear.coerceAtLeast(1e-6)) / ln(10.0))).toFloat()
+                    _measuredLufs.value = lufsF
+                    _appliedGainDb.value = gainDbF
+                    SignalPathInspector.updateLoudnessTelemetry(lufsF, gainDbF)
                 }
                 smoothedGainLinear
             }
@@ -245,6 +254,8 @@ class LoudnessNormalizer : BaseAudioProcessor() {
         kShelfZ2 = DoubleArray(channelCount)
         kHpZ1 = DoubleArray(channelCount)
         kHpZ2 = DoubleArray(channelCount)
+        meanSquareEnergy = 10.0.pow((_targetLufs.value + 0.691) / 10.0)
         smoothedGainLinear = 1.0
+        meterSampleCounter = 0
     }
 }

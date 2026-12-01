@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -33,13 +34,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 import com.spotify.clone.core.notifications.EchoNotificationManager
@@ -105,6 +111,8 @@ class MusicRecognitionService(private val context: Context) {
     private val historyStore = RecognitionHistoryStore(appContext)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    private val sessionMutex = Mutex()
+    private val sessionGeneration = AtomicLong(0L)
     private var activeJob: Job? = null
     private var streamResolveJob: Job? = null
     private var activeProjection: MediaProjection? = null
@@ -142,18 +150,25 @@ class MusicRecognitionService(private val context: Context) {
             )
             return
         }
-        cancelInternal(resetState = false)
+        val gen = sessionGeneration.incrementAndGet()
+        val prevJob = prepareNewSession(resetState = false, stopCaptureService = true)
         val initialSource = if (isHeadphoneConnected()) {
             RecognitionAudioSource.HEADPHONES
         } else {
             RecognitionAudioSource.MICROPHONE
         }
         activeJob = scope.launch {
-            runListenAndFindPipeline(
-                maxDurationMs = durationMs.coerceIn(MIN_WINDOW_MS + 1_000L, MAX_LISTEN_MS),
-                mediaProjection = null,
-                initialSource = initialSource
-            )
+            withTimeoutOrNull(1_500L) { prevJob?.join() }
+            if (sessionGeneration.get() != gen) return@launch
+            sessionMutex.withLock {
+                if (sessionGeneration.get() != gen) return@withLock
+                runListenAndFindPipeline(
+                    maxDurationMs = durationMs.coerceIn(MIN_WINDOW_MS + 1_000L, MAX_LISTEN_MS),
+                    mediaProjection = null,
+                    initialSource = initialSource,
+                    generation = gen
+                )
+            }
         }
     }
 
@@ -162,55 +177,75 @@ class MusicRecognitionService(private val context: Context) {
      * Falls back automatically to the device microphone if projection setup fails.
      */
     fun startInternalPlaybackCapture(resultCode: Int, data: Intent, durationMs: Long = MAX_LISTEN_MS) {
-        cancelInternal(resetState = false)
-        AudioPlaybackCaptureService.stop(appContext)
+        val gen = sessionGeneration.incrementAndGet()
+        val prevJob = prepareNewSession(resetState = false, stopCaptureService = true)
         _state.value = RecognitionState.Listening(audioSource = RecognitionAudioSource.INTERNAL)
 
         activeJob = scope.launch {
-            var projection: MediaProjection? = null
-            try {
-                ContextCompat.startForegroundService(
-                    appContext,
-                    Intent(appContext, AudioPlaybackCaptureService::class.java)
-                )
-                val ready = withTimeoutOrNull(3_000L) {
-                    AudioPlaybackCaptureService.isForegroundReady.first { it }
-                } == true
-                if (ready) {
-                    val mgr = appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                    projection = runCatching { mgr?.getMediaProjection(resultCode, data) }.getOrNull()
-                }
-            } catch (_: Exception) {
-                projection = null
-            }
-
-            if (projection == null) {
-                AudioPlaybackCaptureService.stop(appContext)
-                if (!hasMicrophonePermission()) {
-                    _state.value = RecognitionState.Error(
-                        message = "Device audio capture unavailable and microphone permission is missing.",
-                        isPermissionError = true
+            withTimeoutOrNull(1_500L) { prevJob?.join() }
+            if (sessionGeneration.get() != gen) return@launch
+            sessionMutex.withLock {
+                if (sessionGeneration.get() != gen) return@withLock
+                var projection: MediaProjection? = null
+                try {
+                    ContextCompat.startForegroundService(
+                        appContext,
+                        Intent(appContext, AudioPlaybackCaptureService::class.java)
                     )
-                    return@launch
+                    val ready = withTimeoutOrNull(3_000L) {
+                        combine(
+                            AudioPlaybackCaptureService.isForegroundReady,
+                            AudioPlaybackCaptureService.foregroundStartFailed
+                        ) { readyFlag, failedFlag -> readyFlag to failedFlag }
+                            .first { (readyFlag, failedFlag) -> readyFlag || failedFlag }
+                            .first
+                    } == true
+                    if (ready && sessionGeneration.get() == gen) {
+                        val mgr = appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                        projection = runCatching { mgr?.getMediaProjection(resultCode, data) }.getOrNull()
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    projection = null
                 }
+
+                if (sessionGeneration.get() != gen) {
+                    runCatching { projection?.stop() }
+                    AudioPlaybackCaptureService.stop(appContext)
+                    return@withLock
+                }
+
+                if (projection == null) {
+                    AudioPlaybackCaptureService.stop(appContext)
+                    if (!hasMicrophonePermission()) {
+                        _state.value = RecognitionState.Error(
+                            message = "Device audio capture unavailable and microphone permission is missing.",
+                            isPermissionError = true
+                        )
+                        return@withLock
+                    }
+                    runListenAndFindPipeline(
+                        maxDurationMs = durationMs.coerceIn(MIN_WINDOW_MS + 1_000L, MAX_LISTEN_MS),
+                        mediaProjection = null,
+                        initialSource = if (isHeadphoneConnected()) {
+                            RecognitionAudioSource.HEADPHONES
+                        } else {
+                            RecognitionAudioSource.MICROPHONE
+                        },
+                        generation = gen
+                    )
+                    return@withLock
+                }
+
+                activeProjection = projection
                 runListenAndFindPipeline(
                     maxDurationMs = durationMs.coerceIn(MIN_WINDOW_MS + 1_000L, MAX_LISTEN_MS),
-                    mediaProjection = null,
-                    initialSource = if (isHeadphoneConnected()) {
-                        RecognitionAudioSource.HEADPHONES
-                    } else {
-                        RecognitionAudioSource.MICROPHONE
-                    }
+                    mediaProjection = projection,
+                    initialSource = RecognitionAudioSource.INTERNAL,
+                    generation = gen
                 )
-                return@launch
             }
-
-            activeProjection = projection
-            runListenAndFindPipeline(
-                maxDurationMs = durationMs.coerceIn(MIN_WINDOW_MS + 1_000L, MAX_LISTEN_MS),
-                mediaProjection = projection,
-                initialSource = RecognitionAudioSource.INTERNAL
-            )
         }
     }
 
@@ -223,64 +258,90 @@ class MusicRecognitionService(private val context: Context) {
             _pendingCount.value = 0
             return
         }
-        cancelInternal(resetState = false)
+        val gen = sessionGeneration.incrementAndGet()
+        val prevJob = prepareNewSession(resetState = false, stopCaptureService = true)
         activeJob = scope.launch {
-            _state.value = RecognitionState.Matching(attemptCount = 1, audioSource = pending.first().audioSource)
-            var lastNetworkError: Exception? = null
-            for (item in pending) {
-                try {
-                    when (val outcome = client.recognizeStep(item.signatureUri, item.sampleMs, item.audioSource, item.tagId)) {
-                        is TagMatchOutcome.Match -> {
-                            pendingStore.remove(item.tagId)
-                            _pendingCount.value = pendingStore.count()
-                            emitMatchedSong(outcome.song, item.audioSource)
-                            return@launch
+            withTimeoutOrNull(1_500L) { prevJob?.join() }
+            if (sessionGeneration.get() != gen) return@launch
+            sessionMutex.withLock {
+                if (sessionGeneration.get() != gen) return@withLock
+                _state.value = RecognitionState.Matching(attemptCount = 1, audioSource = pending.first().audioSource)
+                var lastNetworkError: Exception? = null
+                var matchedAny = false
+                for (item in pending) {
+                    if (!isActive || sessionGeneration.get() != gen) break
+                    try {
+                        var outcome = client.recognizeStep(item.signatureUri, item.sampleMs, item.audioSource, item.tagId)
+                        if (outcome is TagMatchOutcome.Retry) {
+                            delay(outcome.retryInMs.coerceIn(400L, 2_000L))
+                            outcome = client.recognizeStep(item.signatureUri, item.sampleMs, item.audioSource, item.tagId)
                         }
-                        TagMatchOutcome.NoMatch, is TagMatchOutcome.Retry -> {
-                            pendingStore.remove(item.tagId)
+                        when (outcome) {
+                            is TagMatchOutcome.Match -> {
+                                pendingStore.remove(item.tagId)
+                                _pendingCount.value = pendingStore.count()
+                                if (!matchedAny) {
+                                    matchedAny = true
+                                    emitMatchedSong(outcome.song, item.audioSource)
+                                }
+                            }
+                            TagMatchOutcome.NoMatch -> {
+                                pendingStore.remove(item.tagId)
+                            }
+                            is TagMatchOutcome.Retry -> {
+                                // Retain queued item so the user can retry again later.
+                            }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        lastNetworkError = e
                     }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    lastNetworkError = e
                 }
-            }
-            _pendingCount.value = pendingStore.count()
-            _state.value = if (lastNetworkError != null) {
-                RecognitionState.Error(
-                    message = "Still offline or unreachable. ${pendingStore.count()} clip(s) kept for retry.",
-                    savedOffline = pendingStore.count() > 0
-                )
-            } else {
-                RecognitionState.NoMatch
+                _pendingCount.value = pendingStore.count()
+                if (!matchedAny && sessionGeneration.get() == gen) {
+                    _state.value = if (lastNetworkError != null) {
+                        RecognitionState.Error(
+                            message = "Still offline or unreachable. ${pendingStore.count()} clip(s) kept for retry.",
+                            savedOffline = pendingStore.count() > 0
+                        )
+                    } else {
+                        RecognitionState.NoMatch
+                    }
+                }
             }
         }
     }
 
     fun cancel() {
-        cancelInternal(resetState = true)
+        sessionGeneration.incrementAndGet()
+        prepareNewSession(resetState = true, stopCaptureService = true)
     }
 
-    private fun cancelInternal(resetState: Boolean) {
-        activeJob?.cancel()
+    private fun prepareNewSession(resetState: Boolean, stopCaptureService: Boolean): Job? {
+        val prev = activeJob
+        prev?.cancel()
         activeJob = null
         streamResolveJob?.cancel()
         streamResolveJob = null
         runCatching { activeRecorderRef.getAndSet(null)?.stop() }
         runCatching { activeProjection?.stop() }
         activeProjection = null
-        AudioPlaybackCaptureService.stop(appContext)
+        if (stopCaptureService) {
+            AudioPlaybackCaptureService.stop(appContext)
+        }
         if (resetState) {
             _state.value = RecognitionState.Idle
         }
+        return prev
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun runListenAndFindPipeline(
         maxDurationMs: Long,
         mediaProjection: MediaProjection?,
-        initialSource: RecognitionAudioSource
+        initialSource: RecognitionAudioSource,
+        generation: Long
     ) = coroutineScope {
         val ringBuffer16k = AudioRingBuffer(AudioSignature.SAMPLE_RATE, maxSeconds = 18.5f)
         val incrementalSession = AudioSignature.IncrementalSession(maxRollingSeconds = 12.0f)
@@ -492,11 +553,19 @@ class MusicRecognitionService(private val context: Context) {
             sessionTerminated.set(true)
             captureRunning.set(false)
             runCatching { activeRecorderRef.getAndSet(null)?.stop() }
-            captureJob.cancel()
-            abandonTransientAudioFocus(focusHandle)
-            runCatching { activeProjection?.stop() }
-            activeProjection = null
-            AudioPlaybackCaptureService.stop(appContext)
+            withContext(NonCancellable) {
+                withTimeoutOrNull(500L) { captureJob.cancelAndJoin() }
+                abandonTransientAudioFocus(focusHandle)
+                if (mediaProjection != null) {
+                    runCatching { mediaProjection.stop() }
+                    if (activeProjection === mediaProjection) {
+                        activeProjection = null
+                    }
+                    if (sessionGeneration.get() == generation) {
+                        AudioPlaybackCaptureService.stop(appContext)
+                    }
+                }
+            }
         }
     }
 
@@ -565,6 +634,15 @@ class MusicRecognitionService(private val context: Context) {
                 recorder = playbackChoice.first
                 captureRate = playbackChoice.second
             } else {
+                projectionCallback?.let { cb ->
+                    runCatching { mediaProjection.unregisterCallback(cb) }
+                    projectionCallback = null
+                }
+                runCatching { mediaProjection.stop() }
+                if (activeProjection === mediaProjection) {
+                    activeProjection = null
+                }
+                AudioPlaybackCaptureService.stop(appContext)
                 activeSource.value = if (isHeadphoneConnected()) {
                     RecognitionAudioSource.HEADPHONES
                 } else {
@@ -648,15 +726,19 @@ class MusicRecognitionService(private val context: Context) {
                     val bands = SpectralFft.computeVisualizerBands(rawChunk, read, captureRate, fft)
                     val elapsedSec = ((now - startMs) / 1000L).toInt()
 
-                    if (!sessionTerminated.get() && _state.value !is RecognitionState.Matched) {
-                        _state.value = RecognitionState.Listening(
-                            amplitude = amp,
-                            elapsedSeconds = elapsedSec,
-                            spectrum = bands,
-                            audioSource = activeSource.value,
-                            attemptCount = attemptCounter.value,
-                            stageHint = stageHint.value
-                        )
+                    _state.update { current ->
+                        if (!sessionTerminated.get() && current !is RecognitionState.Matched) {
+                            RecognitionState.Listening(
+                                amplitude = amp,
+                                elapsedSeconds = elapsedSec,
+                                spectrum = bands,
+                                audioSource = activeSource.value,
+                                attemptCount = attemptCounter.value,
+                                stageHint = stageHint.value
+                            )
+                        } else {
+                            current
+                        }
                     }
                 }
             }
@@ -731,7 +813,12 @@ class MusicRecognitionService(private val context: Context) {
         return null
     }
 
-    private fun requestTransientAudioFocus(): AudioFocusRequest? {
+    private class FocusHandle(
+        val request: AudioFocusRequest? = null,
+        val legacyListener: AudioManager.OnAudioFocusChangeListener? = null
+    )
+
+    private fun requestTransientAudioFocus(): FocusHandle? {
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -744,24 +831,29 @@ class MusicRecognitionService(private val context: Context) {
                 .setOnAudioFocusChangeListener { }
                 .build()
             runCatching { audioManager.requestAudioFocus(req) }
-            req
+            FocusHandle(request = req)
         } else {
+            val listener = AudioManager.OnAudioFocusChangeListener { }
             @Suppress("DEPRECATION")
             runCatching {
                 audioManager.requestAudioFocus(
-                    null,
+                    listener,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
             }
-            null
+            FocusHandle(legacyListener = listener)
         }
     }
 
-    private fun abandonTransientAudioFocus(req: AudioFocusRequest?) {
+    private fun abandonTransientAudioFocus(handle: FocusHandle?) {
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
-            runCatching { audioManager.abandonAudioFocusRequest(req) }
+        if (handle == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            handle.request?.let { req -> runCatching { audioManager.abandonAudioFocusRequest(req) } }
+        } else {
+            @Suppress("DEPRECATION")
+            handle.legacyListener?.let { listener -> runCatching { audioManager.abandonAudioFocus(listener) } }
         }
     }
 

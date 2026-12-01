@@ -261,17 +261,8 @@ fun MainShell(
 
         DisposableEffect(tabs) {
             bottomNavSlot.value = { navBarStyle ->
-                if (navBarStyle != NavBarStyle.HIDDEN) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, placeable.height) {
-                                    if (currentIsCurrent()) placeable.place(0, 0)
-                                }
-                            },
-                    ) {
+                if (navBarStyle != NavBarStyle.HIDDEN && currentIsCurrent()) {
+                    Box(Modifier.fillMaxSize()) {
                         val collapse = LocalChromeCollapse.current
                         val collapseProgress = collapse?.progress ?: { 0f }
                         EchoTabBar(
@@ -369,6 +360,8 @@ fun MainShell(
                     showNewPlaylistDialog = false
                     goToTab(libraryIndex)
                     Toast.makeText(context, "Created \"$trimmed\"", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Enter a playlist name", Toast.LENGTH_SHORT).show()
                 }
             },
         ) {
@@ -409,6 +402,8 @@ fun MainShell(
                     showNewAlbumDialog = false
                     goToTab(libraryIndex)
                     Toast.makeText(context, "Added album \"$trimmed\"", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Enter an album name", Toast.LENGTH_SHORT).show()
                 }
             },
         ) {
@@ -455,7 +450,7 @@ fun MainShell(
             catalogPool = (fresh + top + favoriteTracks + recentTracks).distinctBy { it.id }
             val defaultPreset = TasteBlendEngine.partnerPresets.firstOrNull()
             if (defaultPreset != null && catalogPool.isNotEmpty()) {
-                activeBlend = TasteBlendEngine.computeBlend(
+                activeBlend = TasteBlendEngine.computeBlendAsync(
                     partnerName = defaultPreset.name,
                     partnerVector = defaultPreset.tasteVector,
                     favorites = favoriteTracks,
@@ -472,26 +467,30 @@ fun MainShell(
             userTasteCode = tasteCode,
             activeResult = activeBlend,
             onSelectPreset = { partnerName, vector ->
-                activeBlend = TasteBlendEngine.computeBlend(
-                    partnerName = partnerName,
-                    partnerVector = vector,
-                    favorites = favoriteTracks,
-                    recentlyPlayed = recentTracks,
-                    catalogPool = catalogPool,
-                )
+                scope.launch {
+                    activeBlend = TasteBlendEngine.computeBlendAsync(
+                        partnerName = partnerName,
+                        partnerVector = vector,
+                        favorites = favoriteTracks,
+                        recentlyPlayed = recentTracks,
+                        catalogPool = catalogPool,
+                    )
+                }
             },
             onApplyCustomCode = { rawCode ->
                 val parsed = TasteBlendEngine.parseTasteCode(rawCode)
                 if (parsed == null) {
                     Toast.makeText(context, "Invalid Blend code", Toast.LENGTH_SHORT).show()
                 } else {
-                    activeBlend = TasteBlendEngine.computeBlend(
-                        partnerName = "Friend Match",
-                        partnerVector = parsed,
-                        favorites = favoriteTracks,
-                        recentlyPlayed = recentTracks,
-                        catalogPool = catalogPool,
-                    )
+                    scope.launch {
+                        activeBlend = TasteBlendEngine.computeBlendAsync(
+                            partnerName = "Friend Match",
+                            partnerVector = parsed,
+                            favorites = favoriteTracks,
+                            recentlyPlayed = recentTracks,
+                            catalogPool = catalogPool,
+                        )
+                    }
                 }
             },
             onPlayBlend = { playlist ->
@@ -632,6 +631,8 @@ fun MainShell(
                 if (mins > 0) {
                     musicController.setSleepTimer(mins)
                     showCustomTimerDialog = false
+                } else {
+                    Toast.makeText(context, "Enter a duration greater than 0 minutes", Toast.LENGTH_SHORT).show()
                 }
             },
         ) {

@@ -10,7 +10,7 @@ class EchoCompactWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         Log.d(TAG, "onUpdate called for ${appWidgetIds.size} compact widgets")
-        EchoWidgetManager.updateSingleProvider(context, appWidgetManager, appWidgetIds, isCompact = true)
+        EchoWidgetManager.updateSingleProvider(context, appWidgetManager, appWidgetIds, isCompact = true, pendingResult = goAsync())
     }
 
     companion object {

@@ -137,8 +137,14 @@ fun SearchScreen(
                 if (pl.isNotBlank()) onPlaylistClick?.invoke(pl)
             }
             raw.startsWith("echo:", ignoreCase = true) -> {
-                val q = normalized.removePrefix("track:").removePrefix("track/").replace("_", " ").trim()
-                if (q.isNotBlank()) viewModel.dispatch(SearchEvent.ExecuteSearch(q))
+                val trackIdOrQuery = normalized.removePrefix("track:").removePrefix("track/").replace("_", " ").trim()
+                if (trackIdOrQuery.isNotBlank() &&
+                    (normalized.startsWith("track:", ignoreCase = true) || normalized.startsWith("track/", ignoreCase = true))
+                ) {
+                    viewModel.dispatch(SearchEvent.ExecuteSearch(trackIdOrQuery))
+                } else {
+                    Toast.makeText(context, "Unsupported Echo link", Toast.LENGTH_SHORT).show()
+                }
             }
             else -> viewModel.dispatch(SearchEvent.ExecuteSearch(raw))
         }
@@ -176,7 +182,7 @@ fun SearchScreen(
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Search songs, artists, or podcasts...")
             }
             speechLauncher.launch(intent)
-        } catch (_: ActivityNotFoundException) {
+        } catch (_: Exception) {
             Toast.makeText(context, "Voice search unavailable", Toast.LENGTH_SHORT).show()
         }
     }
@@ -209,11 +215,11 @@ fun SearchScreen(
         SearchResultFilter.ALL -> baseTracks
         SearchResultFilter.NEW_2026 -> baseTracks.filter {
             it.releaseYear == "2026" || it.badgeLabel?.contains("2026") == true
-        }.ifEmpty { baseTracks }
+        }
         SearchResultFilter.SOUNDTRACKS -> baseTracks.filter {
             !it.albumName.equals("Single", ignoreCase = true)
-        }.ifEmpty { baseTracks }
-        SearchResultFilter.LYRICS -> state.lyricsMatches.map { it.track }.ifEmpty { baseTracks }
+        }
+        SearchResultFilter.LYRICS -> state.lyricsMatches.map { it.track }
         SearchResultFilter.MOST_PLAYED -> baseTracks.sortedByDescending { it.playCountHint }
     }
     val albumsToShow = when (state.selectedTab) {
@@ -259,7 +265,7 @@ fun SearchScreen(
                         )
                     }
                 }
-                stickyHeader(key = "field") {
+                item(key = "field") {
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -391,26 +397,28 @@ fun SearchScreen(
                                     ?.highlightType?.takeIf { it != SearchHighlightType.NONE }?.badgeLabel
                                     ?: if (topHit.releaseYear == "2026") "2026 release" else "Top match"
                                 item(key = "top_result") {
-                                    EchoShelfHeader("Top Result", eyebrow = badge, modifier = sectionTop)
-                                    EchoRow(
-                                        leading = {
-                                            EchoArtworkImage(
-                                                imageUrl = topHit.coverArtUrl,
-                                                contentDescription = null,
-                                                seedKey = topHit.title,
-                                                modifier = Modifier.size(s.space56 + s.s4),
-                                                cornerRadius = Echo.radius.r12,
-                                            )
-                                        },
-                                        title = topHit.title,
-                                        subtitle = "Song · ${topHit.artistName}" + if (topHit.releaseYear.isNotBlank()) " · ${topHit.releaseYear}" else "",
-                                        trailing = {
-                                            EchoIconButton(Icons.Filled.Radio, "Start radio", { viewModel.dispatch(SearchEvent.PlayRadio(topHit)) }, tint = Echo.colors.accent)
-                                        },
-                                        onClick = { viewModel.dispatch(SearchEvent.PlayTrack(topHit, tracksToShow)) },
-                                        onLongClick = { selectedTrackForOptions = topHit },
-                                        showSeparator = false,
-                                    )
+                                    Column {
+                                        EchoShelfHeader("Top Result", eyebrow = badge, modifier = sectionTop)
+                                        EchoRow(
+                                            leading = {
+                                                EchoArtworkImage(
+                                                    imageUrl = topHit.coverArtUrl,
+                                                    contentDescription = null,
+                                                    seedKey = topHit.title,
+                                                    modifier = Modifier.size(s.space56 + s.s4),
+                                                    cornerRadius = Echo.radius.r12,
+                                                )
+                                            },
+                                            title = topHit.title,
+                                            subtitle = "Song · ${topHit.artistName}" + if (topHit.releaseYear.isNotBlank()) " · ${topHit.releaseYear}" else "",
+                                            trailing = {
+                                                EchoIconButton(Icons.Filled.Radio, "Start radio", { viewModel.dispatch(SearchEvent.PlayRadio(topHit)) }, tint = Echo.colors.accent)
+                                            },
+                                            onClick = { viewModel.dispatch(SearchEvent.PlayTrack(topHit, tracksToShow)) },
+                                            onLongClick = { selectedTrackForOptions = topHit },
+                                            showSeparator = false,
+                                        )
+                                    }
                                 }
                             }
 
@@ -462,15 +470,17 @@ fun SearchScreen(
 
                             if (state.relatedMixes.isNotEmpty() && state.selectedTab == SearchTab.ALL) {
                                 item(key = "related_mixes") {
-                                    EchoShelfHeader("Related Mixes & Radio", modifier = sectionTop)
-                                    LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                        items(state.relatedMixes, key = { "rmix_${it.playlist.id}" }) { mix ->
-                                            EchoShelfCard(
-                                                title = mix.playlist.name,
-                                                subtitle = mix.playlist.ownerName,
-                                                artworkUrl = mix.playlist.coverArtUrl,
-                                                onClick = { onPlaylistClick?.invoke(mix.playlist.id) },
-                                            )
+                                    Column {
+                                        EchoShelfHeader("Related Mixes & Radio", modifier = sectionTop)
+                                        LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                            items(state.relatedMixes, key = { "rmix_${it.playlist.id}" }) { mix ->
+                                                EchoShelfCard(
+                                                    title = mix.playlist.name,
+                                                    subtitle = mix.playlist.ownerName,
+                                                    artworkUrl = mix.playlist.coverArtUrl,
+                                                    onClick = { onPlaylistClick?.invoke(mix.playlist.id) },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -492,19 +502,21 @@ fun SearchScreen(
 
                             if (artistsToShow.isNotEmpty()) {
                                 item(key = "res_artists") {
-                                    EchoShelfHeader("Artists", modifier = sectionTop)
-                                    LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                        items(artistsToShow.take(12), key = { "art_$it" }) { artist ->
-                                            val knownAvatar = remember(artist) {
-                                                WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
+                                    Column {
+                                        EchoShelfHeader("Artists", modifier = sectionTop)
+                                        LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                            items(artistsToShow.take(12), key = { "art_$it" }) { artist ->
+                                                val knownAvatar = remember(artist) {
+                                                    WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
+                                                }
+                                                EchoShelfCard(
+                                                    title = artist,
+                                                    subtitle = null,
+                                                    artworkUrl = knownAvatar,
+                                                    shape = EchoShelfShape.Circle,
+                                                    onClick = { onArtistClick?.invoke(artist) },
+                                                )
                                             }
-                                            EchoShelfCard(
-                                                title = artist,
-                                                subtitle = null,
-                                                artworkUrl = knownAvatar,
-                                                shape = EchoShelfShape.Circle,
-                                                onClick = { onArtistClick?.invoke(artist) },
-                                            )
                                         }
                                     }
                                 }
@@ -512,15 +524,17 @@ fun SearchScreen(
 
                             if (albumsToShow.isNotEmpty()) {
                                 item(key = "res_albums") {
-                                    EchoShelfHeader("Albums & Playlists", modifier = sectionTop)
-                                    LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                        items(albumsToShow, key = { "alb_${it.id}" }) { album ->
-                                            EchoShelfCard(
-                                                title = album.name,
-                                                subtitle = album.ownerName.ifBlank { "Album" },
-                                                artworkUrl = album.coverArtUrl,
-                                                onClick = { onPlaylistClick?.invoke(album.id) },
-                                            )
+                                    Column {
+                                        EchoShelfHeader("Albums & Playlists", modifier = sectionTop)
+                                        LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                            items(albumsToShow, key = { "alb_${it.id}" }) { album ->
+                                                EchoShelfCard(
+                                                    title = album.name,
+                                                    subtitle = album.ownerName.ifBlank { "Album" },
+                                                    artworkUrl = album.coverArtUrl,
+                                                    onClick = { onPlaylistClick?.invoke(album.id) },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -620,22 +634,24 @@ fun SearchScreen(
 
                         if (state.trendingRegionTracks.isNotEmpty()) {
                             item(key = "trending_near_you") {
-                                EchoShelfHeader("Trending · ${state.selectedRegion.label}", modifier = sectionTop)
-                                LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.s2)) {
-                                    items(TrendingRegion.entries.toList(), key = { it.name }) { region ->
-                                        EchoChip(region.label, state.selectedRegion == region, { viewModel.dispatch(SearchEvent.RegionSelected(region)) })
+                                Column {
+                                    EchoShelfHeader("Trending · ${state.selectedRegion.label}", modifier = sectionTop)
+                                    LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.s2)) {
+                                        items(TrendingRegion.entries.toList(), key = { it.name }) { region ->
+                                            EchoChip(region.label, state.selectedRegion == region, { viewModel.dispatch(SearchEvent.RegionSelected(region)) })
+                                        }
                                     }
-                                }
-                                Spacer(Modifier.height(s.s3))
-                                LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
-                                    items(state.trendingRegionTracks.take(10), key = { "tr_${it.id}" }) { tr ->
-                                        EchoShelfCard(
-                                            title = tr.title,
-                                            subtitle = tr.artistName,
-                                            artworkUrl = tr.coverArtUrl,
-                                            onClick = { viewModel.dispatch(SearchEvent.PlayTrack(tr, state.trendingRegionTracks)) },
-                                            onLongClick = { selectedTrackForOptions = tr },
-                                        )
+                                    Spacer(Modifier.height(s.s3))
+                                    LazyRow(contentPadding = shelfPadding, horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap)) {
+                                        items(state.trendingRegionTracks.take(10), key = { "tr_${it.id}" }) { tr ->
+                                            EchoShelfCard(
+                                                title = tr.title,
+                                                subtitle = tr.artistName,
+                                                artworkUrl = tr.coverArtUrl,
+                                                onClick = { viewModel.dispatch(SearchEvent.PlayTrack(tr, state.trendingRegionTracks)) },
+                                                onLongClick = { selectedTrackForOptions = tr },
+                                            )
+                                        }
                                     }
                                 }
                             }

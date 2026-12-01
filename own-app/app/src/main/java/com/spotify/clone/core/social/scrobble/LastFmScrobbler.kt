@@ -39,6 +39,7 @@ internal object Audioscrobbler2Client {
         params: Map<String, String>,
         apiSecret: String
     ): Result<JSONObject> {
+        var conn: HttpURLConnection? = null
         return try {
             val allParams = params.toMutableMap()
             allParams["api_sig"] = signParams(allParams, apiSecret)
@@ -48,7 +49,7 @@ internal object Audioscrobbler2Client {
                 "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
             }
 
-            val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+            conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 10_000
@@ -61,8 +62,7 @@ internal object Audioscrobbler2Client {
 
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.readText().orEmpty()
-            conn.disconnect()
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
 
             if (code !in 200..299) {
                 return Result.failure(IllegalStateException("HTTP $code: $body"))
@@ -77,6 +77,8 @@ internal object Audioscrobbler2Client {
             Result.success(json)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 }

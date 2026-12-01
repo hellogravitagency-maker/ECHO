@@ -72,7 +72,7 @@ object JamWebSocketCodec {
         val acceptHeader = headerLines
             .firstOrNull { it.startsWith("Sec-WebSocket-Accept:", ignoreCase = true) }
             ?.substringAfter(":")?.trim()
-        if (acceptHeader != null && acceptHeader != expectedAccept) {
+        if (acceptHeader != expectedAccept) {
             throw IOException("Invalid Sec-WebSocket-Accept header")
         }
     }
@@ -144,14 +144,20 @@ object JamWebSocketCodec {
      * Reads one complete logical WebSocket message (handling fragmented continuation frames).
      * Control frames (PING/PONG/CLOSE) are returned directly even if interleaved.
      */
-    fun readMessage(input: InputStream): Frame? {
+    fun readMessage(input: InputStream, onControlFrame: ((Frame) -> Unit)? = null): Frame? {
         var assembledOpcode = -1
         val assembled = ByteArrayOutputStream()
 
         while (true) {
             val frame = readRawFrame(input) ?: return null
             val isControl = (frame.opcode and 0x08) != 0
-            if (isControl) return frame
+            if (isControl) {
+                if (onControlFrame != null && frame.opcode != OPCODE_CLOSE) {
+                    onControlFrame(frame)
+                    continue
+                }
+                return frame
+            }
 
             if (frame.opcode != OPCODE_CONTINUATION) {
                 if (frame.fin) return frame
@@ -227,13 +233,16 @@ object JamWebSocketCodec {
     private fun readHttpHeaderLines(input: InputStream): List<String> {
         val lines = mutableListOf<String>()
         val buf = ByteArrayOutputStream()
-        while (lines.size < 64) {
+        while (true) {
             val b = input.read()
             if (b == -1) break
             if (b == '\n'.code) {
                 val line = buf.toString("UTF-8").trimEnd('\r')
                 buf.reset()
                 if (line.isEmpty()) break
+                if (lines.size >= 128) {
+                    throw IOException("Too many WebSocket HTTP headers")
+                }
                 lines.add(line)
             } else if (buf.size() < 8192) {
                 buf.write(b)

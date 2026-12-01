@@ -7,6 +7,11 @@ import android.os.Environment
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
+import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.data.PinnedLibraryStore
+import com.spotify.clone.core.data.SearchHistoryRepository
+import com.spotify.clone.core.data.recognition.PendingTagStore
+import com.spotify.clone.core.data.recognition.RecognitionHistoryStore
 import com.spotify.clone.core.database.AppDatabase
 import com.spotify.clone.core.database.ArtistStatEntity
 import com.spotify.clone.core.database.ModelBlobEntity
@@ -15,9 +20,11 @@ import com.spotify.clone.core.database.PlaylistEntity
 import com.spotify.clone.core.database.PlaylistTrackCrossRef
 import com.spotify.clone.core.database.TrackEntity
 import com.spotify.clone.core.database.TrackStatEntity
+import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.DailyFeedCoordinator
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
+import com.spotify.clone.core.settings.SettingsManager
 import com.spotify.clone.core.signals.SignalStore
 import com.spotify.clone.core.signals.SignalStoreProvider
 import kotlinx.coroutines.CancellationException
@@ -197,25 +204,28 @@ class BackupRepository(
             val tracks = mutableListOf<TrackEntity>()
             for (i in 0 until tracksJson.length()) {
                 val obj = tracksJson.optJSONObject(i) ?: continue
+                val id = obj.safeOptString("id")
+                val title = obj.safeOptString("title")
+                if (id.isBlank() || title.isBlank()) continue
                 val isFavorite = obj.optBoolean("isFavorite", false)
                 val likedAt = obj.optLong("likedAt", 0L)
                 tracks.add(
                     TrackEntity(
-                        id = obj.getString("id"),
-                        title = obj.getString("title"),
-                        artistName = obj.optString("artistName", "Unknown Artist"),
-                        albumName = obj.optString("albumName", "Unknown Album"),
-                        coverArtUrl = obj.optString("coverArtUrl", ""),
+                        id = id,
+                        title = title,
+                        artistName = obj.safeOptString("artistName", "Unknown Artist"),
+                        albumName = obj.safeOptString("albumName", "Unknown Album"),
+                        coverArtUrl = obj.safeOptString("coverArtUrl", ""),
                         durationMs = obj.optLong("durationMs", 0L),
-                        mediaUri = obj.optString("mediaUri", ""),
+                        mediaUri = obj.safeOptString("mediaUri", ""),
                         isExplicit = obj.optBoolean("isExplicit", false),
                         isFavorite = isFavorite,
                         lastPlayedTimestamp = obj.optLong("lastPlayedTimestamp", 0L),
                         // Schema 1 backups carry no like time: 1 = "liked, time unknown".
                         likedAt = if (!isFavorite) 0L else if (likedAt > 0L) likedAt else 1L,
-                        genre = obj.optString("genre", ""),
-                        releaseYear = obj.optString("releaseYear", ""),
-                        language = obj.optString("language", "")
+                        genre = obj.safeOptString("genre", ""),
+                        releaseYear = obj.safeOptString("releaseYear", ""),
+                        language = obj.safeOptString("language", "")
                     )
                 )
             }
@@ -223,13 +233,16 @@ class BackupRepository(
             val playlists = mutableListOf<PlaylistEntity>()
             for (i in 0 until playlistsJson.length()) {
                 val obj = playlistsJson.optJSONObject(i) ?: continue
+                val id = obj.safeOptString("id")
+                val name = obj.safeOptString("name")
+                if (id.isBlank() || name.isBlank()) continue
                 playlists.add(
                     PlaylistEntity(
-                        id = obj.getString("id"),
-                        name = obj.getString("name"),
-                        description = obj.optString("description", ""),
-                        coverArtUrl = obj.optString("coverArtUrl", ""),
-                        ownerName = obj.optString("ownerName", "You"),
+                        id = id,
+                        name = name,
+                        description = obj.safeOptString("description", ""),
+                        coverArtUrl = obj.safeOptString("coverArtUrl", ""),
+                        ownerName = obj.safeOptString("ownerName", "You"),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                     )
                 )
@@ -238,22 +251,31 @@ class BackupRepository(
             val refs = mutableListOf<PlaylistTrackCrossRef>()
             for (i in 0 until refsJson.length()) {
                 val obj = refsJson.optJSONObject(i) ?: continue
+                val pid = obj.safeOptString("playlistId")
+                val tid = obj.safeOptString("trackId")
+                if (pid.isBlank() || tid.isBlank()) continue
                 refs.add(
                     PlaylistTrackCrossRef(
-                        playlistId = obj.getString("playlistId"),
-                        trackId = obj.getString("trackId"),
+                        playlistId = pid,
+                        trackId = tid,
                         position = obj.optInt("position", i)
                     )
                 )
             }
 
             val signals = root.optJSONObject("signals")?.let { BackupSignalsCodec.decode(it) }
+            val decodedTasteBytes = root.safeOptString("tasteModelState").takeIf { it.isNotEmpty() }?.let {
+                Base64.getDecoder().decode(it)
+            }
 
             database.withTransaction {
                 val trackDao = database.trackDao()
                 val playlistDao = database.playlistDao()
                 if (tracks.isNotEmpty()) trackDao.insertTracks(tracks)
-                playlists.forEach { playlistDao.insertPlaylist(it) }
+                playlists.forEach { playlist ->
+                    playlistDao.insertPlaylist(playlist)
+                    playlistDao.clearPlaylistTracks(playlist.id)
+                }
                 refs.forEach { playlistDao.addTrackToPlaylist(it) }
 
                 if (signals != null) {
@@ -269,14 +291,24 @@ class BackupRepository(
                 }
             }
 
-            root.optJSONObject("settings")?.let { restoreSharedPrefs(PREFS_APP_SETTINGS, it) }
-            root.optJSONObject("downloadSettings")?.let { restoreSharedPrefs(PREFS_DOWNLOADS, it) }
-            root.optJSONObject("tasteSignals")?.let { restoreSharedPrefs(PREFS_TASTE_SIGNALS, it) }
-            root.optJSONObject("dailyFeed")?.let { restoreSharedPrefs(PREFS_DAILY_FEED, it) }
-            // The model lives in filesDir/reco, not in prefs; schema 1 "tasteModel" prefs are not restored.
-            root.optString("tasteModelState").takeIf { it.isNotEmpty() }?.let {
-                EchoTasteMlModel.importState(Base64.getDecoder().decode(it))
+            root.optJSONObject("settings")?.let {
+                restoreSharedPrefs(PREFS_APP_SETTINGS, it)
+                SettingsManager.reload()
             }
+            root.optJSONObject("downloadSettings")?.let { restoreSharedPrefs(PREFS_DOWNLOADS, it) }
+            root.optJSONObject("tasteSignals")?.let {
+                restoreSharedPrefs(PREFS_TASTE_SIGNALS, it)
+                runCatching { EchoRecommendationEngine.reloadSignalsFromPrefs(appContext) }
+            }
+            root.optJSONObject("dailyFeed")?.let {
+                restoreSharedPrefs(PREFS_DAILY_FEED, it)
+                runCatching { DailyFeedCoordinator.reload(appContext) }
+            }
+            // The model lives in filesDir/reco, not in prefs; schema 1 "tasteModel" prefs are not restored.
+            decodedTasteBytes?.let {
+                EchoTasteMlModel.importState(it)
+            }
+            AudioRepository.clearAllCaches()
 
             Result.success(summarizeBackup(root))
         } catch (e: CancellationException) {
@@ -299,6 +331,13 @@ class BackupRepository(
             // Engine singletons first (they hold in-memory copies), then the prefs files themselves.
             runCatching { EchoRecommendationEngine.clearTasteSignals() }
             runCatching { DailyFeedCoordinator.resetForTests() }
+            runCatching { SettingsManager.resetDefaults() }
+            runCatching { UserProfileManager.resetForAppReset() }
+            runCatching { PinnedLibraryStore.clear() }
+            runCatching { SearchHistoryRepository.getInstance(appContext).clear() }
+            runCatching { RecognitionHistoryStore(appContext).clear() }
+            runCatching { PendingTagStore(appContext).clear() }
+            AudioRepository.clearAllCaches()
 
             listOf(
                 PREFS_APP_SETTINGS, // includes the global lyrics offset
@@ -383,9 +422,15 @@ class BackupRepository(
         return out
     }
 
+    private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val v = optString(key, fallback)
+        return if (v.equals("null", ignoreCase = true)) fallback else v
+    }
+
     private fun restoreSharedPrefs(prefsName: String, json: JSONObject) {
         val prefs: SharedPreferences = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
+        val editor = prefs.edit().clear()
         val keys = json.keys()
         while (keys.hasNext()) {
             val key = keys.next()
@@ -395,12 +440,12 @@ class BackupRepository(
                 "int" -> editor.putInt(key, entry.optInt("value"))
                 "long" -> editor.putLong(key, entry.optLong("value"))
                 "float" -> editor.putFloat(key, entry.optDouble("value").toFloat())
-                "string" -> editor.putString(key, entry.optString("value"))
+                "string" -> if (!entry.isNull("value")) editor.putString(key, entry.optString("value"))
                 "string_set" -> {
                     val arr = entry.optJSONArray("value") ?: JSONArray()
                     val set = mutableSetOf<String>()
                     for (i in 0 until arr.length()) {
-                        set.add(arr.optString(i))
+                        if (!arr.isNull(i)) set.add(arr.optString(i))
                     }
                     editor.putStringSet(key, set)
                 }

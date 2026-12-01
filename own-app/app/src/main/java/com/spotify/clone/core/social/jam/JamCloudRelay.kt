@@ -1,5 +1,6 @@
 package com.spotify.clone.core.social.jam
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -232,9 +233,12 @@ class JamCloudRelay(
     private val publishDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val active = AtomicBoolean(false)
     private val packetIdGen = AtomicInteger(1)
+    private val connectionGen = AtomicInteger(0)
     private val writeLock = Any()
 
+    @Volatile
     private var socket: Socket? = null
+    @Volatile
     private var outputStream: OutputStream? = null
     private var readerJob: Job? = null
     private var keepAliveJob: Job? = null
@@ -257,6 +261,7 @@ class JamCloudRelay(
         initialJoinJson: JSONObject? = null
     ) {
         stop(sendRoomEnded = false)
+        val sessionGen = connectionGen.incrementAndGet()
         currentRoomCode = roomCode.trim().uppercase()
         currentTopicBase = JamRoomCrypto.topicBase(currentRoomCode)
         currentIsHost = isHost
@@ -265,7 +270,7 @@ class JamCloudRelay(
         readerJob = scope.launch {
             var connectedOnce = false
             for ((brokerHost, brokerPort) in BROKERS) {
-                if (!active.get()) break
+                if (!active.get() || connectedOnce || connectionGen.get() != sessionGen) break
                 try {
                     val tcp = Socket()
                     tcp.connect(InetSocketAddress(brokerHost, brokerPort), CONNECT_TIMEOUT_MS)
@@ -273,6 +278,10 @@ class JamCloudRelay(
                     val ssl = (sslFactory.createSocket(tcp, brokerHost, brokerPort, true) as SSLSocket).apply {
                         soTimeout = 35_000
                         startHandshake()
+                    }
+                    if (!active.get() || connectionGen.get() != sessionGen) {
+                        runCatching { ssl.close() }
+                        break
                     }
                     socket = ssl
                     val input = BufferedInputStream(ssl.getInputStream())
@@ -296,7 +305,8 @@ class JamCloudRelay(
                             keepAliveSeconds = KEEP_ALIVE_SEC,
                             willTopic = willTopic,
                             willPayload = willPayload
-                        )
+                        ),
+                        targetOut = out
                     )
 
                     val connack = MqttCodec.readPacket(input)
@@ -309,16 +319,26 @@ class JamCloudRelay(
                     } else {
                         listOf("$currentTopicBase/state", "$currentTopicBase/events", "$currentTopicBase/chat")
                     }
-                    writePacket(MqttCodec.encodeSubscribe(packetIdGen.getAndIncrement(), topics))
+                    writePacket(MqttCodec.encodeSubscribe(packetIdGen.getAndIncrement(), topics), targetOut = out)
 
                     // Wait briefly for SUBACK so broker registers subscriptions before we publish JOIN/STATE.
-                    val subDeadline = System.currentTimeMillis() + 2_500L
-                    while (isActive && active.get() && !ssl.isClosed && System.currentTimeMillis() < subDeadline) {
-                        val pkt = MqttCodec.readPacket(input) ?: throw IOException("Broker closed before SUBACK")
-                        if (pkt.type == MqttCodec.TYPE_SUBACK) break
-                        if (pkt.type == MqttCodec.TYPE_PUBLISH) {
-                            dispatchPublishedPacket(pkt)
+                    val prevTimeout = ssl.soTimeout
+                    ssl.soTimeout = 2_500
+                    try {
+                        val subDeadline = System.currentTimeMillis() + 2_500L
+                        while (isActive && active.get() && !ssl.isClosed && System.currentTimeMillis() < subDeadline) {
+                            val pkt = try {
+                                MqttCodec.readPacket(input)
+                            } catch (_: java.net.SocketTimeoutException) {
+                                break
+                            } ?: throw IOException("Broker closed before SUBACK")
+                            if (pkt.type == MqttCodec.TYPE_SUBACK) break
+                            if (pkt.type == MqttCodec.TYPE_PUBLISH) {
+                                dispatchPublishedPacket(pkt)
+                            }
                         }
+                    } finally {
+                        runCatching { ssl.soTimeout = prevTimeout }
                     }
 
                     connectedBrokerHost = brokerHost
@@ -331,26 +351,28 @@ class JamCloudRelay(
                         publishCommand(initialJoinJson)
                     }
 
-                    startKeepAliveLoop()
+                    startKeepAliveLoop(sessionGen, ssl, out)
 
-                    while (isActive && active.get() && !ssl.isClosed) {
+                    while (isActive && active.get() && !ssl.isClosed && connectionGen.get() == sessionGen) {
                         val pkt = MqttCodec.readPacket(input) ?: break
                         if (pkt.type == MqttCodec.TYPE_PUBLISH) {
                             dispatchPublishedPacket(pkt)
                         }
                     }
                     break
+                } catch (e: CancellationException) {
+                    closeSessionSockets(sessionGen, sslToClose = socket)
+                    throw e
                 } catch (e: Exception) {
                     logger("Cloud relay $brokerHost error: ${e.message}")
-                    closeSockets()
-                    if (!active.get()) break
+                    closeSessionSockets(sessionGen)
+                    if (!active.get() || connectedOnce || connectionGen.get() != sessionGen) break
                 }
             }
 
-            if (active.get()) {
-                active.set(false)
+            if (connectionGen.get() == sessionGen && active.compareAndSet(true, false)) {
                 keepAliveJob?.cancel()
-                closeSockets()
+                closeSessionSockets(sessionGen)
                 onDisconnected(if (connectedOnce) "Cloud relay connection lost" else "Unable to reach Jam cloud relay")
             }
         }
@@ -367,61 +389,90 @@ class JamCloudRelay(
 
     fun publishStateSnapshot(stateSyncJson: JSONObject) {
         if (!active.get() || !currentIsHost) return
+        val expectedGen = connectionGen.get()
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, stateSyncJson.toString())
         val topicBase = currentTopicBase
         scope.launch(publishDispatcher) {
-            runCatching {
+            if (!active.get() || connectionGen.get() != expectedGen) return@launch
+            try {
                 writePacket(MqttCodec.encodePublish("$topicBase/events", encrypted, retain = false))
                 writePacket(MqttCodec.encodePublish("$topicBase/state", encrypted, retain = true))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleWriteFailure(expectedGen, e)
             }
         }
     }
 
     fun publishEvent(json: JSONObject) {
         if (!active.get()) return
+        val expectedGen = connectionGen.get()
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
         val topicBase = currentTopicBase
         scope.launch(publishDispatcher) {
-            runCatching {
+            if (!active.get() || connectionGen.get() != expectedGen) return@launch
+            try {
                 writePacket(MqttCodec.encodePublish("$topicBase/events", encrypted, retain = false))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleWriteFailure(expectedGen, e)
             }
         }
     }
 
     fun publishCommand(json: JSONObject) {
         if (!active.get()) return
+        val expectedGen = connectionGen.get()
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
         val topicBase = currentTopicBase
         scope.launch(publishDispatcher) {
-            runCatching {
+            if (!active.get() || connectionGen.get() != expectedGen) return@launch
+            try {
                 writePacket(MqttCodec.encodePublish("$topicBase/cmd", encrypted, retain = false))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleWriteFailure(expectedGen, e)
             }
         }
     }
 
     fun publishChatOrReaction(json: JSONObject) {
         if (!active.get()) return
+        val expectedGen = connectionGen.get()
         val encrypted = JamRoomCrypto.encrypt(currentRoomCode, json.toString())
         val topicBase = currentTopicBase
         scope.launch(publishDispatcher) {
-            runCatching {
+            if (!active.get() || connectionGen.get() != expectedGen) return@launch
+            try {
                 writePacket(MqttCodec.encodePublish("$topicBase/chat", encrypted, retain = false))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleWriteFailure(expectedGen, e)
             }
         }
     }
 
     fun stop(sendRoomEnded: Boolean = false) {
+        connectionGen.incrementAndGet()
         val wasActive = active.getAndSet(false)
         val wasHost = currentIsHost
         val topicBase = currentTopicBase
         val roomCode = currentRoomCode
+        val oldSocket = socket
+        val oldOut = outputStream
+        socket = null
+        outputStream = null
         keepAliveJob?.cancel()
         keepAliveJob = null
         readerJob?.cancel()
         readerJob = null
 
-        if (wasActive) {
-            scope.launch {
+        if (wasActive && oldOut != null) {
+            scope.launch(publishDispatcher) {
                 runCatching {
                     if (sendRoomEnded && wasHost && topicBase.isNotBlank()) {
                         val endBytes = JamRoomCrypto.encrypt(
@@ -432,42 +483,64 @@ class JamCloudRelay(
                                 put("reason", "Host ended the Jam")
                             }.toString()
                         )
-                        writePacket(MqttCodec.encodePublish("$topicBase/events", endBytes, retain = false))
-                        writePacket(MqttCodec.encodePublish("$topicBase/state", ByteArray(0), retain = true))
+                        writePacket(MqttCodec.encodePublish("$topicBase/events", endBytes, retain = false), targetOut = oldOut)
+                        writePacket(MqttCodec.encodePublish("$topicBase/state", ByteArray(0), retain = true), targetOut = oldOut)
                     }
-                    writePacket(MqttCodec.encodeDisconnect())
+                    writePacket(MqttCodec.encodeDisconnect(), targetOut = oldOut)
                 }
-                closeSockets()
+                runCatching { oldOut.close() }
+                runCatching { oldSocket?.close() }
             }
         } else {
-            closeSockets()
+            runCatching { oldOut?.close() }
+            runCatching { oldSocket?.close() }
         }
     }
 
-    private fun startKeepAliveLoop() {
+    private fun startKeepAliveLoop(sessionGen: Int, sessionSocket: Socket, sessionOut: OutputStream) {
         keepAliveJob?.cancel()
         keepAliveJob = scope.launch {
-            while (isActive && active.get()) {
+            while (isActive && active.get() && connectionGen.get() == sessionGen && !sessionSocket.isClosed) {
                 delay(PING_INTERVAL_MS)
-                if (!active.get()) break
-                runCatching { writePacket(MqttCodec.encodePingReq()) }
+                if (!active.get() || connectionGen.get() != sessionGen || sessionSocket.isClosed) break
+                try {
+                    writePacket(MqttCodec.encodePingReq(), targetOut = sessionOut)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleWriteFailure(sessionGen, e)
+                    break
+                }
             }
         }
     }
 
-    private fun writePacket(bytes: ByteArray) {
-        val out = outputStream ?: return
+    private fun handleWriteFailure(expectedGen: Int, error: Exception) {
+        logger("Cloud relay write error: ${error.message}")
+        if (connectionGen.get() == expectedGen && active.compareAndSet(true, false)) {
+            keepAliveJob?.cancel()
+            closeSessionSockets(expectedGen)
+            onDisconnected("Cloud relay connection lost")
+        }
+    }
+
+    private fun writePacket(bytes: ByteArray, targetOut: OutputStream? = outputStream) {
+        val out = targetOut ?: return
         synchronized(writeLock) {
             out.write(bytes)
             out.flush()
         }
     }
 
-    private fun closeSockets() {
-        runCatching { outputStream?.close() }
-        runCatching { socket?.close() }
-        outputStream = null
-        socket = null
+    private fun closeSessionSockets(expectedGen: Int, sslToClose: Socket? = null) {
+        if (connectionGen.get() == expectedGen) {
+            runCatching { outputStream?.close() }
+            runCatching { (sslToClose ?: socket)?.close() }
+            outputStream = null
+            socket = null
+        } else if (sslToClose != null) {
+            runCatching { sslToClose.close() }
+        }
     }
 
     companion object {

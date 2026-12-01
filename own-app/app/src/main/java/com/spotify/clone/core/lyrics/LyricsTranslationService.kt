@@ -2,6 +2,7 @@ package com.spotify.clone.core.lyrics
 
 import android.util.Log
 import com.spotify.clone.core.model.LyricLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -73,7 +74,8 @@ object LyricsTranslationService {
             return@withContext local
         }
 
-        val cacheKey = "${trackId}_${targetLanguage.code}_${lines.size}"
+        val contentHash = lines.fold(0) { acc, line -> 31 * acc + line.words.hashCode() }
+        val cacheKey = "${trackId}_${targetLanguage.code}_${lines.size}_$contentHash"
         cache[cacheKey]?.let { return@withContext it }
 
         val translated = mutableMapOf<Int, String>()
@@ -90,8 +92,11 @@ object LyricsTranslationService {
             val slice = (start until end).map { lines[it].words.replace('\n', ' ').trim() }
             val block = requestTranslation(slice.joinToString("\n"), targetLanguage.code)
             val parts = block?.split("\n")
-            if (parts != null && parts.size == slice.size) {
-                for (k in slice.indices) parts[k].trim().takeIf { it.isNotBlank() }?.let { translated[start + k] = it }
+            val aligned = parts != null &&
+                parts.size == slice.size &&
+                slice.indices.all { slice[it].isBlank() == parts[it].isBlank() }
+            if (aligned) {
+                for (k in slice.indices) parts!![k].trim().takeIf { it.isNotBlank() }?.let { translated[start + k] = it }
             } else {
                 // Line count changed (merged or split by the service): ask line by line so nothing shifts.
                 for (k in slice.indices) {
@@ -116,6 +121,7 @@ object LyricsTranslationService {
         var conn: HttpURLConnection? = null
         return try {
             val encoded = URLEncoder.encode(text, "UTF-8")
+            if (encoded.length > MAX_ENCODED_QUERY_LEN) return null
             val endpoint =
                 "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetCode&dt=t&q=$encoded"
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -135,6 +141,8 @@ object LyricsTranslationService {
                 builder.append(seg.optString(0, ""))
             }
             builder.toString().takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Translation request failed: ${e.message}")
             null
@@ -142,4 +150,6 @@ object LyricsTranslationService {
             conn?.disconnect()
         }
     }
+
+    private const val MAX_ENCODED_QUERY_LEN = 1_800
 }

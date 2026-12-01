@@ -83,7 +83,7 @@ fun EchoAmbientBackground(
     animated: Boolean = false,
 ) {
     val c = Echo.colors
-    val blurOk = rememberEchoBlurCapable()
+    val blurOk = rememberEchoBlurCapable() && !LocalEchoReduceTransparency.current
     Box(modifier.background(c.bg)) {
         if (animated && blurOk && !artworkUrl.isNullOrBlank()) {
             EchoArtworkImage(
@@ -162,51 +162,41 @@ fun SwipeableTrackRow(
     }
 
     Box(modifier.fillMaxWidth().semantics { customActions = actions }) {
-        val dx = offsetX.value
-        val revealWidth = with(LocalDensity.current) { abs(dx).toDp() }
-        if (dx > 0f) {
-            Row(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(revealWidth).clipToBounds().background(c.accent).padding(horizontal = Echo.spacing.s5), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = c.onAccent,
-                    modifier = Modifier.size(Echo.spacing.iconDefault).graphicsLayer { alpha = (offsetX.value / triggerPx).coerceIn(0f, 1f) },
-                )
-            }
-        }
-        if (dx < 0f && onSwipeFavorite != null) {
-            Row(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(revealWidth).clipToBounds().background(c.love).padding(horizontal = Echo.spacing.s5),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Icon(
-                    if (isFavorite) Icons.Rounded.FavoriteBorder else Icons.Rounded.Favorite, contentDescription = null, tint = c.onArt,
-                    modifier = Modifier.size(Echo.spacing.iconDefault).graphicsLayer { alpha = (-offsetX.value / triggerPx).coerceIn(0f, 1f) },
-                )
-            }
-        }
+        SwipeRevealBackground(
+            offsetProvider = { offsetX.value },
+            triggerPx = triggerPx,
+            isFavorite = isFavorite,
+            canFavorite = onSwipeFavorite != null,
+        )
         Box(
             Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(onSwipeFavorite != null) {
+                .pointerInput(onSwipeFavorite != null, reduced) {
+                    var rawDrag = 0f
                     detectHorizontalDragGestures(
-                        onDragStart = { crossed = false },
+                        onDragStart = {
+                            crossed = false
+                            rawDrag = 0f
+                        },
                         onDragCancel = {
                             crossed = false
+                            rawDrag = 0f
                             scope.launch { offsetX.animateTo(0f, EchoMotion.Snappy) }
                         },
                         onDragEnd = {
                             val x = offsetX.value
                             if (x >= triggerPx) currentQueue() else if (x <= -triggerPx) currentFavorite?.invoke()
                             crossed = false
+                            rawDrag = 0f
                             scope.launch { offsetX.animateTo(0f, EchoMotion.Snappy) }
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            val raw = offsetX.value + dragAmount
+                            rawDrag += dragAmount
                             val next = when {
-                                raw > 0f -> EchoMotion.rubberBand(raw, maxPx, 0.82f)
-                                currentFavorite != null && raw < 0f -> -EchoMotion.rubberBand(abs(raw), maxPx, 0.82f)
+                                rawDrag > 0f -> EchoMotion.rubberBand(rawDrag, maxPx, 0.82f)
+                                currentFavorite != null && rawDrag < 0f -> -EchoMotion.rubberBand(abs(rawDrag), maxPx, 0.82f)
                                 else -> 0f
                             }
                             scope.launch { offsetX.snapTo(if (reduced) next.coerceIn(-triggerPx, triggerPx) else next) }
@@ -217,5 +207,44 @@ fun SwipeableTrackRow(
                     )
                 }
         ) { content() }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.SwipeRevealBackground(
+    offsetProvider: () -> Float,
+    triggerPx: Float,
+    isFavorite: Boolean,
+    canFavorite: Boolean,
+) {
+    val c = Echo.colors
+    val dx = offsetProvider()
+    val revealWidth = with(LocalDensity.current) { abs(dx).toDp() }
+    if (dx > 0f) {
+        Row(
+            Modifier.align(Alignment.CenterStart).fillMaxHeight().width(revealWidth).clipToBounds().background(c.accent).padding(horizontal = Echo.spacing.s5),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = null,
+                tint = c.onAccent,
+                modifier = Modifier.size(Echo.spacing.iconDefault).graphicsLayer { alpha = (dx / triggerPx).coerceIn(0f, 1f) },
+            )
+        }
+    }
+    if (dx < 0f && canFavorite) {
+        Row(
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(revealWidth).clipToBounds().background(c.love).padding(horizontal = Echo.spacing.s5),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Icon(
+                if (isFavorite) Icons.Rounded.FavoriteBorder else Icons.Rounded.Favorite,
+                contentDescription = null,
+                tint = c.onArt,
+                modifier = Modifier.size(Echo.spacing.iconDefault).graphicsLayer { alpha = (-dx / triggerPx).coerceIn(0f, 1f) },
+            )
+        }
     }
 }

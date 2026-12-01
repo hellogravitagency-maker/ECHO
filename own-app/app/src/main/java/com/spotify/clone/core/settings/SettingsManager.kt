@@ -72,6 +72,7 @@ object SettingsManager {
         }
     }
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     private val _audioNormalization = MutableStateFlow(true)
@@ -149,12 +150,18 @@ object SettingsManager {
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             loadPreferences()
             refreshCacheSize(context)
         }
+    }
+
+    @Synchronized
+    fun reload() {
+        loadPreferences()
     }
 
     private fun loadPreferences() {
@@ -327,6 +334,8 @@ object SettingsManager {
         setLyricsSizeTier("STANDARD")
         setLyricsOffsetMs(0L)
         setLyricsUseRomanized(true)
+        setNavBarStyle(NavBarStyle.LIQUID_PILL)
+        setCollapsingNavBar(false)
         setLyricsOnlineTranslation(false)
         setNotificationsEnabled(true)
         setNotifPlaybackEnabled(true)

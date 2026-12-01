@@ -2,6 +2,7 @@ package com.spotify.clone.core.cast
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import com.spotify.clone.core.model.Track
 import java.io.BufferedInputStream
@@ -31,7 +32,8 @@ class EchoCastStreamServer(private val context: Context) {
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val running = AtomicBoolean(false)
-    private val executor: ExecutorService = Executors.newCachedThreadPool()
+    @Volatile
+    private var executor: ExecutorService = Executors.newCachedThreadPool()
     private val trackSources = ConcurrentHashMap<String, Track>()
 
     @Volatile
@@ -40,20 +42,27 @@ class EchoCastStreamServer(private val context: Context) {
 
     fun start(): Int {
         if (running.get() && port > 0) return port
+        if (executor.isShutdown) {
+            executor = Executors.newCachedThreadPool()
+        }
         return try {
             val socket = ServerSocket(0)
             serverSocket = socket
             port = socket.localPort
             running.set(true)
             acceptThread = Thread({
+                var consecutiveErrors = 0
                 while (running.get() && !socket.isClosed) {
                     try {
                         val client = socket.accept()
+                        consecutiveErrors = 0
                         executor.submit { handleClient(client) }
                     } catch (e: Exception) {
-                        if (running.get()) {
-                            Log.w(TAG, "Accept error: ${e.message}")
-                        }
+                        if (!running.get() || socket.isClosed) break
+                        consecutiveErrors++
+                        Log.w(TAG, "Accept error: ${e.message}")
+                        if (consecutiveErrors >= 5) break
+                        runCatching { Thread.sleep(100L) }
                     }
                 }
             }, "EchoCastStreamServer").apply {
@@ -74,6 +83,7 @@ class EchoCastStreamServer(private val context: Context) {
         serverSocket = null
         port = 0
         trackSources.clear()
+        runCatching { executor.shutdownNow() }
     }
 
     fun registerTrack(track: Track): String {
@@ -123,7 +133,7 @@ class EchoCastStreamServer(private val context: Context) {
                     proxyRemoteStream(uri, contentType, method, rangeHeader, out)
                 }
                 uri.startsWith("content://") -> {
-                    serveContentUri(Uri.parse(uri), contentType, method, out)
+                    serveContentUri(Uri.parse(uri), contentType, method, rangeHeader, out)
                 }
                 else -> {
                     val file = File(uri.removePrefix("file://"))
@@ -145,8 +155,15 @@ class EchoCastStreamServer(private val context: Context) {
         out: BufferedOutputStream
     ) {
         val totalLength = file.length()
-        val (start, end, isPartial) = parseRange(rangeHeader, totalLength)
-        val contentLength = (end - start + 1).coerceAtLeast(0)
+        val parsed = parseRange(rangeHeader, totalLength)
+        if (parsed == null) {
+            val header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalLength\r\nConnection: close\r\n\r\n"
+            out.write(header.toByteArray(Charsets.UTF_8))
+            out.flush()
+            return
+        }
+        val (start, end, isPartial) = parsed
+        val contentLength = if (totalLength == 0L) 0L else (end - start + 1).coerceAtLeast(0L)
 
         val header = buildString {
             if (isPartial) {
@@ -185,21 +202,86 @@ class EchoCastStreamServer(private val context: Context) {
         out.flush()
     }
 
+    private fun queryContentLength(uri: Uri): Long? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else null
+            }
+        }.getOrNull()?.takeIf { it >= 0L }
+    }
+
     private fun serveContentUri(
         uri: Uri,
         contentType: String,
         method: String,
+        rangeHeader: String?,
         out: BufferedOutputStream
     ) {
+        val totalLength = queryContentLength(uri)
         val input = context.contentResolver.openInputStream(uri)
         if (input == null) {
             writeStatus(out, 404, "Not Found", "text/plain", 0)
             return
         }
         input.use { stream ->
+            if (totalLength != null && rangeHeader != null) {
+                val parsed = parseRange(rangeHeader, totalLength)
+                if (parsed == null) {
+                    val header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalLength\r\nConnection: close\r\n\r\n"
+                    out.write(header.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    return
+                }
+                val (start, end, isPartial) = parsed
+                val contentLength = if (totalLength == 0L) 0L else (end - start + 1).coerceAtLeast(0L)
+                val header = buildString {
+                    if (isPartial) {
+                        append("HTTP/1.1 206 Partial Content\r\n")
+                        append("Content-Range: bytes $start-$end/$totalLength\r\n")
+                    } else {
+                        append("HTTP/1.1 200 OK\r\n")
+                    }
+                    append("Content-Type: $contentType\r\n")
+                    append("Content-Length: $contentLength\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    append("Access-Control-Allow-Origin: *\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                out.write(header.toByteArray(Charsets.UTF_8))
+                if (method != "HEAD" && contentLength > 0) {
+                    var remSkip = start
+                    val skipBuf = ByteArray(8192)
+                    while (remSkip > 0) {
+                        val s = stream.skip(remSkip)
+                        if (s > 0) {
+                            remSkip -= s
+                        } else {
+                            val r = stream.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remSkip).toInt())
+                            if (r == -1) break
+                            remSkip -= r
+                        }
+                    }
+                    val buffer = ByteArray(16 * 1024)
+                    var remaining = contentLength
+                    while (remaining > 0) {
+                        val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+                out.flush()
+                return
+            }
+
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
                 append("Content-Type: $contentType\r\n")
+                if (totalLength != null) {
+                    append("Content-Length: $totalLength\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                }
                 append("Access-Control-Allow-Origin: *\r\n")
                 append("Connection: close\r\n\r\n")
             }
@@ -227,6 +309,7 @@ class EchoCastStreamServer(private val context: Context) {
             requestMethod = if (method == "HEAD") "HEAD" else "GET"
             connectTimeout = 10_000
             readTimeout = 15_000
+            instanceFollowRedirects = true
             if (!rangeHeader.isNullOrBlank()) {
                 setRequestProperty("Range", rangeHeader)
             }
@@ -246,12 +329,15 @@ class EchoCastStreamServer(private val context: Context) {
             }
             out.write(header.toByteArray(Charsets.UTF_8))
             if (method != "HEAD") {
-                BufferedInputStream(conn.inputStream).use { bis ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = bis.read(buffer)
-                        if (read == -1) break
-                        out.write(buffer, 0, read)
+                val rawStream = if (code in 200..399) conn.inputStream else conn.errorStream
+                if (rawStream != null) {
+                    BufferedInputStream(rawStream).use { bis ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = bis.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                        }
                     }
                 }
             }
@@ -261,15 +347,31 @@ class EchoCastStreamServer(private val context: Context) {
         }
     }
 
-    private fun parseRange(rangeHeader: String?, totalLength: Long): Triple<Long, Long, Boolean> {
+    /** Returns `(start, end, isPartial)` or `null` when the requested range is out of bounds (`416`). */
+    private fun parseRange(rangeHeader: String?, totalLength: Long): Triple<Long, Long, Boolean>? {
         if (rangeHeader.isNullOrBlank() || !rangeHeader.startsWith("bytes=")) {
             return Triple(0L, (totalLength - 1).coerceAtLeast(0L), false)
         }
-        val spec = rangeHeader.removePrefix("bytes=").substringBefore(",")
-        val parts = spec.split("-")
-        val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
-        val end = parts.getOrNull(1)?.toLongOrNull()?.coerceAtMost(totalLength - 1) ?: (totalLength - 1)
-        return Triple(start.coerceAtLeast(0L), end.coerceAtLeast(start), true)
+        if (totalLength <= 0L) return null
+        val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+        val dashIdx = spec.indexOf('-')
+        if (dashIdx < 0) return null
+        val startStr = spec.substring(0, dashIdx).trim()
+        val endStr = spec.substring(dashIdx + 1).trim()
+        val start: Long
+        val end: Long
+        if (startStr.isEmpty()) {
+            val suffix = endStr.toLongOrNull() ?: return null
+            if (suffix <= 0L) return null
+            start = (totalLength - suffix).coerceAtLeast(0L)
+            end = totalLength - 1L
+        } else {
+            start = startStr.toLongOrNull() ?: return null
+            if (start < 0L || start >= totalLength) return null
+            end = (endStr.toLongOrNull() ?: (totalLength - 1L)).coerceAtMost(totalLength - 1L)
+            if (end < start) return null
+        }
+        return Triple(start, end, true)
     }
 
     private fun writeStatus(

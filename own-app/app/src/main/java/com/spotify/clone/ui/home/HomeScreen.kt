@@ -53,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -187,6 +188,9 @@ fun HomeScreen(
     var showAiDjSheet by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(HomeFilter.ALL) }
     val listState = rememberLazyListState()
+    val isScrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
     val greeting = remember { timeGreeting() }
 
     val inProgressPodcasts = remember(podcastProgress) {
@@ -422,7 +426,8 @@ fun HomeScreen(
                                                 .padding(horizontal = s.screenMargin)
                                                 .padding(top = s.s1)
                                                 .clip(Echo.shapes.card)
-                                                .background(c.surface)
+                                                .background(if (c.isDark) c.surface else c.surfaceContainer)
+                                                .border(s.hairline, c.separator, Echo.shapes.card)
                                                 .echoPress(onClick = { onNavigateToRoute(Screen.Jam.route) })
                                                 .padding(horizontal = s.s3, vertical = s.s2),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -736,7 +741,7 @@ fun HomeScreen(
             }
 
             // Solid frosted status-bar backing when scrolled (no gradient)
-            if (statusBarTop > 0.dp && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            if (statusBarTop > 0.dp && isScrolled) {
                 Box(
                     Modifier
                         .align(Alignment.TopCenter)
@@ -886,7 +891,8 @@ private fun PodcastResumeCard(
         modifier = Modifier
             .width(LocalConfiguration.current.screenWidthDp.dp * ResumeCardWidthFraction)
             .clip(Echo.shapes.card)
-            .background(c.surface)
+            .background(if (c.isDark) c.surface else c.surfaceContainer)
+            .border(s.hairline, c.separator, Echo.shapes.card)
             .echoPress(onClick = onClick)
             .padding(s.s4),
         verticalArrangement = Arrangement.spacedBy(s.s2),

@@ -172,14 +172,13 @@ fun SettingsScreen(
     if (showEditProfile) EditProfileAlert { showEditProfile = false }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 private fun LazyListScope.rootItems(
     query: String,
     onQueryChange: (String) -> Unit,
     onOpen: (SettingsCategory) -> Unit,
     onEditProfile: () -> Unit,
 ) {
-    stickyHeader(key = "search") {
+    item(key = "search") {
         Box(Modifier.fillMaxWidth().background(Echo.colors.bgGrouped).padding(horizontal = EchoSpacing.screenMargin, vertical = EchoSpacing.s2)) {
             EchoSearchField(value = query, onValueChange = onQueryChange, placeholder = "Search settings")
         }
@@ -251,14 +250,18 @@ private fun EditProfileAlert(onDismiss: () -> Unit) {
     val avatarId by UserProfileManager.avatarId.collectAsState()
     var name by remember { mutableStateOf(userName) }
     var avatarDraft by remember { mutableStateOf(avatarId) }
+    val trimmedName = name.trim()
     EchoAlert(
         onDismiss = onDismiss,
         title = "Edit Profile",
         confirmLabel = "Save",
+        confirmEnabled = trimmedName.isNotEmpty(),
         onConfirm = {
-            UserProfileManager.setUserName(name)
-            UserProfileManager.setAvatarId(avatarDraft)
-            onDismiss()
+            if (trimmedName.isNotEmpty()) {
+                UserProfileManager.setUserName(trimmedName)
+                UserProfileManager.setAvatarId(avatarDraft)
+                onDismiss()
+            }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(EchoSpacing.s3)) {

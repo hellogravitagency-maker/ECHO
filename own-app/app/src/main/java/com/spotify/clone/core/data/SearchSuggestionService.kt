@@ -1,12 +1,11 @@
 package com.spotify.clone.core.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 
 /**
@@ -53,41 +52,40 @@ object SearchSuggestionService {
         }.take(8)
     }
 
-    private fun fetchLiveSuggestions(query: String): List<String> {
+    private suspend fun fetchLiveSuggestions(query: String): List<String> {
         val urls = listOf(
             "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${URLEncoder.encode(query, "UTF-8")}",
             "https://suggestqueries-clients6.youtube.com/complete/search?client=firefox&ds=yt&q=${URLEncoder.encode(query, "UTF-8")}"
         )
 
         for (urlStr in urls) {
-            var conn: HttpURLConnection? = null
+            currentCoroutineContext().ensureActive()
             try {
-                val url = URL(urlStr)
-                conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 2000
-                conn.readTimeout = 2500
-                conn.setRequestProperty("User-Agent", USER_AGENT)
-                conn.setRequestProperty("Accept", "application/json")
-
-                if (conn.responseCode == 200) {
-                    val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                    val response = reader.use { it.readText() }
-                    val rootArray = JSONArray(response)
-                    if (rootArray.length() >= 2) {
-                        val suggestionsArray = rootArray.getJSONArray(1)
-                        val list = mutableListOf<String>()
-                        for (i in 0 until suggestionsArray.length()) {
-                            list.add(suggestionsArray.getString(i))
-                        }
-                        if (list.isNotEmpty()) {
-                            return list.take(8)
-                        }
+                val response = NetworkSecurity.httpGetText(
+                    urlStr = urlStr,
+                    headers = mapOf(
+                        "User-Agent" to USER_AGENT,
+                        "Accept" to "application/json"
+                    ),
+                    connectTimeoutMs = 2000,
+                    readTimeoutMs = 2500,
+                    maxAttempts = 1
+                ) ?: continue
+                val rootArray = JSONArray(response)
+                if (rootArray.length() >= 2) {
+                    val suggestionsArray = rootArray.getJSONArray(1)
+                    val list = mutableListOf<String>()
+                    for (i in 0 until suggestionsArray.length()) {
+                        list.add(suggestionsArray.getString(i))
+                    }
+                    if (list.isNotEmpty()) {
+                        return list.take(8)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Try next endpoint
-            } finally {
-                conn?.disconnect()
             }
         }
         return emptyList()

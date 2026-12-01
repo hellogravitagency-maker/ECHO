@@ -1,6 +1,7 @@
 package com.spotify.clone.ui.navigation
 
 import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.fadeIn
@@ -82,8 +83,9 @@ import com.spotify.clone.ui.settings.SettingsScreen
 import com.spotify.clone.ui.shell.MainShell
 import com.spotify.clone.ui.social.JamScreen
 import com.spotify.clone.ui.stats.ListeningStatsScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.net.URLDecoder
 
 private var lastPopTimeMs = 0L
 
@@ -152,8 +154,12 @@ fun AppNavHost(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val onboardingDone by UserProfileManager.hasCompletedOnboarding.collectAsState()
+    val startRoute = remember {
+        if (UserProfileManager.hasCompletedOnboarding.value) Screen.MainShell.route else Screen.Onboarding.route
+    }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: Screen.MainShell.route
+    val currentRoute = navBackStackEntry?.destination?.route ?: startRoute
 
     val homeViewModel: HomeViewModel = viewModel()
     val searchViewModel: SearchViewModel = viewModel()
@@ -171,7 +177,9 @@ fun AppNavHost(
     fun navigateToArtist(name: String) {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty()) {
-            navController.navigate(Screen.ArtistDetail.createRoute(cleanName))
+            navController.navigate(Screen.ArtistDetail.createRoute(cleanName)) {
+                launchSingleTop = true
+            }
         }
     }
 
@@ -183,8 +191,9 @@ fun AppNavHost(
         }
     }
 
-        LaunchedEffect(pendingIntent) {
+    LaunchedEffect(pendingIntent, onboardingDone) {
         val intent = pendingIntent ?: return@LaunchedEffect
+        if (!onboardingDone) return@LaunchedEffect
         try {
             when (intent.getStringExtra("nav_tab")) {
                 "tab_home" -> returnToMainShellTab(0)
@@ -243,14 +252,14 @@ fun AppNavHost(
                     val firstSeg = dataUri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() }
                     val seg = firstSeg ?: run {
                         val raw = dataUri.schemeSpecificPart.substringAfter(':', "").substringAfter('/', "")
-                        runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+                        runCatching { Uri.decode(raw) }.getOrDefault(raw)
                     }
                     host to seg
                 } else {
                     val parts = dataUri.schemeSpecificPart.trimStart('/').split(":", limit = 2)
                     val rawType = parts.getOrNull(0)?.lowercase() ?: ""
                     val rawArg = parts.getOrNull(1) ?: ""
-                    val arg = runCatching { URLDecoder.decode(rawArg, "UTF-8") }.getOrDefault(rawArg)
+                    val arg = runCatching { Uri.decode(rawArg) }.getOrDefault(rawArg)
                     rawType to arg
                 }
                 when (linkType) {
@@ -292,10 +301,6 @@ fun AppNavHost(
         } finally {
             onIntentHandled()
         }
-    }
-
-    val startRoute = remember {
-        if (UserProfileManager.hasCompletedOnboarding.value) Screen.MainShell.route else Screen.Onboarding.route
     }
 
     val backdrop = rememberEchoBackdrop()
@@ -626,11 +631,13 @@ private fun RootNavHost(
         }
 
         composable(Screen.Jam.route) { backStackEntry ->
-            val playbackState by musicController.playbackState.collectAsState()
+            val currentTrack by remember {
+                musicController.playbackState.map { it.currentTrack }.distinctUntilChanged()
+            }.collectAsState(initial = musicController.playbackState.value.currentTrack)
             PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
                 JamScreen(
                     musicController = musicController,
-                    currentTrack = playbackState.currentTrack,
+                    currentTrack = currentTrack,
                     onNavigateBack = { navController.safePopBackStack(backStackEntry) },
                     onOpenPlayer = onExpandPlayer,
                 )

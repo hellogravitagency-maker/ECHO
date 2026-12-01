@@ -5,6 +5,7 @@ import android.net.Uri
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -49,6 +50,8 @@ class CsvPlaylistImporter(
 
             val format = detectFormat(uri.toString(), content)
             importFromString(content, detectedName, format, saveToLibrary)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -64,6 +67,8 @@ class CsvPlaylistImporter(
             val content = readStream(inputStream)
             val format = formatHint ?: detectFormat(playlistName, content)
             importFromString(content, playlistName, format, saveToLibrary)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -111,6 +116,8 @@ class CsvPlaylistImporter(
                     skippedCount = skipped
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -219,7 +226,7 @@ class CsvPlaylistImporter(
                 }
 
                 if (line.startsWith("#EXTINF:", ignoreCase = true)) {
-                    val meta = line.removePrefix("#EXTINF:").removePrefix("#extinf:")
+                    val meta = line.substringAfter(":")
                     val durationSec = meta.substringBefore(",").trim().toLongOrNull() ?: 0L
                     pendingDurationMs = if (durationSec > 0L) durationSec * 1000L else 0L
                     val display = meta.substringAfter(",", "").trim()

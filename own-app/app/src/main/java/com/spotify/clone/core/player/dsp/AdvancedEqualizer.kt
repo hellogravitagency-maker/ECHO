@@ -64,6 +64,7 @@ class AdvancedEqualizer(private val context: Context) {
         context.applicationContext.getSharedPreferences(PRESETS_PREFS, Context.MODE_PRIVATE)
 
     private var hardwareEqualizer: Equalizer? = null
+    private var ownsHardwareEqualizer: Boolean = true
 
     private val _enabled = MutableStateFlow(DspPreferences.graphicEqEnabled.value)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
@@ -88,6 +89,7 @@ class AdvancedEqualizer(private val context: Context) {
         if (audioSessionId <= 0) return
         release()
         try {
+            ownsHardwareEqualizer = true
             hardwareEqualizer = Equalizer(0, audioSessionId)
             applyToHardware()
         } catch (e: Exception) {
@@ -95,12 +97,35 @@ class AdvancedEqualizer(private val context: Context) {
         }
     }
 
+    /**
+     * Shares a single [Equalizer] managed by PlaybackService so the 5-band and 15-band
+     * equalizers never create competing AudioEffect instances on the same audioSessionId.
+     */
+    fun attachSharedEqualizer(equalizer: Equalizer?) {
+        if (ownsHardwareEqualizer) {
+            release()
+        }
+        ownsHardwareEqualizer = false
+        hardwareEqualizer = equalizer
+        if (equalizer != null && isActive()) {
+            applyToHardware()
+        }
+    }
+
+    fun isActive(): Boolean {
+        val currentBands = _bands.value
+        return _enabled.value && currentBands.any { abs(it) >= 0.05f }
+    }
+
     fun release() {
-        try {
-            hardwareEqualizer?.release()
-        } catch (_: Exception) {
+        if (ownsHardwareEqualizer) {
+            try {
+                hardwareEqualizer?.release()
+            } catch (_: Exception) {
+            }
         }
         hardwareEqualizer = null
+        ownsHardwareEqualizer = true
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -205,7 +230,12 @@ class AdvancedEqualizer(private val context: Context) {
             for (hwIdx in 0 until numHwBands) {
                 val centerHz = (eq.getCenterFreq(hwIdx.toShort()) / 1000f).coerceAtLeast(20f)
                 val interpolatedDb = interpolateIsoGainAt(centerHz, currentBands)
-                val mb = ((interpolatedDb / MAX_GAIN_DB) * maxMb)
+                val scaledMb = if (interpolatedDb >= 0f) {
+                    (interpolatedDb / MAX_GAIN_DB) * maxMb
+                } else {
+                    (interpolatedDb / (-MIN_GAIN_DB)) * (-minMb)
+                }
+                val mb = scaledMb
                     .roundToInt()
                     .coerceIn(minMb, maxMb)
                     .toShort()

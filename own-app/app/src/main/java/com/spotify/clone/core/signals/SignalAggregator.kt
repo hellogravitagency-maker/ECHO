@@ -84,12 +84,15 @@ object SignalAggregator {
         config: SignalConfig = SignalConfig()
     ): TrackStatEntity {
         val s = stat ?: emptyTrack(trackKey)
+        if (signal == ExplicitSignal.LIKE && s.likedAt > 0L) return s
+        if (signal == ExplicitSignal.UNLIKE && s.likedAt <= 0L) return s
         val (score0, explicit0) = decayBoth(s.score, s.explicitScore, s.scoreAt, atMs, config)
         val score = if (signal.longTerm) score0 else score0 + signal.reward
-        val explicit = if (signal.longTerm) explicit0 + signal.reward else explicit0
+        val rawExplicit = if (signal.longTerm) explicit0 + signal.reward else explicit0
+        val explicit = if (signal == ExplicitSignal.UNLIKE && explicit0 >= 0.0) rawExplicit.coerceAtLeast(0.0) else rawExplicit
         return s.copy(
             likedAt = when (signal) {
-                ExplicitSignal.LIKE -> if (s.likedAt > 1L) s.likedAt else atMs
+                ExplicitSignal.LIKE -> atMs.coerceAtLeast(1L)
                 ExplicitSignal.UNLIKE -> 0L
                 else -> s.likedAt
             },
@@ -110,9 +113,11 @@ object SignalAggregator {
         val s = stat ?: emptyArtist(artistKey)
         val (score0, explicit0) = decayBoth(s.score, s.explicitScore, s.scoreAt, atMs, config)
         val reward = signal.reward * ARTIST_EXPLICIT_SHARE
+        val rawExplicit = if (signal.longTerm) explicit0 + reward else explicit0
+        val explicit = if (signal == ExplicitSignal.UNLIKE && explicit0 >= 0.0) rawExplicit.coerceAtLeast(0.0) else rawExplicit
         return s.copy(
             score = if (signal.longTerm) score0 else score0 + reward,
-            explicitScore = if (signal.longTerm) explicit0 + reward else explicit0,
+            explicitScore = explicit,
             scoreAt = maxOf(s.scoreAt, atMs)
         )
     }

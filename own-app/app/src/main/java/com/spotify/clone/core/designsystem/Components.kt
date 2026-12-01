@@ -490,15 +490,17 @@ fun EchoHeartButton(
     val isReducedMotion = LocalReducedMotion.current
     val haptics = rememberEchoHaptics()
     var showPulse by remember { mutableStateOf(false) }
+    var wasFavorite by remember { mutableStateOf(isFavorite) }
 
     LaunchedEffect(isFavorite) {
-        if (isFavorite && !isReducedMotion) {
+        if (!wasFavorite && isFavorite && !isReducedMotion) {
             showPulse = true
             delay(280)
             showPulse = false
         } else {
             showPulse = false
         }
+        wasFavorite = isFavorite
     }
 
     val activeHeartColor = c.love

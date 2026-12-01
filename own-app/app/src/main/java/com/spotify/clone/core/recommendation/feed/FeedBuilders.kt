@@ -167,7 +167,16 @@ object FeedBuilders {
         nowMs: Long = System.currentTimeMillis()
     ): Playlist? {
         val week = DailyFeedCoordinator.weekKey(nowMs)
-        weekly?.let { if (it.first == week) return it.second }
+        weekly?.let { cached ->
+            if (cached.first == week) {
+                val filtered = cached.second.tracks.filter {
+                    !EchoRecommendationEngine.isDismissed(it) && !EchoRecommendationEngine.isJunkTitle(it.title)
+                }
+                if (filtered.size >= 5) {
+                    return if (filtered.size == cached.second.tracks.size) cached.second else weeklyPlaylist(week, filtered)
+                }
+            }
+        }
         val candidates = usable(pool)
         DailyFeedCoordinator.storedWeekly("dw", week)?.let { ids ->
             val byId = candidates.associateBy { it.id }

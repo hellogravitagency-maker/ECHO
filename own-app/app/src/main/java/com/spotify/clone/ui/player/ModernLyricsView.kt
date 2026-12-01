@@ -51,11 +51,11 @@ import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoMotion
 import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.rememberEchoHaptics
-import com.spotify.clone.core.lyrics.FixedPositionClock
 import com.spotify.clone.core.lyrics.InstrumentalGap
 import com.spotify.clone.core.lyrics.LyricsDoc
 import com.spotify.clone.core.lyrics.LyricsPlayhead
 import com.spotify.clone.core.lyrics.LyricsRepository
+import com.spotify.clone.core.lyrics.PositionAnchor
 import com.spotify.clone.core.lyrics.PositionClock
 import com.spotify.clone.core.model.LyricsResult
 import com.spotify.clone.core.model.PositionState
@@ -140,7 +140,13 @@ fun ModernLyricsView(
         return
     }
 
-    val posClock = clock ?: remember(currentPositionMs) { FixedPositionClock(currentPositionMs, isPlaying) }
+    val fallbackClock = remember(lyricsDoc) { MutableFixedPositionClock(currentPositionMs, isPlaying) }
+    if (clock == null) {
+        androidx.compose.runtime.SideEffect {
+            fallbackClock.update(currentPositionMs, isPlaying)
+        }
+    }
+    val posClock = clock ?: fallbackClock
     val sizeTierName by SettingsManager.lyricsSizeTier.collectAsState()
     val useRoman by SettingsManager.lyricsUseRomanized.collectAsState()
     val karaoke by PlayerChromePreferences.karaokeEnabled.collectAsState()
@@ -359,4 +365,18 @@ private fun LyricLineItem(
         val subs = listOfNotNull(roman, translation)
         subs.forEach { Text(it, style = subStyle, color = Echo.colors.textPrimary.copy(alpha = SUB_ALPHA)) }
     }
+}
+
+private class MutableFixedPositionClock(initialPosMs: Long, initialPlaying: Boolean) : PositionClock {
+    @Volatile
+    override var anchor: PositionAnchor = PositionAnchor(initialPosMs, 0L, initialPlaying, 1f)
+        private set
+
+    fun update(positionMs: Long, isPlaying: Boolean) {
+        if (anchor.positionMs != positionMs || anchor.isPlaying != isPlaying) {
+            anchor = PositionAnchor(positionMs, 0L, isPlaying, 1f)
+        }
+    }
+
+    override fun nowNanos(): Long = 0L
 }

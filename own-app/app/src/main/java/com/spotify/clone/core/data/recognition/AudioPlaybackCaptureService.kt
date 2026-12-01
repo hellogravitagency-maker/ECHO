@@ -33,10 +33,12 @@ class AudioPlaybackCaptureService : Service() {
         }
 
         try {
+            foregroundStartFailed.value = false
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundServiceType)
             isForegroundReady.value = true
         } catch (_: Exception) {
             isForegroundReady.value = false
+            foregroundStartFailed.value = true
             stopSelf()
             return START_NOT_STICKY
         }
@@ -78,9 +80,11 @@ class AudioPlaybackCaptureService : Service() {
         private const val NOTIFICATION_ID = 8843
 
         val isForegroundReady = MutableStateFlow(false)
+        val foregroundStartFailed = MutableStateFlow(false)
 
         fun stop(context: Context) {
             isForegroundReady.value = false
+            foregroundStartFailed.value = false
             runCatching {
                 context.stopService(Intent(context, AudioPlaybackCaptureService::class.java))
             }

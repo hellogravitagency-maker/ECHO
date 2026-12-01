@@ -49,7 +49,7 @@ fun SignalPathDialog(
                 row(
                     icon = Icons.Filled.Headphones,
                     title = info.outputDeviceName,
-                    subtitle = "${info.outputDeviceType} · Headroom ${String.format("%.1f", info.headroomDb)} dB",
+                    subtitle = "${info.outputDeviceType} · Headroom ${String.format(java.util.Locale.US, "%.1f", info.headroomDb)} dB",
                 )
             }
         }

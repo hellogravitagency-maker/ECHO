@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -60,6 +61,9 @@ fun CanvasVideoPlayer(
     }
     val shouldPlayVideo = !isCellular || allowOnCellular
     val isVideoActive = isVideoReady && !canvasUrl.isNullOrBlank() && shouldPlayVideo
+    val latestCanvasUrl by rememberUpdatedState(canvasUrl)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestOnVideoActiveChange by rememberUpdatedState(onVideoActiveChange)
 
     LaunchedEffect(isVideoActive) {
         onVideoActiveChange?.invoke(isVideoActive)
@@ -112,7 +116,7 @@ fun CanvasVideoPlayer(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            onVideoActiveChange?.invoke(false)
+            latestOnVideoActiveChange?.invoke(false)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -122,7 +126,7 @@ fun CanvasVideoPlayer(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> if (isPlaying && !canvasUrl.isNullOrBlank()) exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> if (latestIsPlaying && !latestCanvasUrl.isNullOrBlank()) exoPlayer.play()
                 else -> Unit
             }
         }

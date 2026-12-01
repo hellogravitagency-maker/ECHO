@@ -9,7 +9,10 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.spotify.clone.core.data.NetworkSecurity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -97,24 +100,30 @@ object AppUpdateManager {
 
         // Strategy 1: Ultra-fast Global Edge CDN (jsDelivr)
         try {
+            currentCoroutineContext().ensureActive()
             val cdnUrl = "https://cdn.jsdelivr.net/gh/$githubOwner/$githubRepo@main/version.json?t=$timestamp"
             val cdnOutcome = fetchVersionFromJson(cdnUrl, cleanCurrent, currentCode)
             if (cdnOutcome != null) {
                 Log.d(TAG, "Checked via jsDelivr CDN: update=${cdnOutcome.update?.versionName ?: "up-to-date"}")
                 return@withContext Result.success(cdnOutcome.update)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "jsDelivr CDN check failed, trying raw GitHub: ${e.message}")
         }
 
         // Strategy 2: Fast raw version.json from GitHub
         try {
+            currentCoroutineContext().ensureActive()
             val rawUrl = "https://raw.githubusercontent.com/$githubOwner/$githubRepo/main/version.json?t=$timestamp"
             val rawOutcome = fetchVersionFromJson(rawUrl, cleanCurrent, currentCode)
             if (rawOutcome != null) {
                 Log.d(TAG, "Checked via raw GitHub: update=${rawOutcome.update?.versionName ?: "up-to-date"}")
                 return@withContext Result.success(rawOutcome.update)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Raw version.json not available, falling back to GitHub Releases API: ${e.message}")
         }
@@ -122,15 +131,18 @@ object AppUpdateManager {
         // Strategy 3: GitHub Releases API
         var connection: HttpURLConnection? = null
         try {
+            currentCoroutineContext().ensureActive()
             val apiUrl = "https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest"
-            val url = URL(apiUrl)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 10000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
-                setRequestProperty("User-Agent", "ECHO-Android-Updater")
-            }
+            connection = openTrustedUpdateConnection(
+                startUrl = apiUrl,
+                connectTimeoutMs = 8000,
+                readTimeoutMs = 10000,
+                headers = mapOf(
+                    "Accept" to "application/vnd.github.v3+json",
+                    "User-Agent" to "ECHO-Android-Updater"
+                ),
+                allowCdnRedirects = false
+            )
 
             val responseCode = connection.responseCode
             if (responseCode == 404) {
@@ -141,7 +153,7 @@ object AppUpdateManager {
                 return@withContext Result.failure(Exception("GitHub API error: HTTP $responseCode"))
             }
 
-            val responseBody = NetworkSecurity.readBoundedText(connection.inputStream)
+            val responseBody = connection.inputStream.use { NetworkSecurity.readBoundedText(it) }
             val json = JSONObject(responseBody)
 
             val rawTagName = json.safeOptString("tag_name")
@@ -182,6 +194,8 @@ object AppUpdateManager {
             } else {
                 Result.success(null)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Update check failed: ${e.message}", e)
             Result.failure(e)
@@ -192,22 +206,81 @@ object AppUpdateManager {
 
     private data class JsonCheckOutcome(val update: UpdateInfo?)
 
-    private fun fetchVersionFromJson(rawUrl: String, currentVersion: String, currentCode: Long = -1L): JsonCheckOutcome? {
-        val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000
-            readTimeout = 7000
-            useCaches = false
-            defaultUseCaches = false
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "ECHO-Android-Updater")
-            setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
-            setRequestProperty("Pragma", "no-cache")
+    private fun openTrustedUpdateConnection(
+        startUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        headers: Map<String, String>,
+        allowCdnRedirects: Boolean,
+        useCaches: Boolean = true
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        var redirectCount = 0
+        val maxRedirects = 6
+        while (redirectCount < maxRedirects) {
+            if (!NetworkSecurity.isTrustedUpdateUrl(currentUrl, allowCdnRedirects = allowCdnRedirects)) {
+                throw SecurityException("Blocked untrusted host or non-HTTPS scheme")
+            }
+            val url = URL(currentUrl)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                this.useCaches = useCaches
+                defaultUseCaches = useCaches
+                requestMethod = "GET"
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            try {
+                val status = conn.responseCode
+                if (status == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    status == HttpURLConnection.HTTP_MOVED_PERM ||
+                    status == HttpURLConnection.HTTP_SEE_OTHER ||
+                    status == 307 || status == 308
+                ) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (!location.isNullOrBlank()) {
+                        val nextUrl = if (location.startsWith("http", ignoreCase = true)) {
+                            location
+                        } else {
+                            URL(url, location).toString()
+                        }
+                        if (!NetworkSecurity.isTrustedUpdateUrl(nextUrl, allowCdnRedirects = allowCdnRedirects)) {
+                            throw SecurityException("Blocked redirect to untrusted update host")
+                        }
+                        currentUrl = nextUrl
+                        redirectCount++
+                        continue
+                    }
+                }
+                return conn
+            } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
         }
+        throw Exception("Too many redirects")
+    }
+
+    private fun fetchVersionFromJson(rawUrl: String, currentVersion: String, currentCode: Long = -1L): JsonCheckOutcome? {
+        val connection = openTrustedUpdateConnection(
+            startUrl = rawUrl,
+            connectTimeoutMs = 7000,
+            readTimeoutMs = 7000,
+            headers = mapOf(
+                "User-Agent" to "ECHO-Android-Updater",
+                "Cache-Control" to "no-cache, no-store, must-revalidate",
+                "Pragma" to "no-cache"
+            ),
+            allowCdnRedirects = false,
+            useCaches = false
+        )
 
         try {
             if (connection.responseCode != 200) return null
 
-            val response = NetworkSecurity.readBoundedText(connection.inputStream)
+            val response = connection.inputStream.use { NetworkSecurity.readBoundedText(it) }
             val json = JSONObject(response)
 
             val remoteVersion = json.safeOptString("versionName").removePrefix("v").trim()
@@ -329,6 +402,7 @@ object AppUpdateManager {
                     var totalRead = 0L
 
                     while (input.read(buffer).also { bytesRead = it } != -1) {
+                        currentCoroutineContext().ensureActive()
                         output.write(buffer, 0, bytesRead)
                         totalRead += bytesRead
                         if (totalSize > 0) {
@@ -358,6 +432,9 @@ object AppUpdateManager {
                 Log.e(TAG, "Downloaded APK rejected (size=$len, shaOk=$isShaValid, pkgOk=$isPackageValid)")
                 null
             }
+        } catch (e: CancellationException) {
+            tempFile?.let { if (it.exists()) it.delete() }
+            throw e
         } catch (e: Exception) {
             tempFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "Download failed: ${e.message}", e)
@@ -492,13 +569,24 @@ object AppUpdateManager {
 
     /**
      * Semantic version comparator: returns true if remote > current.
+     * Supports optional `v` prefix, `+build` metadata, and `-prerelease` suffixes.
      */
     fun isNewerVersion(remote: String, current: String): Boolean {
         if (remote.isBlank() || current.isBlank()) return false
         val digitRegex = Regex("^\\d+")
-        val rParts = remote.split(".").mapNotNull { digitRegex.find(it.trim())?.value?.toIntOrNull() }
-        val cParts = current.split(".").mapNotNull { digitRegex.find(it.trim())?.value?.toIntOrNull() }
-        if (rParts.isEmpty() || cParts.isEmpty()) return false
+        fun parse(raw: String): Pair<List<Int>, List<String>>? {
+            val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore("+")
+            if (clean.isBlank()) return null
+            val coreStr = clean.substringBefore("-")
+            val preStr = clean.substringAfter("-", "").takeIf { it.isNotBlank() }
+            val parts = coreStr.split(".").mapNotNull { digitRegex.find(it.trim())?.value?.toIntOrNull() }
+            if (parts.isEmpty()) return null
+            val preParts = preStr?.split(".")?.filter { it.isNotBlank() }.orEmpty()
+            return parts to preParts
+        }
+
+        val (rParts, rPre) = parse(remote) ?: return false
+        val (cParts, cPre) = parse(current) ?: return false
 
         val maxLen = maxOf(rParts.size, cParts.size)
         for (i in 0 until maxLen) {
@@ -506,6 +594,28 @@ object AppUpdateManager {
             val c = cParts.getOrElse(i) { 0 }
             if (r > c) return true
             if (r < c) return false
+        }
+
+        // Core versions are equal: stable release > pre-release.
+        if (rPre.isEmpty() && cPre.isNotEmpty()) return true
+        if (rPre.isNotEmpty() && cPre.isEmpty()) return false
+        if (rPre.isEmpty() && cPre.isEmpty()) return false
+
+        val maxPre = maxOf(rPre.size, cPre.size)
+        for (i in 0 until maxPre) {
+            if (i >= rPre.size) return false
+            if (i >= cPre.size) return true
+            val rp = rPre[i]
+            val cp = cPre[i]
+            val rn = rp.toIntOrNull()
+            val cn = cp.toIntOrNull()
+            val cmp = when {
+                rn != null && cn != null -> rn.compareTo(cn)
+                rn != null -> -1 // numeric identifiers have lower precedence than non-numeric
+                cn != null -> 1
+                else -> rp.compareTo(cp)
+            }
+            if (cmp != 0) return cmp > 0
         }
         return false
     }

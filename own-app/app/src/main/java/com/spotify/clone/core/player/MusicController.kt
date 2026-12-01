@@ -91,11 +91,12 @@ class MusicController private constructor(rawContext: Context) {
     private var continuationJob: Job? = null
     private val resolvingTrackIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     @Volatile private var queueGenerationId: Long = 0L
-    private var pendingAction: (() -> Unit)? = null
+    private val pendingActions = ArrayDeque<() -> Unit>()
     private var playerListener: Player.Listener? = null
     private var lastWidgetTrackId: String? = null
     private var lastWidgetIsPlaying: Boolean? = null
     private var lastWidgetError: String? = null
+    private var lastWidgetProgressMs: Long = 0L
 
     private val repository = AudioRepository(context.applicationContext)
     private val scrobbleManager = ScrobbleManager.getInstance(context.applicationContext)
@@ -248,8 +249,9 @@ class MusicController private constructor(rawContext: Context) {
                     player.setPlaybackSpeed(_playbackSpeed.value)
                 }
                 updateState()
-                pendingAction?.invoke()
-                pendingAction = null
+                while (pendingActions.isNotEmpty()) {
+                    pendingActions.removeFirst().invoke()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to connect to MediaController", e)
             }
@@ -326,7 +328,14 @@ class MusicController private constructor(rawContext: Context) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) tracker.end(EndReason.COMPLETED)
+                if (playbackState == Player.STATE_ENDED) {
+                    tracker.end(EndReason.COMPLETED)
+                    if (sleepTimerEndOfTrack) {
+                        controller?.pause()
+                        cancelSleepTimer()
+                        EchoNotificationManager.showSleepTimerEnded(context)
+                    }
+                }
                 syncClock()
                 _playbackState.update { it.copy(isLoading = playbackState == Player.STATE_BUFFERING) }
                 updateState()
@@ -340,22 +349,9 @@ class MusicController private constructor(rawContext: Context) {
                         )
                     } else if (isJamGuestSession()) {
                         val pending = pendingJamSyncAfterLoad
-                        pendingJamSyncAfterLoad = null
-                        val jam = jamRepository.roomState.value
-                        val syncEvent = pending ?: jam.currentTrack?.let { t ->
-                            RemoteJamSyncEvent(
-                                revision = jam.revision,
-                                track = t,
-                                queue = jam.queue,
-                                queueIndex = jam.queueIndex,
-                                positionMs = jam.positionMs,
-                                stateTimestampMs = jam.stateTimestampMs,
-                                clockOffsetMs = jam.clockOffsetMs,
-                                isPlaying = jam.isPlaying
-                            )
-                        }
-                        if (syncEvent != null) {
-                            applyRemoteJamSync(syncEvent, forceReapply = true)
+                        if (pending != null) {
+                            pendingJamSyncAfterLoad = null
+                            applyRemoteJamSync(pending, forceReapply = true)
                         }
                     }
                 }
@@ -418,6 +414,7 @@ class MusicController private constructor(rawContext: Context) {
                 )
                 val track = currentQueue.getOrNull(player.currentMediaItemIndex)?.takeIf { it.id == mediaId }
                     ?: currentQueue.find { it.id == mediaId }
+                val genAtStart = queueGenerationId
                 // Only a natural track end triggers "end of track"; a manual skip or a
                 // new queue (PLAYLIST_CHANGED) must not pause playback.
                 if (sleepTimerEndOfTrack && (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -426,13 +423,14 @@ class MusicController private constructor(rawContext: Context) {
                     cancelSleepTimer()
                     EchoNotificationManager.showSleepTimerEnded(context)
                     if (track != null) {
+                        _playbackState.update { it.copy(currentTrack = track, errorMessage = null) }
                         tracker.start(track, sourceFor(track, reason), player.currentMediaItemIndex, isSpotifyShuffleEnabled, playing = false)
+                        resolveTrackInBackgroundIfNeeded(track, genAtStart)
                     }
+                    syncClock()
                     updateState()
                     return
                 }
-
-                val genAtStart = queueGenerationId
 
                 if (track != null) {
                     _playbackState.update { it.copy(currentTrack = track, errorMessage = null) }
@@ -527,7 +525,14 @@ class MusicController private constructor(rawContext: Context) {
                     autoplayRun += unique.size
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
-                    unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                    val p = controller
+                    if (p != null) {
+                        unique.forEach { p.addMediaItem(it.toMediaItem()) }
+                    } else {
+                        pendingActions.addLast {
+                            unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                        }
+                    }
                     EchoNotificationManager.showSmartRadioStarted(context, currentTrack, unique.size)
                     updateState()
                 }
@@ -558,6 +563,7 @@ class MusicController private constructor(rawContext: Context) {
                             val currentPos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
                             val wasIdleOrErrored = player?.playbackState == Player.STATE_IDLE
                             player?.replaceMediaItem(idx, resolved.toMediaItem())
+                            val isActiveSlot = player == null || player.currentMediaItemIndex == idx
                             if (player?.currentMediaItemIndex == idx) {
                                 player.seekTo(idx, currentPos)
                                 if (wasIdleOrErrored) {
@@ -565,7 +571,12 @@ class MusicController private constructor(rawContext: Context) {
                                     player.play()
                                 }
                             }
-                            _playbackState.update { it.copy(currentTrack = resolved, errorMessage = null) }
+                            if (isActiveSlot && _playbackState.value.currentTrack?.id == track.id) {
+                                _playbackState.update { it.copy(currentTrack = resolved, errorMessage = null) }
+                                if (castPlayback.sessionState.value.isConnected) {
+                                    castPlayback.castTrack(resolved, currentPos)
+                                }
+                            }
                         }
                     } else if (controller?.currentMediaItemIndex == idx && controller?.playbackState == Player.STATE_IDLE) {
                         if (skipBrokenTrack()) return@withContext
@@ -578,6 +589,10 @@ class MusicController private constructor(rawContext: Context) {
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Background stream resolution failed for '${track.title}': ${e.message}")
             } finally {
                 resolvingTrackIds.remove(track.id)
             }
@@ -800,6 +815,11 @@ class MusicController private constructor(rawContext: Context) {
                     publishJamHostState(_playbackState.value.currentTrack, pos, true)
                 }
 
+                if (now - lastWidgetProgressMs >= 5_000L) {
+                    lastWidgetProgressMs = now
+                    notifyWidgetIfNeeded(force = true)
+                }
+
                 delay(if (hasSubscribers) 150L else 500L)
             }
         }
@@ -931,7 +951,8 @@ class MusicController private constructor(rawContext: Context) {
                         player.prepare()
                         if (effectivePlayWhenReady) player.play() else player.pause()
                     } else {
-                        pendingAction = {
+                        pendingActions.clear()
+                        pendingActions.addLast {
                             controller?.let {
                                 it.shuffleModeEnabled = false
                                 it.setMediaItems(mediaItems, startIndex, clampedStartMs)
@@ -1044,7 +1065,14 @@ class MusicController private constructor(rawContext: Context) {
                     autoplayRun += unique.size
                     currentQueue = currentQueue + unique
                     originalQueueOrder = originalQueueOrder + unique
-                    unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                    val p = controller
+                    if (p != null) {
+                        unique.forEach { p.addMediaItem(it.toMediaItem()) }
+                    } else {
+                        pendingActions.addLast {
+                            unique.forEach { controller?.addMediaItem(it.toMediaItem()) }
+                        }
+                    }
                     EchoNotificationManager.showSmartRadioStarted(context, seedTrack, unique.size)
                     updateState()
                 }
@@ -1166,7 +1194,7 @@ class MusicController private constructor(rawContext: Context) {
             if (targetTrack != null) {
                 playTrackInternal(targetTrack, currentQueue.ifEmpty { listOf(targetTrack) }, 0L, playWhenReady = true)
             } else {
-                pendingAction = { togglePlayPauseInternal() }
+                pendingActions.addLast { togglePlayPauseInternal() }
             }
             return
         }
@@ -1193,10 +1221,24 @@ class MusicController private constructor(rawContext: Context) {
         skipNextInternal()
     }
 
+    /** Suspends up to [timeoutMs] until the underlying MediaController connects. */
+    suspend fun awaitConnected(timeoutMs: Long = 3_000L): Boolean {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (controller == null && android.os.SystemClock.elapsedRealtime() - start < timeoutMs) {
+            delay(50L)
+        }
+        return controller != null
+    }
+
     private fun skipNextInternal() {
         val player = controller
         if (player == null) {
-            pendingAction = { skipNextInternal() }
+            val target = _playbackState.value.currentTrack ?: EchoWidgetManager.getPersistedTrack(context)
+            if (currentQueue.isEmpty() && target != null) {
+                playTrackInternal(target, listOf(target), 0L, playWhenReady = true)
+            } else {
+                pendingActions.addLast { skipNextInternal() }
+            }
             return
         }
         autoplayRun = 0
@@ -1222,7 +1264,12 @@ class MusicController private constructor(rawContext: Context) {
     private fun skipPreviousInternal() {
         val player = controller
         if (player == null) {
-            pendingAction = { skipPreviousInternal() }
+            val target = _playbackState.value.currentTrack ?: EchoWidgetManager.getPersistedTrack(context)
+            if (currentQueue.isEmpty() && target != null) {
+                playTrackInternal(target, listOf(target), 0L, playWhenReady = true)
+            } else {
+                pendingActions.addLast { skipPreviousInternal() }
+            }
             return
         }
         autoplayRun = 0
@@ -1328,11 +1375,28 @@ class MusicController private constructor(rawContext: Context) {
 
     /** Upcoming tracks back in their pre-shuffle order (those after [active] first, then the wrapped head). */
     private fun originalOrderOf(original: List<Track>, active: Track, upcoming: List<Track>): List<Track> {
-        val left = upcoming.mapTo(HashSet()) { it.id }
+        val remainingCounts = HashMap<String, Int>(upcoming.size)
+        for (t in upcoming) {
+            remainingCounts[t.id] = (remainingCounts[t.id] ?: 0) + 1
+        }
         val ai = original.indexOfFirst { it.id == active.id }
-        val ordered = (original.drop(ai + 1) + original.take(ai.coerceAtLeast(0))).filter { it.id in left }
-        val seen = ordered.mapTo(HashSet()) { it.id }
-        return ordered + upcoming.filter { it.id !in seen }
+        val rotated = original.drop(ai + 1) + original.take(ai.coerceAtLeast(0))
+        val ordered = ArrayList<Track>(upcoming.size)
+        for (t in rotated) {
+            val left = remainingCounts[t.id] ?: 0
+            if (left > 0) {
+                ordered.add(t)
+                remainingCounts[t.id] = left - 1
+            }
+        }
+        for (t in upcoming) {
+            val left = remainingCounts[t.id] ?: 0
+            if (left > 0) {
+                ordered.add(t)
+                remainingCounts[t.id] = left - 1
+            }
+        }
+        return ordered
     }
 
     /** Swaps everything after [idx] in the player and in the logical queue. Main thread. */
@@ -1515,7 +1579,10 @@ class MusicController private constructor(rawContext: Context) {
         val updated = currentQueue.toMutableList()
         val removed = updated.removeAt(index)
         currentQueue = updated
-        originalQueueOrder = originalQueueOrder.filterNot { it.id == removed.id }
+        val origRemoveIdx = originalQueueOrder.indexOfLast { it.id == removed.id }
+        if (origRemoveIdx >= 0) {
+            originalQueueOrder = originalQueueOrder.toMutableList().apply { removeAt(origRemoveIdx) }
+        }
         val ctrlCount = controller?.mediaItemCount ?: 0
         if (index < ctrlCount) {
             controller?.removeMediaItem(index)
@@ -1702,7 +1769,7 @@ class MusicController private constructor(rawContext: Context) {
         playJob = null
         continuationJob?.cancel()
         continuationJob = null
-        pendingAction = null
+        pendingActions.clear()
         playerListener?.let { listener ->
             controller?.removeListener(listener)
         }

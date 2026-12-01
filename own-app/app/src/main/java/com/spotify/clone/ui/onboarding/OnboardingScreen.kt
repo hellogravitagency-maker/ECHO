@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -442,7 +443,10 @@ private fun ProfileStep(
                         Modifier
                             .size(Echo.spacing.minHitArea)
                             .echoPress(haptic = EchoHapticType.Selection) { onAvatarSelect(option.id) }
-                            .semantics { contentDescription = "${option.label} avatar" },
+                            .semantics {
+                                contentDescription = "${option.label} avatar"
+                                this.selected = selected
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -532,7 +536,10 @@ private fun Swatch(label: String, selected: Boolean, onClick: () -> Unit, circle
         Modifier
             .echoPress(haptic = EchoHapticType.Selection, onClick = onClick)
             .padding(horizontal = Echo.spacing.s2, vertical = Echo.spacing.s1)
-            .semantics { this.contentDescription = label },
+            .semantics {
+                this.contentDescription = label
+                this.selected = selected
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Echo.spacing.s1)
     ) {
@@ -665,12 +672,16 @@ private fun ArtistsStep(
             items(filtered, key = { it.artist.name }) { rec ->
                 val artist = rec.artist
                 val isSelected = artist.name in selectedArtists
+                val reduced = LocalReducedMotion.current
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .animateItem()
                         .echoPress(haptic = EchoHapticType.Selection) { onToggleArtist(artist.name) }
-                        .semantics { contentDescription = if (isSelected) "${artist.name}, selected" else artist.name }
+                        .semantics {
+                            contentDescription = if (isSelected) "${artist.name}, selected" else artist.name
+                            this.selected = isSelected
+                        }
                 ) {
                     Box(contentAlignment = Alignment.BottomEnd) {
                         EchoArtistAvatar(
@@ -682,8 +693,8 @@ private fun ArtistsStep(
                         )
                         androidx.compose.animation.AnimatedVisibility(
                             visible = isSelected,
-                            enter = fadeIn(EchoMotion.effectsFast()) + scaleIn(EchoMotion.pop()),
-                            exit = fadeOut(tween(EchoMotion.DurationPress)) + scaleOut(tween(EchoMotion.DurationPress)),
+                            enter = if (reduced) fadeIn(tween(EchoMotion.ReducedMotionFade)) else fadeIn(EchoMotion.effectsFast()) + scaleIn(EchoMotion.pop()),
+                            exit = if (reduced) fadeOut(tween(EchoMotion.ReducedMotionFade)) else fadeOut(tween(EchoMotion.DurationPress)) + scaleOut(tween(EchoMotion.DurationPress)),
                         ) {
                             Box(
                                 Modifier

@@ -94,6 +94,7 @@ import com.spotify.clone.core.designsystem.LocalReducedMotion
 import com.spotify.clone.core.designsystem.echoPress
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
+import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 
 private val CircleSize = 168.dp
 private val RingWidth = 2.dp
@@ -165,11 +166,9 @@ fun RecognitionScreen(
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             selectedMode = CaptureInputMode.DEVICE_AUDIO
             service.startInternalPlaybackCapture(result.resultCode, data)
-        } else if (service.hasMicrophonePermission()) {
-            selectedMode = CaptureInputMode.MICROPHONE
-            service.startListening()
         } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            selectedMode = CaptureInputMode.MICROPHONE
+            Toast.makeText(context, "Device audio capture cancelled", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -216,12 +215,17 @@ fun RecognitionScreen(
         listenMic()
     }
 
-    val ring by rememberInfiniteTransition(label = "echo_ring").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(RING_PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
-        label = "echo_ring_t"
-    )
+    val ring = if (isListening && !reduced) {
+        val animated by rememberInfiniteTransition(label = "echo_ring").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(RING_PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
+            label = "echo_ring_t"
+        )
+        animated
+    } else {
+        0f
+    }
     val liveAmp = (state as? RecognitionState.Listening)?.amplitude ?: 0f
     val buttonPulse by animateFloatAsState(
         targetValue = if (isListening && !reduced) 1f + liveAmp * 0.11f else 1f,
@@ -229,6 +233,7 @@ fun RecognitionScreen(
         label = "button_amp_pulse"
     )
 
+    val miniPlayerClearance = LocalMiniPlayerScrollClearance.current
     Box(modifier.fillMaxSize().background(c.bg)) {
         Column(
             modifier = Modifier
@@ -237,7 +242,12 @@ fun RecognitionScreen(
                 .navigationBarsPadding()
                 .padding(top = Echo.insets.navBarHeight)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Echo.spacing.screenMargin, vertical = Echo.spacing.s4),
+                .padding(
+                    start = Echo.spacing.screenMargin,
+                    end = Echo.spacing.screenMargin,
+                    top = Echo.spacing.s4,
+                    bottom = Echo.spacing.s4 + miniPlayerClearance
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Echo.spacing.s4)
         ) {
@@ -354,7 +364,9 @@ fun RecognitionScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, text)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Share Song"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(share, "Share Song"))
+                                }
                             },
                             style = EchoIconButtonStyle.Tinted,
                         )

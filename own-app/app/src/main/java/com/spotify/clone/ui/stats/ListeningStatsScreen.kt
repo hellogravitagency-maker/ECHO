@@ -196,7 +196,8 @@ fun ListeningStatsScreen(
                 if (state.recentTracks.isNotEmpty()) {
                     item(key = "stats_recent_header") { EchoShelfHeader("Recently Played") }
                     val recent = state.recentTracks.take(10)
-                    items(recent, key = { "stat_track_${it.id}" }) { track ->
+                    items(recent.size, key = { idx -> "stat_track_${recent[idx].id}_$idx" }) { idx ->
+                        val track = recent[idx]
                         EchoTrackRow(
                             track = track,
                             isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
@@ -207,7 +208,7 @@ fun ListeningStatsScreen(
                             },
                             onSwipeQueue = { musicController.playNext(track) },
                             onSwipeFavorite = { musicController.toggleFavorite(track) },
-                            showSeparator = track != recent.last(),
+                            showSeparator = idx < recent.lastIndex,
                         )
                     }
                 }

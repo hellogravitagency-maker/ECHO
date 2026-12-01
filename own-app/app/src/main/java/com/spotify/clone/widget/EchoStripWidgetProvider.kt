@@ -8,6 +8,6 @@ import android.content.Context
 class EchoStripWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        EchoWidgetManager.updateProvider(context, appWidgetManager, appWidgetIds, EchoWidgetManager.WidgetKind.STRIP)
+        EchoWidgetManager.updateProvider(context, appWidgetManager, appWidgetIds, EchoWidgetManager.WidgetKind.STRIP, pendingResult = goAsync())
     }
 }

@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.spotify.clone.MainActivity
 import com.spotify.clone.R
 import com.spotify.clone.SpotifyCloneApp
+import com.spotify.clone.core.player.automix.AutoMixPreferences
 import com.spotify.clone.core.player.dsp.AdvancedEqualizer
 import com.spotify.clone.core.player.dsp.AutoEqManager
 import com.spotify.clone.core.player.dsp.ClarityProcessor
@@ -70,6 +71,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         SettingsManager.init(this)
+        AutoMixPreferences.init(this)
         DspPreferences.init(this)
         parametricEqualizer = ParametricEqualizer()
         clarityProcessor = ClarityProcessor()
@@ -87,6 +89,12 @@ class PlaybackService : MediaSessionService() {
             SettingsManager.crossfadeSeconds.collectLatest { restartFade() }
         }
         serviceScope.launch {
+            AutoMixPreferences.enabled.collectLatest { restartFade() }
+        }
+        serviceScope.launch {
+            AutoMixPreferences.maxTransitionSeconds.collectLatest { restartFade() }
+        }
+        serviceScope.launch {
             SettingsManager.eqUpdateSignal.collectLatest { applyDspSettings() }
         }
         serviceScope.launch {
@@ -100,6 +108,7 @@ class PlaybackService : MediaSessionService() {
                     if (::loudnessNormalizer.isInitialized) loudnessNormalizer.reloadFromPreferences()
                     if (::advancedEqualizer.isInitialized) advancedEqualizer.reloadFromPreferences()
                     if (::autoEqManager.isInitialized) autoEqManager.reloadFromPreferences()
+                    applyDspSettings()
                 }
             }
         }
@@ -114,7 +123,9 @@ class PlaybackService : MediaSessionService() {
         fadeJob?.cancel()
         fadeJob = null
         val p = player ?: return
-        val fadeMs = SettingsManager.crossfadeSeconds.value * 1000L
+        val manualFadeSec = SettingsManager.crossfadeSeconds.value
+        val autoMixSec = if (AutoMixPreferences.enabled.value) AutoMixPreferences.maxTransitionSeconds.value else 0
+        val fadeMs = maxOf(manualFadeSec, autoMixSec) * 1000L
         if (fadeMs <= 0L || !p.isPlaying) {
             if (p.volume != 1f) p.volume = 1f
             return
@@ -131,16 +142,19 @@ class PlaybackService : MediaSessionService() {
     private fun attachAudioEffects(audioSessionId: Int) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
         releaseAudioEffects()
-        advancedEqualizer.attachToSession(audioSessionId)
         try {
             equalizer = Equalizer(0, audioSessionId)
         } catch (e: Exception) {
             Log.w(TAG, "Hardware Equalizer unavailable on session $audioSessionId: ${e.message}")
         }
+        advancedEqualizer.attachSharedEqualizer(equalizer)
         try {
             loudnessEnhancer = LoudnessEnhancer(audioSessionId)
         } catch (e: Exception) {
             Log.w(TAG, "LoudnessEnhancer unavailable on session $audioSessionId: ${e.message}")
+        }
+        runCatching {
+            MusicController.getInstance(this).hapticsController.attachAudioSession(audioSessionId)
         }
         applyDspSettings()
     }
@@ -158,31 +172,36 @@ class PlaybackService : MediaSessionService() {
         // AudioEffect mixer does not apply a -3..-6 dB preamp headroom cut unnecessarily.
         val enableEq = shouldEnableEqualizer(userEqEnabled, userBands)
 
-        try {
-            equalizer?.let { eq ->
-                eq.enabled = enableEq
-                if (enableEq) {
-                    val range = eq.bandLevelRange
-                    val minMb = range[0].toInt()
-                    val maxMb = range[1].toInt()
-                    val numBands = eq.numberOfBands.toInt()
+        // When 15-band Graphic EQ is active, it owns the single hardware Equalizer instance.
+        if (::advancedEqualizer.isInitialized && advancedEqualizer.isActive()) {
+            advancedEqualizer.attachSharedEqualizer(equalizer)
+        } else {
+            try {
+                equalizer?.let { eq ->
+                    eq.enabled = enableEq
+                    if (enableEq) {
+                        val range = eq.bandLevelRange
+                        val minMb = range[0].toInt()
+                        val maxMb = range[1].toInt()
+                        val numBands = eq.numberOfBands.toInt()
 
-                    for (b in 0 until numBands) {
-                        val centerHz = eq.getCenterFreq(b.toShort()) / 1000f
-                        val userBandIdx = when {
-                            centerHz < 120f -> 0
-                            centerHz < 450f -> 1
-                            centerHz < 1800f -> 2
-                            centerHz < 6500f -> 3
-                            else -> 4
+                        for (b in 0 until numBands) {
+                            val centerHz = eq.getCenterFreq(b.toShort()) / 1000f
+                            val userBandIdx = when {
+                                centerHz < 120f -> 0
+                                centerHz < 450f -> 1
+                                centerHz < 1800f -> 2
+                                centerHz < 6500f -> 3
+                                else -> 4
+                            }
+                            val levelMb = scaleEqMillibels(userBands[userBandIdx], minMb, maxMb)
+                            eq.setBandLevel(b.toShort(), levelMb)
                         }
-                        val levelMb = scaleEqMillibels(userBands[userBandIdx], minMb, maxMb)
-                        eq.setBandLevel(b.toShort(), levelMb)
                     }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed applying EQ settings: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed applying EQ settings: ${e.message}")
         }
 
         // Route loudness normalization cleanly through the 32-bit float LoudnessNormalizer DSP
@@ -202,6 +221,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseAudioEffects() {
+        if (::advancedEqualizer.isInitialized) {
+            advancedEqualizer.attachSharedEqualizer(null)
+        }
         try { equalizer?.release() } catch (_: Exception) {}
         equalizer = null
         try { loudnessEnhancer?.release() } catch (_: Exception) {}

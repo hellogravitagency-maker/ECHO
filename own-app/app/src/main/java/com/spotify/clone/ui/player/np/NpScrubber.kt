@@ -97,8 +97,9 @@ internal fun NpScrubber(
     val clock = controller.positionClock
     val positions = controller.positionState
     val pos by positions.collectAsState()
-    val duration by remember(fallbackDurationMs) {
-        derivedStateOf { if (pos.durationMs > 0L) pos.durationMs else fallbackDurationMs }
+    val latestFallbackDuration by rememberUpdatedState(fallbackDurationMs)
+    val duration by remember {
+        derivedStateOf { if (pos.durationMs > 0L) pos.durationMs else latestFallbackDuration }
     }
     val tick = rememberFrameTick(isPlaying, positions)
 

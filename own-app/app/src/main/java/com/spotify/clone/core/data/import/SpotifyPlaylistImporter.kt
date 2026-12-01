@@ -3,13 +3,14 @@ package com.spotify.clone.core.data.import
 import android.content.Context
 import android.util.Log
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.data.NetworkSecurity
+import com.spotify.clone.core.data.runCatchingCancellable
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 data class SpotifyImportResult(
     val playlist: Playlist,
@@ -54,7 +55,7 @@ class SpotifyPlaylistImporter(
 
             val resolvedTracks = if (resolveStreams) {
                 rawTracks.map { t ->
-                    val match = runCatching {
+                    val match = runCatchingCancellable {
                         audioRepository.search("${t.title} ${t.artistName}").firstOrNull()
                     }.getOrNull()
                     match ?: t
@@ -90,6 +91,8 @@ class SpotifyPlaylistImporter(
                     matchedCount = resolvedTracks.count { !it.mediaUri.startsWith("spotify:") }
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Spotify playlist import failed: ${e.message}", e)
             Result.failure(e)
@@ -103,18 +106,17 @@ class SpotifyPlaylistImporter(
         val tracks: List<Track>
     )
 
-    private fun fetchViaPublicEmbed(playlistId: String): FetchedSpotifyPlaylist {
+    private suspend fun fetchViaPublicEmbed(playlistId: String): FetchedSpotifyPlaylist {
         val embedUrl = "https://open.spotify.com/embed/playlist/$playlistId"
-        val conn = (URL(embedUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-            )
-        }
-        val html = conn.inputStream.bufferedReader().readText()
-        conn.disconnect()
+        val html = NetworkSecurity.httpGetText(
+            urlStr = embedUrl,
+            headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            ),
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 15_000,
+            maxAttempts = 1
+        ) ?: return FetchedSpotifyPlaylist("Imported Playlist", "", "", emptyList())
 
         val nextDataMatch = Regex("""<script id="__NEXT_DATA__"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.getOrNull(1)

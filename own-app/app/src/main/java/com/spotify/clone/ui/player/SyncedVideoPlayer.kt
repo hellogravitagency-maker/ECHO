@@ -160,6 +160,9 @@ fun SyncedVideoPlayer(
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestCandidates by rememberUpdatedState(candidates)
     val latestSelectedIdx by rememberUpdatedState(selectedIdx)
+    val latestVideoResult by rememberUpdatedState(videoResult)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestOnVideoAspectRatioChange by rememberUpdatedState(onVideoAspectRatioChange)
 
     // Video adjustment & UI controls state
     var isZoomFill by remember { mutableStateOf(false) }
@@ -351,10 +354,11 @@ fun SyncedVideoPlayer(
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     val w = videoSize.width * videoSize.pixelWidthHeightRatio
                     val h = videoSize.height.toFloat()
+                    @Suppress("DEPRECATION")
                     val rotated = videoSize.unappliedRotationDegrees % 180 != 0
                     val aspect = if (rotated) h / w else w / h
                     if (aspect.isFinite() && aspect > 0f) {
-                        onVideoAspectRatioChange?.invoke(aspect.coerceIn(0.56f, 2.4f))
+                        latestOnVideoAspectRatioChange?.invoke(aspect.coerceIn(0.56f, 2.4f))
                     }
                 }
             }
@@ -367,7 +371,7 @@ fun SyncedVideoPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    val result = videoResult ?: return
+                    val result = latestVideoResult ?: return
                     val clipDur = exoPlayer.duration
                     if (clipDur > 0L && clipDur != C.TIME_UNSET) {
                         videoDurationMs = clipDur
@@ -405,7 +409,7 @@ fun SyncedVideoPlayer(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> if (isPlaying && videoResult != null) exoPlayer.play()
+                Lifecycle.Event.ON_RESUME -> if (latestIsPlaying && latestVideoResult != null) exoPlayer.play()
                 else -> Unit
             }
         }
@@ -539,7 +543,7 @@ fun SyncedVideoPlayer(
         }
     }
 
-    if (showCandidateDialog && candidates.size > 1) {
+    if (!isFullscreen && showCandidateDialog && candidates.size > 1) {
         VideoCandidatePickerSheet(
             candidates = candidates,
             selectedIndex = selectedIdx,
@@ -563,6 +567,14 @@ fun SyncedVideoPlayer(
             isPreviewLoop = isPreviewLoop,
             manualOffsetMs = manualOffsetMs,
             hasMultipleCandidates = candidates.size > 1,
+            showCandidateDialog = showCandidateDialog,
+            candidates = candidates,
+            selectedIdx = selectedIdx,
+            onSelectCandidate = { idx ->
+                selectedIdx = idx
+                showCandidateDialog = false
+            },
+            onDismissCandidatePicker = { showCandidateDialog = false },
             onTogglePlayPause = onTogglePlayPause,
             onSeekTo = { target ->
                 onSeekTo(target)
@@ -637,6 +649,11 @@ private fun FullscreenVideoPlayerDialog(
     isPreviewLoop: Boolean,
     manualOffsetMs: Long,
     hasMultipleCandidates: Boolean,
+    showCandidateDialog: Boolean,
+    candidates: List<MusicVideoResult>,
+    selectedIdx: Int,
+    onSelectCandidate: (Int) -> Unit,
+    onDismissCandidatePicker: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekDelta: (Long) -> Unit,
@@ -711,6 +728,14 @@ private fun FullscreenVideoPlayerDialog(
                     onScrubbingChange = { isScrubbing = it },
                     onMinimize = onDismiss,
                     onCloseVideo = onCloseVideo,
+                )
+            }
+            if (showCandidateDialog && candidates.size > 1) {
+                VideoCandidatePickerSheet(
+                    candidates = candidates,
+                    selectedIndex = selectedIdx,
+                    onSelect = onSelectCandidate,
+                    onDismiss = onDismissCandidatePicker,
                 )
             }
         }

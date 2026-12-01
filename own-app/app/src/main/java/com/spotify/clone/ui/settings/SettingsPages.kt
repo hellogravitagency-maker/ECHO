@@ -763,20 +763,37 @@ private fun ScrobblerSheet(scrobbler: ScrobbleManager, onDismiss: () -> Unit) {
     var libreFm by remember { mutableStateOf(scrobbler.libreFm.isEnabled) }
     var listenBrainz by remember { mutableStateOf(scrobbler.listenBrainz.isEnabled) }
     var token by remember { mutableStateOf(scrobbler.listenBrainz.userToken.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
 
     EchoSheet(
-        onDismiss = onDismiss,
+        onDismiss = { if (!saving) onDismiss() },
         title = "Scrobbling",
-        trailingAction = EchoAction("Save", {
+        trailingAction = EchoAction(if (saving) "Saving…" else "Save", {
+            if (saving) return@EchoAction
             val trimmed = token.trim()
-            if (trimmed.isNotEmpty()) {
+            if (trimmed.isEmpty()) {
+                if (!scrobbler.listenBrainz.userToken.isNullOrBlank()) {
+                    scrobbler.listenBrainz.disconnect()
+                    listenBrainz = false
+                }
+                onDismiss()
+            } else if (trimmed == scrobbler.listenBrainz.userToken) {
+                onDismiss()
+            } else {
+                saving = true
                 scope.launch {
                     scrobbler.listenBrainz.validateAndSaveToken(trimmed)
-                        .onSuccess { Toast.makeText(context, "ListenBrainz connected as $it", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, "ListenBrainz error: ${it.message}", Toast.LENGTH_SHORT).show() }
+                        .onSuccess {
+                            Toast.makeText(context, "ListenBrainz connected as $it", Toast.LENGTH_SHORT).show()
+                            saving = false
+                            onDismiss()
+                        }
+                        .onFailure {
+                            Toast.makeText(context, "ListenBrainz error: ${it.message}", Toast.LENGTH_SHORT).show()
+                            saving = false
+                        }
                 }
             }
-            onDismiss()
         }),
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {

@@ -20,7 +20,13 @@ import com.spotify.clone.core.designsystem.EchoButtonStyle
 
 @Composable
 internal fun NewPlaylistAlert(name: String, onNameChange: (String) -> Unit, onDismiss: () -> Unit, onCreate: () -> Unit) {
-    EchoAlert(onDismiss = onDismiss, title = "New Playlist", confirmLabel = "Create", onConfirm = onCreate) {
+    EchoAlert(
+        onDismiss = onDismiss,
+        title = "New Playlist",
+        confirmLabel = "Create",
+        onConfirm = onCreate,
+        confirmEnabled = name.trim().isNotEmpty(),
+    ) {
         OutlinedTextField(
             value = name,
             onValueChange = onNameChange,
@@ -40,7 +46,13 @@ internal fun EditPlaylistAlert(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
-    EchoAlert(onDismiss = onDismiss, title = "Edit Playlist", confirmLabel = "Save", onConfirm = onSave) {
+    EchoAlert(
+        onDismiss = onDismiss,
+        title = "Edit Playlist",
+        confirmLabel = "Save",
+        onConfirm = onSave,
+        confirmEnabled = name.trim().isNotEmpty(),
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)) {
             OutlinedTextField(
                 value = name,
@@ -86,6 +98,7 @@ internal fun ImportAlert(
         title = "Import Playlist",
         message = "Import from a Spotify playlist URL or pick a local CSV / M3U / M3U8 file.",
         confirmLabel = "Import Spotify",
+        confirmEnabled = !isImporting && url.isNotBlank(),
         onConfirm = { if (!isImporting && url.isNotBlank()) onImport() },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)) {

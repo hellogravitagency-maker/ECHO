@@ -6,10 +6,13 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -48,9 +52,12 @@ class JamLanDiscovery(context: Context) {
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private val resolveQueue = Channel<Pair<NsdManager, NsdServiceInfo>>(Channel.UNLIMITED)
+    private var resolveWorkerJob: Job? = null
 
     private var udpAdvertiserJob: Job? = null
     private var udpListenerJob: Job? = null
+    @Volatile
     private var udpListenerSocket: DatagramSocket? = null
 
     @Volatile
@@ -193,50 +200,89 @@ class JamLanDiscovery(context: Context) {
                 }
             }
 
-            override fun onDiscoveryStopped(serviceType: String) = Unit
+            override fun onDiscoveryStopped(serviceType: String) {
+                if (discoveryListener === this) {
+                    discoveryListener = null
+                }
+            }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "mDNS discovery start failed: $errorCode")
+                if (discoveryListener === this) {
+                    discoveryListener = null
+                }
+                runCatching { manager.stopServiceDiscovery(this) }
             }
 
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (discoveryListener === this) {
+                    discoveryListener = null
+                }
+            }
         }
         discoveryListener = listener
+        ensureResolveWorkerStarted()
         runCatching {
             manager.discoverServices(JamProtocol.NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }.onFailure {
-            discoveryListener = null
+            if (discoveryListener === listener) {
+                discoveryListener = null
+            }
         }
     }
 
-    @Suppress("DEPRECATION")
+    private fun ensureResolveWorkerStarted() {
+        if (resolveWorkerJob?.isActive == true) return
+        resolveWorkerJob = scope.launch {
+            for ((manager, info) in resolveQueue) {
+                resolveNsdServiceSequential(manager, info)
+            }
+        }
+    }
+
     private fun resolveNsdService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        ensureResolveWorkerStarted()
+        resolveQueue.trySend(manager to serviceInfo)
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun resolveNsdServiceSequential(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        val done = CompletableDeferred<Unit>()
         runCatching {
             manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                    done.complete(Unit)
+                }
 
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    val hostAddr = resolveHostAddress(info) ?: return
-                    val port = info.port
-                    if (port <= 0) return
-                    val attrs = info.attributes
-                    val codeAttr = attrs["code"]?.toString(StandardCharsets.UTF_8)
-                    val hostAttr = attrs["host"]?.toString(StandardCharsets.UTF_8)
-                    val roomCode = (codeAttr ?: info.serviceName.removePrefix("EchoJam-")).uppercase()
-                    if (roomCode.length < 4) return
-                    if (advertisedPayload?.roomCode == roomCode) return
+                    try {
+                        val hostAddr = resolveHostAddress(info) ?: return
+                        val port = info.port
+                        if (port <= 0) return
+                        val attrs = info.attributes
+                        val codeAttr = attrs["code"]?.toString(StandardCharsets.UTF_8)
+                        val hostAttr = attrs["host"]?.toString(StandardCharsets.UTF_8)
+                        val roomCode = (codeAttr ?: info.serviceName.removePrefix("EchoJam-")).uppercase()
+                        if (roomCode.length < 4) return
+                        if (advertisedPayload?.roomCode == roomCode) return
 
-                    upsertSession(
-                        NearbyJamSession(
-                            roomCode = roomCode,
-                            hostName = hostAttr?.ifBlank { "Echo Host" } ?: "Echo Host",
-                            hostAddress = hostAddr,
-                            port = port
+                        upsertSession(
+                            NearbyJamSession(
+                                roomCode = roomCode,
+                                hostName = hostAttr?.ifBlank { "Echo Host" } ?: "Echo Host",
+                                hostAddress = hostAddr,
+                                port = port
+                            )
                         )
-                    )
+                    } finally {
+                        done.complete(Unit)
+                    }
                 }
             })
+        }.onFailure {
+            done.complete(Unit)
         }
+        withTimeoutOrNull(4_000L) { done.await() }
     }
 
     @Suppress("DEPRECATION")
@@ -274,6 +320,8 @@ class JamLanDiscovery(context: Context) {
                     }
                     delay(2_000L)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.d(TAG, "UDP advertiser stopped: ${e.message}")
             } finally {
@@ -285,8 +333,9 @@ class JamLanDiscovery(context: Context) {
     private fun startUdpListener() {
         udpListenerJob?.cancel()
         udpListenerJob = scope.launch {
+            var socket: DatagramSocket? = null
             try {
-                val socket = DatagramSocket(null).apply {
+                socket = DatagramSocket(null).apply {
                     reuseAddress = true
                     soTimeout = 3_000
                     bind(InetSocketAddress(JamProtocol.UDP_DISCOVERY_PORT))
@@ -320,10 +369,22 @@ class JamLanDiscovery(context: Context) {
                         )
                     } catch (_: java.net.SocketTimeoutException) {
                         pruneStaleSessions()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!isActive || socket.isClosed) break
+                        Log.d(TAG, "UDP discovery packet skipped: ${e.message}")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.d(TAG, "UDP listener unavailable: ${e.message}")
+            } finally {
+                runCatching { socket?.close() }
+                if (udpListenerSocket === socket) {
+                    udpListenerSocket = null
+                }
             }
         }
     }

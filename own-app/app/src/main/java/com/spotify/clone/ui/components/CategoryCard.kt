@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,7 +48,7 @@ fun CategoryCard(
     Box(
         modifier
             .fillMaxWidth()
-            .height(s.space80 + s.space8)
+            .heightIn(min = s.space80 + s.space8)
             .clip(shape)
             .background(if (c.isDark) c.surface else c.surfaceContainer)
             .border(s.hairline, c.separator, shape)
@@ -72,7 +72,12 @@ fun CategoryCard(
                 .align(Alignment.BottomStart)
                 .padding(
                     start = s.s3,
-                    end = if (category.imageUrl.isNotBlank()) s.artRow + s.s4 else s.s3,
+                    top = if (action != null) s.s7 else s.s3,
+                    end = when {
+                        category.imageUrl.isNotBlank() -> s.artRow + s.s4
+                        action != null -> s.minHitArea
+                        else -> s.s3
+                    },
                     bottom = s.s3,
                 ),
         ) {

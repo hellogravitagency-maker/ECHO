@@ -61,9 +61,11 @@ object SongUpgradeEngine {
      */
     fun upgradeMetadataFast(track: Track): Track {
         upgradedTrackCache[track.id]?.let { cached ->
+            val useTrackLyrics = cached.lyrics.isEmpty() && track.lyrics.isNotEmpty()
             return cached.copy(
                 isFavorite = track.isFavorite,
-                lyrics = cached.lyrics.ifEmpty { track.lyrics }
+                lyrics = if (useTrackLyrics) track.lyrics else cached.lyrics,
+                lyricsSyncType = if (useTrackLyrics) track.lyricsSyncType else cached.lyricsSyncType
             )
         }
 

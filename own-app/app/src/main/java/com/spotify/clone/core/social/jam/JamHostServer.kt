@@ -11,10 +11,13 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -49,6 +52,8 @@ class JamHostServer(
         val socket: Socket,
         val out: OutputStream,
         val writeLock: Any = Any(),
+        val outgoingQueue: BlockingQueue<Pair<JSONObject, Boolean>> = LinkedBlockingQueue(256),
+        @Volatile var writerThread: Thread? = null,
         @Volatile var userId: String = "",
         @Volatile var userName: String = "Listener",
         @Volatile var isApproved: Boolean = false
@@ -77,7 +82,7 @@ class JamHostServer(
     private var acceptThread: Thread? = null
     private val running = AtomicBoolean(false)
     private var executor: ExecutorService? = null
-    private val sendExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    private val sendExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
         Thread(r, "EchoJamHostSender").apply { isDaemon = true }
     }
     private val roomLock = Any()
@@ -152,20 +157,24 @@ class JamHostServer(
             put("type", "ROOM_ENDED")
             put("reason", "Host ended the Jam")
         }
-        val activeConns = connections.values.toList()
+        val activeConns = buildList { for (conn in connections.values) add(conn) }
         connections.clear()
         cloudGuestLastSeen.clear()
         synchronized(roomLock) { activeRoom = null }
         runCatching { serverSocket?.close() }
         serverSocket = null
         port = 0
+        runCatching { acceptThread?.join(500) }
+        acceptThread = null
         executor?.shutdownNow()
+        runCatching { executor?.awaitTermination(500, TimeUnit.MILLISECONDS) }
         executor = null
         if (activeConns.isNotEmpty()) {
             sendExecutor.execute {
                 activeConns.forEach { conn ->
                     runCatching { sendToClientBlocking(conn, endMsg) }
                     runCatching { conn.socket.close() }
+                    conn.writerThread?.interrupt()
                 }
             }
         }
@@ -183,11 +192,9 @@ class JamHostServer(
         synchronized(roomLock) {
             val room = activeRoom ?: return
             room.currentTrack = track ?: room.currentTrack
-            if (queue.isNotEmpty() || track == null) {
-                room.queue.clear()
-                room.queue.addAll(queue)
-                room.queueIndex = queueIndex.coerceIn(0, (room.queue.size - 1).coerceAtLeast(0))
-            }
+            room.queue.clear()
+            room.queue.addAll(queue)
+            room.queueIndex = queueIndex.coerceIn(0, (room.queue.size - 1).coerceAtLeast(0))
             room.positionMs = positionMs.coerceAtLeast(0L)
             room.stateTimestampMs = System.currentTimeMillis()
             room.isPlaying = isPlaying
@@ -252,7 +259,7 @@ class JamHostServer(
                 put("serverTimeMs", System.currentTimeMillis())
             }
             approvedConns.forEach { conn -> sendToClient(conn, welcome) }
-            if (cloudGuestLastSeen.containsKey(userId) || approvedConns.isEmpty()) {
+            if (cloudGuestLastSeen.containsKey(userId)) {
                 cloudGuestLastSeen[userId] = System.currentTimeMillis()
                 onRelayDirectEvent(userId, welcome)
             }
@@ -397,6 +404,7 @@ class JamHostServer(
             }
             conn = ClientConn(connId = connId, socket = socket, out = out)
             connections[connId] = conn
+            startClientWriter(conn)
 
             while (running.get() && !socket.isClosed) {
                 val frame = JamWebSocketCodec.readMessage(input) ?: break
@@ -421,6 +429,7 @@ class JamHostServer(
             }
         } finally {
             connections.remove(connId)
+            conn?.writerThread?.interrupt()
             if (conn != null) {
                 removeDisconnectedClient(conn)
             }
@@ -461,7 +470,10 @@ class JamHostServer(
             "QUEUE_REMOVE" -> handleQueueRemove(conn, json)
             "QUEUE_MOVE" -> handleQueueMove(conn, json)
             "SYNC_PLAYBACK" -> handleLegacySync(conn, json)
-            "SET_VIDEO" -> processSetVideo(conn.userId, json) { err -> sendToClient(conn, err) }
+            "SET_VIDEO" -> {
+                if (!conn.isApproved) return
+                processSetVideo(conn.userId, json) { err -> sendToClient(conn, err) }
+            }
         }
     }
 
@@ -481,6 +493,11 @@ class JamHostServer(
                     put("type", "ERROR")
                     put("message", "Room $code not found on this host")
                 }
+            } else if (userId == room.hostId) {
+                directReply = JSONObject().apply {
+                    put("type", "ERROR")
+                    put("message", "Host ID is reserved")
+                }
             } else {
                 conn.userId = userId
                 conn.userName = userName
@@ -488,15 +505,14 @@ class JamHostServer(
                     room.clients.add(conn)
                 }
 
-                val isRoomHost = userId == room.hostId
-                if (isRoomHost || !room.requireHostApproval || room.participants.containsKey(userId)) {
+                if (!room.requireHostApproval || room.participants.containsKey(userId)) {
                     conn.isApproved = true
-                    room.participants[userId] = JamParticipant(id = userId, displayName = userName, isHost = isRoomHost)
+                    room.participants[userId] = JamParticipant(id = userId, displayName = userName, isHost = false)
                     room.pendingRequests.remove(userId)
                     room.revision++
                     directReply = JSONObject().apply {
                         put("type", "WELCOME")
-                        put("isHost", isRoomHost)
+                        put("isHost", false)
                         put("serverTimeMs", System.currentTimeMillis())
                     }
                     syncReply = buildStateSyncLocked(room)
@@ -723,12 +739,14 @@ class JamHostServer(
                 broadcastReactionLocalOnly(userId, userName, emoji)
             }
             "REQUEST_PLAYBACK", "QUEUE_ADD", "QUEUE_REMOVE", "QUEUE_MOVE", "SYNC_PLAYBACK", "SET_VIDEO" -> {
-                val approved = synchronized(roomLock) { activeRoom?.participants?.containsKey(userId) == true }
-                if (!approved) return
+                val participantName = synchronized(roomLock) {
+                    activeRoom?.participants?.get(userId)?.displayName
+                } ?: return
+                val resolvedName = json.optString("userName").trim().ifBlank { participantName }
                 cloudGuestLastSeen[userId] = System.currentTimeMillis()
                 when (type) {
                     "REQUEST_PLAYBACK" -> processPlaybackAction(userId, json) { err -> onRelayDirectEvent(userId, err) }
-                    "QUEUE_ADD" -> processQueueAdd(userId, userName, json)
+                    "QUEUE_ADD" -> processQueueAdd(userId, resolvedName, json)
                     "QUEUE_REMOVE" -> processQueueRemove(userId, json)
                     "QUEUE_MOVE" -> processQueueMove(userId, json)
                     "SYNC_PLAYBACK" -> processLegacySync(userId, json)
@@ -935,22 +953,47 @@ class JamHostServer(
         }
     }
 
-    private fun sendToClient(conn: ClientConn, json: JSONObject) {
+    private fun startClientWriter(conn: ClientConn) {
         sendExecutor.execute {
-            sendToClientBlocking(conn, json)
+            conn.writerThread = Thread.currentThread()
+            try {
+                while (!conn.socket.isClosed && running.get()) {
+                    val (msg, closeAfter) = conn.outgoingQueue.take()
+                    val ok = sendToClientBlocking(conn, msg)
+                    if (closeAfter || !ok) {
+                        runCatching { conn.socket.close() }
+                        break
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                conn.writerThread = null
+                runCatching { conn.socket.close() }
+            }
+        }
+    }
+
+    private fun sendToClient(conn: ClientConn, json: JSONObject) {
+        if (conn.socket.isClosed) return
+        if (!conn.outgoingQueue.offer(json to false)) {
+            conn.outgoingQueue.poll()
+            conn.outgoingQueue.offer(json to false)
         }
     }
 
     private fun sendAndCloseClient(conn: ClientConn, json: JSONObject) {
-        sendExecutor.execute {
-            sendToClientBlocking(conn, json)
-            runCatching { conn.socket.close() }
+        if (!conn.outgoingQueue.offer(json to true)) {
+            conn.outgoingQueue.poll()
+            if (!conn.outgoingQueue.offer(json to true)) {
+                runCatching { conn.socket.close() }
+            }
         }
     }
 
-    private fun sendToClientBlocking(conn: ClientConn, json: JSONObject) {
+    private fun sendToClientBlocking(conn: ClientConn, json: JSONObject): Boolean {
         val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
-        runCatching {
+        return runCatching {
             synchronized(conn.writeLock) {
                 JamWebSocketCodec.writeFrame(
                     out = conn.out,
@@ -959,7 +1002,7 @@ class JamHostServer(
                     maskPayload = false
                 )
             }
-        }
+        }.isSuccess
     }
 
     companion object {

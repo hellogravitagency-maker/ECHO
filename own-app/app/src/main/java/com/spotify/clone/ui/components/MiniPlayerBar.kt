@@ -149,12 +149,7 @@ fun MiniPlayerBar(
     val maxRubberPx = with(density) { (EchoSpacing.s10 * 2).toPx() }
     val showNext by remember(compactProgress) { derivedStateOf { compactProgress() < 0.5f } }
     val isCompact by remember(compactProgress) { derivedStateOf { compactProgress() > 0.35f } }
-    val positionState = positionStateFlow?.collectAsState()?.value
-    val progressFraction = remember(positionState, playbackState.currentPositionMs, playbackState.durationMs, track.durationMs) {
-        val posMs = positionState?.currentPositionMs ?: playbackState.currentPositionMs
-        val durMs = (positionState?.durationMs ?: playbackState.durationMs).takeIf { it > 0L } ?: track.durationMs
-        if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
-    }
+    val positionState = positionStateFlow?.collectAsState()
 
     val accentInk = c.accent
     val playPillBg by animateColorAsState(
@@ -427,6 +422,10 @@ fun MiniPlayerBar(
                 ) {
                     val radius = CornerRadius(size.height / 2f, size.height / 2f)
                     drawRoundRect(color = trackColor, size = size, cornerRadius = radius)
+                    val livePos = positionState?.value
+                    val posMs = livePos?.currentPositionMs ?: playbackState.currentPositionMs
+                    val durMs = (livePos?.durationMs ?: playbackState.durationMs).takeIf { it > 0L } ?: track.durationMs
+                    val progressFraction = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
                     val fillW = size.width * progressFraction
                     if (fillW > 0f) {
                         drawRoundRect(

@@ -169,12 +169,12 @@ fun Modifier.echoMaterial(
     val density = LocalDensity.current
     val radiusPx = with(density) { kind.blur.toPx() }
     val blurLayer = rememberGraphicsLayer()
-    var origin by remember { mutableStateOf(Offset.Zero) }
+    val origin = remember { OffsetHolder() }
 
     DisposableEffect(blurOk, backdrop) {
         val b = backdrop
-        if (blurOk && b != null) b.consumers++
-        onDispose { if (blurOk && b != null) b.consumers-- }
+        if (blurOk) b!!.consumers++
+        onDispose { if (blurOk) b!!.consumers-- }
     }
     SideEffect {
         if (blurOk) blurLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
@@ -193,18 +193,19 @@ fun Modifier.echoMaterial(
     return this
         .clip(shape)
         .then(if (edge == EchoMaterialEdge.Full) Modifier.border(0.5.dp, edgeColor, shape) else Modifier)
-        .onGloballyPositioned { if (blurOk) origin = it.positionInWindow() }
+        .onGloballyPositioned { origin.value = it.positionInWindow() }
         .drawBehind {
-            if (blurOk && backdrop != null) {
+            if (blurOk) {
+                val activeBackdrop = backdrop!!
                 val margin = (radiusPx * 2f).toInt()
-                val rel = origin - backdrop.hostOrigin
+                val rel = origin.value - activeBackdrop.hostOrigin
                 blurLayer.topLeft = IntOffset(-margin, -margin)
                 blurLayer.record(
                     this,
                     layoutDirection,
                     IntSize(size.width.toInt() + margin * 2, size.height.toInt() + margin * 2),
                 ) {
-                    translate(left = margin - rel.x, top = margin - rel.y) { drawLayer(backdrop.layer) }
+                    translate(left = margin - rel.x, top = margin - rel.y) { drawLayer(activeBackdrop.layer) }
                 }
                 drawLayer(blurLayer)
                 drawRect(tint)
@@ -279,6 +280,8 @@ private fun EchoBlurGovernor(state: EchoBackdropState) {
         onDispose { runCatching { window.removeOnFrameMetricsAvailableListener(listener) } }
     }
 }
+
+private class OffsetHolder(var value: Offset = Offset.Zero)
 
 private tailrec fun Context.findWindow(): Window? = when (this) {
     is Activity -> window

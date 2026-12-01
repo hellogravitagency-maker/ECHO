@@ -163,21 +163,28 @@ fun PlaylistDetailScreen(
     val progress = rememberHeroProgress(listState)
 
     if (isLoading) {
-        Box(modifier.fillMaxSize().background(Echo.colors.bg), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(s.space20), strokeWidth = s.space2, color = Echo.colors.textSecondary)
+        Box(modifier.fillMaxSize().background(Echo.colors.bg)) {
+            CircularProgressIndicator(
+                Modifier.size(s.space20).align(Alignment.Center),
+                strokeWidth = s.space2,
+                color = Echo.colors.textSecondary,
+            )
+            EchoNavBar(title = "Playlist", onBack = onBack, progress = { 1f }, modifier = Modifier.align(Alignment.TopCenter))
         }
         return
     }
 
     val rawPlaylist = playlist
     if (rawPlaylist == null) {
-        Box(modifier.fillMaxSize().background(Echo.colors.bg), contentAlignment = Alignment.Center) {
+        Box(modifier.fillMaxSize().background(Echo.colors.bg)) {
             EchoEmptyState(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 title = "Playlist unavailable",
                 message = "This playlist could not be loaded.",
                 action = EchoAction("Go Back", onBack),
+                modifier = Modifier.align(Alignment.Center),
             )
+            EchoNavBar(title = "Playlist", onBack = onBack, progress = { 1f }, modifier = Modifier.align(Alignment.TopCenter))
         }
         return
     }
@@ -495,15 +502,16 @@ fun PlaylistDetailScreen(
                 } else if (isReorderMode && isCustomPlaylist) {
                     itemsIndexedReorder(displayedTracks, ::moveTrack, ::removeTrackAt)
                 } else {
-                    items(displayedTracks.size, key = { displayedTracks[it].id }) { index ->
+                    items(displayedTracks.size, key = { "${displayedTracks[it].id}_$it" }) { index ->
                         val track = displayedTracks[index]
                         EchoTrackRow(
                             track = track,
                             isPlaying = playbackState.currentTrack?.id == track.id && playbackState.isPlaying,
                             showSeparator = index < displayedTracks.lastIndex,
                             onClick = {
-                                val g = if (isAlbum && dominantGenre != MusicGenre.ALL) dominantGenre else MusicGenre.inferGenre(track)
-                                if (g != MusicGenre.ALL) musicController.setGenreLock(g)
+                                if (isAlbum && dominantGenre != MusicGenre.ALL) {
+                                    musicController.setGenreLock(dominantGenre)
+                                }
                                 musicController.playTrack(track, currentPlaylist.tracks)
                             },
                             onMore = { selectedTrackForOptions = track },
@@ -627,7 +635,7 @@ fun PlaylistDetailScreen(
             track = track,
             musicController = musicController,
             onDismiss = { selectedTrackForOptions = null },
-            onViewArtist = { artist -> onArtistClick?.invoke(artist) },
+            onViewArtist = onArtistClick,
             onRemoveFromPlaylist = if (isCustomPlaylist) {
                 { removeTrackAt(track) }
             } else null
@@ -659,7 +667,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedReorder(
     move: (Int, Int) -> Unit,
     remove: (Track) -> Unit,
 ) {
-    items(tracks.size, key = { "reorder_${tracks[it].id}" }) { index ->
+    items(tracks.size, key = { "reorder_${tracks[it].id}_$it" }) { index ->
         val track = tracks[index]
         EchoRow(
             leading = {
@@ -739,7 +747,8 @@ private fun AddSongsToPlaylistSheet(
             }
         }
         LazyColumn(Modifier.fillMaxWidth().height(s.space80 * 5)) {
-            items(displayTracks, key = { "add_${it.id}_${it.title}" }) { tr ->
+            items(displayTracks.size, key = { idx -> "add_${displayTracks[idx].id}_$idx" }) { idx ->
+                val tr = displayTracks[idx]
                 val alreadyAdded = tr.id in addedIds
                 EchoRow(
                     leading = {

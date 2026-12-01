@@ -58,7 +58,8 @@ object PromptParser {
     private val LINKS = setOf("and", "or", "any", "heavy", "too", "the", "a", "an", "of", "any")
     private val STOP = setOf(
         "the", "and", "for", "with", "from", "that", "this", "some", "make", "mix", "playlist", "songs", "tracks",
-        "music", "vibes", "without", "exclude", "avoid", "skip", "not", "but", "plus", "then", "also", "heavy", "any"
+        "music", "vibes", "without", "exclude", "avoid", "skip", "not", "but", "plus", "then", "also", "heavy", "any",
+        "in", "on", "at", "to", "by", "is", "it", "my"
     )
 
     private val YEAR = Regex("^(19\\d{2}|20[0-4]\\d)$")
@@ -89,7 +90,7 @@ object PromptParser {
                     tok in NEGATORS -> negating = true
                     tok in CLAUSE_END -> negating = false
                     tok in LINKS -> Unit
-                    negating -> if (tok.length >= 3) excluded += tok
+                    negating -> if (tok.length >= 2) excluded += tok
                     else -> wanted += tok
                 }
             }
@@ -108,7 +109,7 @@ object PromptParser {
             if (tok in STEADY) moods += "steady"
             if (tok in ROMANTIC) moods += "romantic"
             if (era == null) era = eraOf(tok)
-            if (tok.length >= 3 && tok !in STOP && !YEAR.matches(tok)) include += tok
+            if (tok.length >= 2 && tok !in STOP && !YEAR.matches(tok)) include += tok
         }
         val energy = when {
             "calm" in moods -> 0.15f..0.55f

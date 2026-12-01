@@ -55,16 +55,24 @@ class LyricsOffsetStore(private val store: LyricsKeyValueStore) {
         const val MAX_OFFSET_MS = 10_000L
         private const val PREFS_NAME = "echo_lyrics_offsets"
 
-        @Volatile
-        private var instance: LyricsOffsetStore = LyricsOffsetStore(InMemoryLyricsKeyValueStore())
+        private val sharedBacking = object : LyricsKeyValueStore {
+            @Volatile
+            var delegate: LyricsKeyValueStore = InMemoryLyricsKeyValueStore()
+            override fun getLong(key: String): Long? = delegate.getLong(key)
+            override fun putLong(key: String, value: Long) = delegate.putLong(key, value)
+            override fun remove(key: String) = delegate.remove(key)
+            override fun clear() = delegate.clear()
+        }
 
-        /** Process-wide store. In-memory until [init] is called. */
+        private val instance: LyricsOffsetStore = LyricsOffsetStore(sharedBacking)
+
+        /** Process-wide store. In-memory until [init] is called, then dynamically backed by SharedPreferences. */
         fun shared(): LyricsOffsetStore = instance
 
         /** Call once from Application.onCreate to persist offsets. */
         fun init(context: Context) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            instance = LyricsOffsetStore(SharedPrefsLyricsKeyValueStore(prefs))
+            sharedBacking.delegate = SharedPrefsLyricsKeyValueStore(prefs)
         }
     }
 }

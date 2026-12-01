@@ -14,6 +14,7 @@ object PinnedLibraryStore {
     private const val PREFS_NAME = "echo_pinned_library"
     private const val KEY_PINNED_IDS = "pinned_ids"
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     private val _pinnedIds = MutableStateFlow<Set<String>>(emptySet())
@@ -30,6 +31,7 @@ object PinnedLibraryStore {
 
     fun isPinned(id: String): Boolean = id in _pinnedIds.value
 
+    @Synchronized
     fun togglePin(id: String): Boolean {
         val clean = id.trim()
         if (clean.isBlank()) return false
@@ -41,6 +43,7 @@ object PinnedLibraryStore {
         return nowPinned
     }
 
+    @Synchronized
     fun setPinned(id: String, pinned: Boolean) {
         val clean = id.trim()
         if (clean.isBlank()) return
@@ -50,6 +53,12 @@ object PinnedLibraryStore {
             _pinnedIds.value = next
             prefs?.edit()?.putStringSet(KEY_PINNED_IDS, next)?.apply()
         }
+    }
+
+    @Synchronized
+    fun clear() {
+        _pinnedIds.value = emptySet()
+        prefs?.edit()?.clear()?.apply()
     }
 
     fun artistPinKey(artistName: String): String =

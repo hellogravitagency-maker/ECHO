@@ -100,7 +100,10 @@ class RoomSignalStore(
             loadSessionStateLocked()
             val sessionId = resolveSessionLocked(event)
             val last = daos.events.last()
-            val autoRepeat = last != null && last.trackKey == event.trackKey && last.sessionId == sessionId &&
+            val autoRepeat = last != null &&
+                event.trackKey.isNotBlank() &&
+                last.trackKey == event.trackKey &&
+                last.sessionId == sessionId &&
                 SignalCodec.outcomeOf(last).let { it == PlayOutcome.COMPLETE || it == PlayOutcome.REPEAT }
             val effective = if (autoRepeat && !event.repeat) event.copy(repeat = true) else event
             val outcome = RewardClassifier.classify(effective)
@@ -131,9 +134,16 @@ class RoomSignalStore(
             writeMutex.withLock {
                 transactor.inTransaction {
                     if (trackKey.isNotBlank()) {
-                        daos.tracks.upsert(SignalAggregator.applyExplicit(daos.tracks.get(trackKey), trackKey, signal, atMs, config))
-                    }
-                    if (artistKey.isNotBlank()) {
+                        val existingTrack = daos.tracks.get(trackKey)
+                        val isNoOp = (signal == ExplicitSignal.LIKE && (existingTrack?.likedAt ?: 0L) > 0L) ||
+                            (signal == ExplicitSignal.UNLIKE && (existingTrack?.likedAt ?: 0L) <= 0L)
+                        if (!isNoOp) {
+                            daos.tracks.upsert(SignalAggregator.applyExplicit(existingTrack, trackKey, signal, atMs, config))
+                            if (artistKey.isNotBlank()) {
+                                daos.artists.upsert(SignalAggregator.applyExplicit(daos.artists.get(artistKey), artistKey, signal, atMs, config))
+                            }
+                        }
+                    } else if (artistKey.isNotBlank()) {
                         daos.artists.upsert(SignalAggregator.applyExplicit(daos.artists.get(artistKey), artistKey, signal, atMs, config))
                     }
                 }
@@ -318,7 +328,7 @@ class RoomSignalStore(
     private fun resolveSessionLocked(event: PlayEvent): String {
         val id = when {
             event.sessionId.isNotBlank() -> event.sessionId
-            currentSessionId.isNotBlank() && event.startedAt - currentSessionEnd <= config.sessionGapMs -> currentSessionId
+            currentSessionId.isNotBlank() && (event.startedAt - currentSessionEnd) in 0L..config.sessionGapMs -> currentSessionId
             else -> "s" + event.startedAt.toString(36)
         }
         if (id != currentSessionId) currentSessionEnd = 0L

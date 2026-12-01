@@ -98,12 +98,12 @@ object PromptPlaylistEngine {
         }
         if (allowed.isEmpty()) return@withContext plan to emptyList()
 
-        // taste: one ranker pass over a bounded pool, no impression logging (the user did not see a shelf)
+        // taste: one ranker pass over all allowed candidates, no impression logging (the user did not see a shelf)
         val taste = EchoTasteMlModel.model.rank(
             RankRequest(
-                allowed.take(400),
+                allowed,
                 RankContext(favorites, recentlyPlayed),
-                limit = allowed.size.coerceAtMost(200),
+                limit = allowed.size,
                 diversity = 1f
             )
         ).associate { TrackKey.of(it.track) to it.probability }
@@ -122,8 +122,13 @@ object PromptPlaylistEngine {
             }
             if (parsed.languages.isNotEmpty() && info.language in parsed.languages) s += 0.5
             parsed.eraYears?.let { if (info.releaseYear in it) s += 0.7 }
+            parsed.energy?.let { range ->
+                val est = estimatedEnergy(t, info.genre)
+                val mid = (range.start + range.endInclusive) * 0.5f
+                s += if (est in range) 0.45 else -kotlin.math.abs(est - mid) * 0.6
+            }
             s += parsed.include.count { it in tokens }.coerceAtMost(4) * 0.25
-            s + 0.6 * (taste[TrackKey.of(t)] ?: 0.5f) + if (t.id in favIds) 0.1 else 0.0
+            s + 0.6 * (taste[TrackKey.of(t)] ?: 0f) + if (t.id in favIds) 0.1 else 0.0
         }
         val best = allowed.zip(scored).sortedByDescending { it.second }
             .distinctBy { TrackKey.of(it.first) }
@@ -141,4 +146,21 @@ object PromptPlaylistEngine {
         ownerName = "echo AI Studio",
         tracks = tracks
     )
+
+    private fun estimatedEnergy(track: Track, genre: MusicGenre): Float {
+        var base = when (genre) {
+            MusicGenre.MASS_BEATS, MusicGenre.ELECTRONIC, MusicGenre.ROCK, MusicGenre.HIP_HOP -> 0.82f
+            MusicGenre.TOL_TELUGU, MusicGenre.BOLLYWOOD, MusicGenre.GLOBAL_POP -> 0.62f
+            MusicGenre.INDIE, MusicGenre.MELODIES, MusicGenre.DEVOTIONAL -> 0.38f
+            MusicGenre.LO_FI -> 0.25f
+            MusicGenre.ALL -> 0.55f
+        }
+        val titleLower = track.title.lowercase(Locale.ROOT)
+        if (titleLower.contains("lofi") || titleLower.contains("acoustic") || titleLower.contains("unplugged") || titleLower.contains("reprise")) {
+            base = (base - 0.22f).coerceAtLeast(0.15f)
+        } else if (titleLower.contains("remix") || titleLower.contains("club") || titleLower.contains("anthem") || titleLower.contains("party")) {
+            base = (base + 0.16f).coerceAtMost(1.0f)
+        }
+        return base
+    }
 }

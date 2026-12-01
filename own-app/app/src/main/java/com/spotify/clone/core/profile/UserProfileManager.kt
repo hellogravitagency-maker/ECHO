@@ -37,6 +37,7 @@ object UserProfileManager {
     private const val KEY_SONGS = "favorite_songs"
     private const val DEFAULT_FALLBACK = "Listener"
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     private val _userName = MutableStateFlow(DEFAULT_FALLBACK)
@@ -60,19 +61,41 @@ object UserProfileManager {
     private val _favoriteSongIds = MutableStateFlow<Set<String>>(emptySet())
     val favoriteSongIds: StateFlow<Set<String>> = _favoriteSongIds.asStateFlow()
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
-            val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs = p
-            val savedName = p.getString(KEY_USER_NAME, "")?.trim().orEmpty()
-            _userName.value = savedName.ifBlank { DEFAULT_FALLBACK }
-            _avatarId.value = p.getString(KEY_AVATAR_ID, PrismAvatarOption.PRISM.id) ?: PrismAvatarOption.PRISM.id
-            _hasCompletedOnboarding.value = p.getBoolean(KEY_ONBOARDING_DONE, false)
-            _preferredLanguages.value = p.getStringSet(KEY_LANGUAGES, emptySet())?.toSet() ?: emptySet()
-            _preferredGenres.value = p.getStringSet(KEY_GENRES, emptySet())?.toSet() ?: emptySet()
-            _favoriteArtists.value = p.getStringSet(KEY_ARTISTS, emptySet())?.toSet() ?: emptySet()
-            _favoriteSongIds.value = p.getStringSet(KEY_SONGS, emptySet())?.toSet() ?: emptySet()
+            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            loadFromPrefs()
         }
+    }
+
+    @Synchronized
+    fun reload() {
+        loadFromPrefs()
+    }
+
+    private fun loadFromPrefs() {
+        val p = prefs ?: return
+        val savedName = p.getString(KEY_USER_NAME, "")?.trim().orEmpty()
+        _userName.value = savedName.ifBlank { DEFAULT_FALLBACK }
+        _avatarId.value = p.getString(KEY_AVATAR_ID, PrismAvatarOption.PRISM.id) ?: PrismAvatarOption.PRISM.id
+        _hasCompletedOnboarding.value = p.getBoolean(KEY_ONBOARDING_DONE, false)
+        _preferredLanguages.value = p.getStringSet(KEY_LANGUAGES, emptySet())?.toSet() ?: emptySet()
+        _preferredGenres.value = p.getStringSet(KEY_GENRES, emptySet())?.toSet() ?: emptySet()
+        _favoriteArtists.value = p.getStringSet(KEY_ARTISTS, emptySet())?.toSet() ?: emptySet()
+        _favoriteSongIds.value = p.getStringSet(KEY_SONGS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    @Synchronized
+    fun resetForAppReset() {
+        _userName.value = DEFAULT_FALLBACK
+        _avatarId.value = PrismAvatarOption.PRISM.id
+        _hasCompletedOnboarding.value = false
+        _preferredLanguages.value = emptySet()
+        _preferredGenres.value = emptySet()
+        _favoriteArtists.value = emptySet()
+        _favoriteSongIds.value = emptySet()
+        prefs?.edit()?.clear()?.apply()
     }
 
     fun setUserName(name: String) {
@@ -130,6 +153,7 @@ object UserProfileManager {
         return _favoriteArtists.value.any { it.equals(clean, ignoreCase = true) }
     }
 
+    @Synchronized
     fun toggleFavoriteArtist(artistName: String): Boolean {
         val clean = artistName.trim()
         if (clean.isBlank()) return false

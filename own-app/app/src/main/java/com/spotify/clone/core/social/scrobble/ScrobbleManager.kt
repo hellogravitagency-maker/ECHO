@@ -30,19 +30,22 @@ class ScrobbleManager private constructor(context: Context) {
 
     val pendingOfflineCount: Flow<Int> = offlineQueue.pendingCount
 
-    @Volatile
+    private val stateLock = Any()
+
     private var currentTrackId: String? = null
-
-    @Volatile
     private var currentTrackStartedSec: Long = 0L
-
-    @Volatile
     private var scrobbledCurrentTrack: Boolean = false
+    private var lastProgressPositionMs: Long = -1L
+    private var accumulatedListenedMs: Long = 0L
 
     fun onTrackStarted(track: Track) {
-        currentTrackId = track.id
-        currentTrackStartedSec = System.currentTimeMillis() / 1000L
-        scrobbledCurrentTrack = false
+        synchronized(stateLock) {
+            currentTrackId = track.id
+            currentTrackStartedSec = System.currentTimeMillis() / 1000L
+            scrobbledCurrentTrack = false
+            lastProgressPositionMs = 0L
+            accumulatedListenedMs = 0L
+        }
 
         scope.launch {
             if (lastFm.isEnabled && lastFm.isAuthenticated) {
@@ -59,22 +62,38 @@ class ScrobbleManager private constructor(context: Context) {
     }
 
     /**
-     * Call periodically with playback progress; scrobbles once when the track passes
-     * min(50% of duration, 240s) and duration >= 30s.
+     * Call periodically with playback progress; scrobbles once when actual listened time passes
+     * min(50% of duration, 240s) and duration >= 30s (ignoring forward seeks).
      */
     fun onPlaybackProgress(track: Track, positionMs: Long) {
-        if (currentTrackId != track.id) {
-            onTrackStarted(track)
-            return
-        }
-        if (scrobbledCurrentTrack) return
+        val scrobbleTimestampSec: Long? = synchronized(stateLock) {
+            if (currentTrackId != track.id) {
+                return@synchronized -1L
+            }
+            if (scrobbledCurrentTrack) return@synchronized null
 
-        val effectiveDurationMs = track.durationMs.takeIf { it >= MIN_SCROBBLE_DURATION_MS } ?: return
-        val thresholdMs = minOf(effectiveDurationMs / 2L, MAX_THRESHOLD_MS)
-        if (positionMs >= thresholdMs) {
-            scrobbledCurrentTrack = true
-            val ts = currentTrackStartedSec.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
-            scrobbleTrack(track, ts)
+            val clampedPos = positionMs.coerceAtLeast(0L)
+            if (lastProgressPositionMs in 0L until clampedPos) {
+                val delta = clampedPos - lastProgressPositionMs
+                if (delta <= MAX_PROGRESS_TICK_MS) {
+                    accumulatedListenedMs += delta
+                }
+            }
+            lastProgressPositionMs = clampedPos
+
+            val effectiveDurationMs = track.durationMs.takeIf { it >= MIN_SCROBBLE_DURATION_MS } ?: return@synchronized null
+            val thresholdMs = minOf(effectiveDurationMs / 2L, MAX_THRESHOLD_MS)
+            if (accumulatedListenedMs >= thresholdMs) {
+                scrobbledCurrentTrack = true
+                currentTrackStartedSec.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+            } else {
+                null
+            }
+        }
+        if (scrobbleTimestampSec == -1L) {
+            onTrackStarted(track)
+        } else if (scrobbleTimestampSec != null) {
+            scrobbleTrack(track, scrobbleTimestampSec)
         }
     }
 
@@ -111,7 +130,12 @@ class ScrobbleManager private constructor(context: Context) {
     }
 
     suspend fun flushOfflineQueue(): Int = flushMutex.withLock {
-        val pending = offlineQueue.getPendingBatch(50)
+        val enabledServices = buildList {
+            if (lastFm.isEnabled && lastFm.isAuthenticated) add(ScrobbleServiceType.LAST_FM)
+            if (libreFm.isEnabled && libreFm.isAuthenticated) add(ScrobbleServiceType.LIBRE_FM)
+            if (listenBrainz.isEnabled && listenBrainz.isAuthenticated) add(ScrobbleServiceType.LISTEN_BRAINZ)
+        }
+        val pending = offlineQueue.getEligiblePendingBatch(enabledServices, 50)
         if (pending.isEmpty()) return 0
 
         var flushed = 0
@@ -135,8 +159,10 @@ class ScrobbleManager private constructor(context: Context) {
                 offlineQueue.remove(item.id)
                 flushed++
             } else {
-                Log.d(TAG, "Offline scrobble retry failed for ${item.title}: ${result.exceptionOrNull()?.message}")
-                offlineQueue.markFailed(item.id)
+                val msg = result.exceptionOrNull()?.message.orEmpty()
+                Log.d(TAG, "Offline scrobble retry failed for ${item.title}: $msg")
+                val isPermanent4xx = msg.startsWith("HTTP 400") || msg.startsWith("HTTP 404") || msg.startsWith("HTTP 422")
+                offlineQueue.markFailed(item.id, permanentError = isPermanent4xx)
             }
         }
         if (flushed > 0) {
@@ -154,6 +180,7 @@ class ScrobbleManager private constructor(context: Context) {
         private const val TAG = "ScrobbleManager"
         private const val MIN_SCROBBLE_DURATION_MS = 30_000L
         private const val MAX_THRESHOLD_MS = 240_000L
+        private const val MAX_PROGRESS_TICK_MS = 5_000L
 
         @Volatile
         private var instance: ScrobbleManager? = null

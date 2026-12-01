@@ -28,9 +28,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -98,14 +100,30 @@ fun LiquidGlassCard(
 fun HslColorPicker(
     initialColor: Color?,
     onColorSelected: (Color) -> Unit,
-    onPresetSelected: (AccentPreset) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onPresetSelected: (AccentPreset) -> Unit = {},
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val startHsl = remember(initialColor) { colorToHsl(initialColor ?: EchoAccent.Default.spec.light) }
-    var hue by remember(initialColor) { mutableFloatStateOf(startHsl[0]) }
-    var saturation by remember(initialColor) { mutableFloatStateOf(startHsl[1]) }
-    var lightness by remember(initialColor) { mutableFloatStateOf(startHsl[2]) }
+    val startHsl = remember { colorToHsl(initialColor ?: EchoAccent.Default.spec.light) }
+    var hue by remember { mutableFloatStateOf(startHsl[0]) }
+    var saturation by remember { mutableFloatStateOf(startHsl[1]) }
+    var lightness by remember { mutableFloatStateOf(startHsl[2]) }
+    var lastEmitted by remember { mutableStateOf<Color?>(null) }
+
+    LaunchedEffect(initialColor) {
+        if (initialColor != null && initialColor != lastEmitted) {
+            val synced = colorToHsl(initialColor)
+            hue = synced[0]
+            saturation = synced[1]
+            lightness = synced[2]
+        } else if (initialColor == null && lastEmitted != null) {
+            val def = colorToHsl(EchoAccent.Default.spec.light)
+            hue = def[0]
+            saturation = def[1]
+            lightness = def[2]
+            lastEmitted = null
+        }
+    }
 
     val previewColor = hslToColor(hue, saturation, lightness)
 
@@ -177,7 +195,9 @@ fun HslColorPicker(
             accent = previewColor,
             onValueChange = {
                 hue = it
-                onColorSelected(hslToColor(hue, saturation, lightness))
+                val chosen = hslToColor(hue, saturation, lightness)
+                lastEmitted = chosen
+                onColorSelected(chosen)
             }
         )
         HslSliderRow(
@@ -187,7 +207,9 @@ fun HslColorPicker(
             accent = previewColor,
             onValueChange = {
                 saturation = it
-                onColorSelected(hslToColor(hue, saturation, lightness))
+                val chosen = hslToColor(hue, saturation, lightness)
+                lastEmitted = chosen
+                onColorSelected(chosen)
             }
         )
         HslSliderRow(
@@ -197,7 +219,9 @@ fun HslColorPicker(
             accent = previewColor,
             onValueChange = {
                 lightness = it
-                onColorSelected(hslToColor(hue, saturation, lightness))
+                val chosen = hslToColor(hue, saturation, lightness)
+                lastEmitted = chosen
+                onColorSelected(chosen)
             }
         )
     }

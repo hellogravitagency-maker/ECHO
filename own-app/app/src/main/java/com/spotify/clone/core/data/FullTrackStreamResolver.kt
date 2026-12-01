@@ -134,8 +134,9 @@ object FullTrackStreamResolver {
 
     private fun cacheKey(title: String, artistName: String, albumName: String, durationMs: Long?): String {
         val base = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}"
+        val bitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
         val bucket = durationMs?.takeIf { it >= StreamMatchScorer.MIN_TRUSTED_DURATION_MS }?.let { it / 10_000L }
-        return if (bucket != null) "${base}_d$bucket" else base
+        return if (bucket != null) "${base}_b${bitrate}_d$bucket" else "${base}_b$bitrate"
     }
 
     /**

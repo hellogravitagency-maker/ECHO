@@ -51,12 +51,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoChromeFontScale
@@ -178,6 +180,7 @@ internal fun EchoTabBar(
                 ) {
                     // Sliding accent-tinted capsule behind the active tab
                     val count = tabs.size.coerceAtLeast(1)
+                    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -194,7 +197,8 @@ internal fun EchoTabBar(
                                     } else {
                                         animatedPosition
                                     }
-                                    translationX = p.coerceIn(0f, (count - 1).toFloat()) * size.width
+                                    val clamped = p.coerceIn(0f, (count - 1).toFloat())
+                                    translationX = (if (isRtl) -clamped else clamped) * size.width
                                 }
                                 .clip(CircleShape)
                                 .background(c.accent.copy(alpha = if (c.isDark) 0.15f else 0.08f))
@@ -304,7 +308,7 @@ private fun TabItem(
             .echoPress(haptic = EchoHapticType.Selection, role = role, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
-                this.selected = selected
+                if (role == Role.Tab) this.selected = selected
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

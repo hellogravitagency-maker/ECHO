@@ -30,7 +30,7 @@ object SmartShuffle {
         if (base.isEmpty() || recs.isEmpty()) return base
         val pending = recs.toMutableList()
         val out = ArrayList<Track>(base.size + recs.size)
-        var gap = 3
+        var gap = if (base.size < 3) base.size else 3
         var sinceRec = 0
         base.forEachIndexed { i, track ->
             out += track
@@ -52,7 +52,7 @@ object SmartShuffle {
     /**
      * Shuffles [queue] (current track first), ranks [pool] for recommendations and weaves them in.
      * [pool] should be library and neighbour tracks; tracks already in the queue are dropped here.
-     * The ranker logs the shown recommendations as impressions of [SHELF_ID].
+     * Only the recommendations actually woven into the queue are logged as shown to [SHELF_ID].
      */
     suspend fun build(
         model: TasteModel,
@@ -69,14 +69,27 @@ object SmartShuffle {
         val inQueue = queue.mapTo(HashSet()) { TrackKey.of(it) }
         val candidates = pool.filter { TrackKey.of(it) !in inQueue }
         if (candidates.isEmpty()) return base
+        val ctx = RankContext(favorites, listOf(base.first()) + recentlyPlayed)
         val recs = model.rank(
             RankRequest(
                 candidates = candidates,
-                context = RankContext(favorites, listOf(base.first()) + recentlyPlayed),
+                context = ctx,
                 limit = (base.size / 3).coerceIn(2, 12),
-                shelfId = SHELF_ID
+                shelfId = null
             )
         ).map { it.track }
-        return insert(base, recs, random)
+        val woven = insert(base, recs, random)
+        val actuallyInserted = woven.filter(::isRecommended)
+        if (actuallyInserted.isNotEmpty()) {
+            model.rank(
+                RankRequest(
+                    candidates = actuallyInserted,
+                    context = ctx,
+                    limit = actuallyInserted.size,
+                    shelfId = SHELF_ID
+                )
+            )
+        }
+        return woven
     }
 }

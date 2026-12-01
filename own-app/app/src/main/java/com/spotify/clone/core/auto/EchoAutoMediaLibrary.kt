@@ -21,6 +21,8 @@ class EchoAutoMediaLibrary(private val context: Context) {
     private val repository = AudioRepository(context.applicationContext)
     private val trackCache = ConcurrentHashMap<String, Track>()
     private val playlistTrackCache = ConcurrentHashMap<String, List<Track>>()
+    @Volatile
+    private var lastSearchTracks: List<Track> = emptyList()
 
     fun getRootItem(): MediaItem = browsableItem(
         mediaId = ROOT_ID,
@@ -81,8 +83,10 @@ class EchoAutoMediaLibrary(private val context: Context) {
                         it.albumName.contains(trimmed, ignoreCase = true)
                 }
             }
-        results.forEach { trackCache[it.id] = it }
-        return results.take(25).map { trackToMediaItem(it, SEARCH_ID) }
+        val capped = results.take(25)
+        lastSearchTracks = capped
+        capped.forEach { trackCache[it.id] = it }
+        return capped.map { trackToMediaItem(it, SEARCH_ID) }
     }
 
     suspend fun resolveItem(mediaId: String): MediaItem? {
@@ -112,10 +116,11 @@ class EchoAutoMediaLibrary(private val context: Context) {
             contextId == LIKED_ID -> {
                 runCatching { repository.getFavoriteTracks().first() }.getOrDefault(listOf(track))
             }
-            else -> {
-                val all = trackCache.values.toList()
-                if (all.any { it.id == track.id }) all else listOf(track)
+            contextId == SEARCH_ID -> {
+                val searchQueue = lastSearchTracks
+                if (searchQueue.any { it.id == track.id }) searchQueue else listOf(track)
             }
+            else -> listOf(track)
         }
         return track to queue
     }

@@ -72,6 +72,10 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
     private val repository = AudioRepository(application)
     private val musicController = MusicController.getInstance(application)
     private var generateJob: Job? = null
+    private var playAlbumJob: Job? = null
+    private val savingAlbumIds = mutableSetOf<String>()
+    private var savingMixPlaylist = false
+    private var savingMixAlbum = false
 
     private val _uiState = MutableStateFlow(GenerateState())
     val uiState: StateFlow<GenerateState> = _uiState.asStateFlow()
@@ -117,7 +121,8 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             is GenerateEvent.PlayAutoAlbum -> {
-                viewModelScope.launch {
+                playAlbumJob?.cancel()
+                playAlbumJob = viewModelScope.launch {
                     val (synced, albumGenre) = withContext(Dispatchers.Default) {
                         val aligned = EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(event.album, reorderByFlow = true)
                         aligned to EchoRecommendationEngine.dominantGenreOf(aligned.tracks, aligned.name)
@@ -254,52 +259,67 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
         }
 
     private fun saveAutoAlbumToLibrary(album: Playlist) {
+        if (album.id in _uiState.value.addedAlbumIds || !savingAlbumIds.add(album.id)) return
         viewModelScope.launch {
-            runCatching {
-                val saved = repository.saveAlbumToLibrary(album)
-                _uiState.update { it.copy(addedAlbumIds = it.addedAlbumIds + album.id) }
-                val genre = EchoRecommendationEngine.dominantGenreOf(saved.tracks, saved.name)
-                val genreSuffix = if (genre != MusicGenre.ALL) " (${genre.shortLabel})" else ""
-                _effectChannel.send(GenerateEffect.ShowMessage("Added \"${saved.name}\"$genreSuffix to Albums"))
-            }.onFailure {
-                _effectChannel.send(GenerateEffect.ShowMessage("Could not add album"))
+            try {
+                runCatching {
+                    val saved = repository.saveAlbumToLibrary(album)
+                    _uiState.update { it.copy(addedAlbumIds = it.addedAlbumIds + album.id) }
+                    val genre = EchoRecommendationEngine.dominantGenreOf(saved.tracks, saved.name)
+                    val genreSuffix = if (genre != MusicGenre.ALL) " (${genre.shortLabel})" else ""
+                    _effectChannel.send(GenerateEffect.ShowMessage("Added \"${saved.name}\"$genreSuffix to Albums"))
+                }.onFailure {
+                    _effectChannel.send(GenerateEffect.ShowMessage("Could not add album"))
+                }
+            } finally {
+                savingAlbumIds.remove(album.id)
             }
         }
     }
 
     private fun saveCurrentMixAsPlaylist() {
         val state = _uiState.value
-        if (state.generatedTracks.isEmpty()) return
+        if (state.generatedTracks.isEmpty() || savingMixPlaylist) return
+        savingMixPlaylist = true
         viewModelScope.launch {
-            runCatching {
-                val playlist = repository.createPlaylist(
-                    name = state.generatedTitle,
-                    description = "Auto-generated (${state.generatedTracks.size} synced songs)"
-                )
-                state.generatedTracks.forEach { track ->
-                    repository.addTrackToPlaylist(track, playlist.id)
+            try {
+                runCatching {
+                    val playlist = repository.createPlaylist(
+                        name = state.generatedTitle,
+                        description = "Auto-generated (${state.generatedTracks.size} synced songs)"
+                    )
+                    state.generatedTracks.forEach { track ->
+                        repository.addTrackToPlaylist(track, playlist.id)
+                    }
+                    _effectChannel.send(GenerateEffect.ShowMessage("Saved \"${playlist.name}\" to Playlists"))
+                }.onFailure {
+                    _effectChannel.send(GenerateEffect.ShowMessage("Could not save playlist"))
                 }
-                _effectChannel.send(GenerateEffect.ShowMessage("Saved \"${playlist.name}\" to Playlists"))
-            }.onFailure {
-                _effectChannel.send(GenerateEffect.ShowMessage("Could not save playlist"))
+            } finally {
+                savingMixPlaylist = false
             }
         }
     }
 
     private fun saveCurrentMixAsAlbum() {
         val state = _uiState.value
-        if (state.generatedTracks.isEmpty()) return
+        if (state.generatedTracks.isEmpty() || savingMixAlbum) return
+        savingMixAlbum = true
         viewModelScope.launch {
-            runCatching {
-                val created = repository.createAlbum(
-                    name = state.generatedTitle.removeSuffix(" Auto Mix") + " Edition",
-                    tracks = state.generatedTracks,
-                    preferredGenre = state.dominantGenre,
-                    ownerName = "You"
-                )
-                _effectChannel.send(GenerateEffect.ShowMessage("Added album \"${created.name}\" to Library"))
-            }.onFailure {
-                _effectChannel.send(GenerateEffect.ShowMessage("Could not add album"))
+            try {
+                runCatching {
+                    val created = repository.createAlbum(
+                        name = state.generatedTitle.removeSuffix(" Auto Mix") + " Edition",
+                        tracks = state.generatedTracks,
+                        preferredGenre = state.dominantGenre,
+                        ownerName = "You"
+                    )
+                    _effectChannel.send(GenerateEffect.ShowMessage("Added album \"${created.name}\" to Library"))
+                }.onFailure {
+                    _effectChannel.send(GenerateEffect.ShowMessage("Could not add album"))
+                }
+            } finally {
+                savingMixAlbum = false
             }
         }
     }

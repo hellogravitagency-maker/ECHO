@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +57,17 @@ fun EchoNavBar(
     progress: () -> Float,
     modifier: Modifier = Modifier,
 ) {
+    val barActive by remember(progress) { derivedStateOf { progress() > 0.01f } }
+    val titleReadable by remember(progress) { derivedStateOf { progress() >= 0.7f } }
     Box(modifier.fillMaxWidth()) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
-                .echoMaterial(EchoMaterialKind.Bar, RectangleShape),
-        )
+        if (barActive) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
+                    .echoMaterial(EchoMaterialKind.Bar, RectangleShape),
+            )
+        }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -89,7 +95,10 @@ fun EchoNavBar(
                 modifier = Modifier
                     .padding(horizontal = InlineTitleInset)
                     .graphicsLayer { alpha = ((progress() - 0.7f) / 0.3f).coerceIn(0f, 1f) }
-                    .semantics { heading() },
+                    .then(
+                        if (titleReadable) Modifier.semantics { heading() }
+                        else Modifier.clearAndSetSemantics { }
+                    ),
             )
             Row(
                 Modifier.align(Alignment.CenterEnd),
@@ -134,6 +143,7 @@ fun EchoLargeTitleScaffold(
             }
         }
     }
+    val largeHeading by remember(progress) { derivedStateOf { progress() < 0.7f } }
     GlassHeaderLayout(
         modifier = modifier,
         header = { mod ->
@@ -149,13 +159,19 @@ fun EchoLargeTitleScaffold(
                             alpha = (1f - 1.4f * p).coerceIn(0f, 1f)
                             translationY = -risePx * p
                         }
-                        // The inline title in the nav bar carries the heading semantics.
-                        .clearAndSetSemantics { },
+                        .then(if (largeHeading) Modifier else Modifier.clearAndSetSemantics { }),
                 ) {
                     if (eyebrow != null) {
                         Text(eyebrow.uppercase(), style = Echo.type.caption1.eyebrow(), color = Echo.colors.accent, maxLines = 1)
                     }
-                    Text(title, style = Echo.type.largeTitle, color = Echo.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        title,
+                        style = Echo.type.largeTitle,
+                        color = Echo.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (largeHeading) Modifier.semantics { heading() } else Modifier,
+                    )
                 }
             }
         },

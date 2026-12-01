@@ -234,6 +234,8 @@ fun AiDjBottomSheet(
                 value = promptDraft,
                 onValueChange = { promptDraft = it },
                 placeholder = "Ask DJ for a vibe, movie, or mood...",
+                imeAction = ImeAction.Send,
+                onImeAction = { if (promptDraft.isNotBlank()) onSubmitPrompt(promptDraft) },
                 trailing = {
                     EchoIconButton(
                         Icons.Rounded.AutoAwesome,
@@ -290,7 +292,14 @@ fun TasteBlendBottomSheet(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
-                EchoTextField(partnerCode, { partnerCode = it }, "Paste a friend's Blend code", Modifier.weight(1f))
+                EchoTextField(
+                    value = partnerCode,
+                    onValueChange = { partnerCode = it },
+                    placeholder = "Paste a friend's Blend code",
+                    imeAction = ImeAction.Done,
+                    onImeAction = { if (partnerCode.isNotBlank()) onApplyCustomCode(partnerCode) },
+                    modifier = Modifier.weight(1f),
+                )
                 EchoButton(
                     "Match",
                     { if (partnerCode.isNotBlank()) onApplyCustomCode(partnerCode) },
@@ -377,7 +386,14 @@ fun SoundCodeScannerBottomSheet(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
-                EchoTextField(codeInput, { codeInput = it }, "Paste echo: code or link", Modifier.weight(1f))
+                EchoTextField(
+                    value = codeInput,
+                    onValueChange = { codeInput = it },
+                    placeholder = "Paste echo: code or link",
+                    imeAction = ImeAction.Go,
+                    onImeAction = { submit(codeInput.trim()) },
+                    modifier = Modifier.weight(1f),
+                )
                 EchoButton("Open", { submit(codeInput.trim()) }, style = EchoButtonStyle.Tinted, size = EchoButtonSize.Compact)
             }
 

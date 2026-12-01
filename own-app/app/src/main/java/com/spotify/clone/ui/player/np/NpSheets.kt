@@ -197,33 +197,40 @@ internal fun NpLyricsMenuSheet(
                     row(title = "Off", onClick = { PlayerChromePreferences.setTranslationLanguage(null); picking = false },
                         trailing = if (translation == null) { { Icon(Icons.Rounded.Check, "Selected", tint = Echo.colors.accent) } } else null)
                     LyricsTargetLanguage.entries.forEach { lang ->
-                        row(title = lang.displayName, onClick = { PlayerChromePreferences.setTranslationLanguage(lang); picking = false },
-                            trailing = if (translation == lang) { { Icon(Icons.Rounded.Check, "Selected", tint = Echo.colors.accent) } } else null)
+                        row(
+                            title = lang.displayName,
+                            onClick = {
+                                SettingsManager.setLyricsOnlineTranslation(true)
+                                PlayerChromePreferences.setTranslationLanguage(lang)
+                                picking = false
+                            },
+                            trailing = if (translation == lang) { { Icon(Icons.Rounded.Check, "Selected", tint = Echo.colors.accent) } } else null,
+                        )
                     }
                 }
             }
         }
-    }
-
-    EchoSheet(onDismiss = onDismiss, title = "Lyrics", trailingAction = EchoAction("Done", onDismiss)) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            EchoGroupSection {
-                row(Icons.Rounded.Translate, "Translate", value = translation?.displayName ?: "Off", onClick = { picking = true })
-                row(Icons.Rounded.FormatSize, "Text size", onClick = { onDismiss(); onSize() })
-                if (synced) row(Icons.Rounded.Timer, "Sync timing", onClick = { onDismiss(); onOffset() })
-                row(Icons.Rounded.Share, "Share a quote", onClick = { onDismiss(); onShare() })
-            }
-            Spacer(Modifier.height(Echo.spacing.s4))
-            EchoGroupSection {
-                switchRow(Icons.Rounded.Abc, "Show romanised text", checked = roman, onCheckedChange = SettingsManager::setLyricsUseRomanized)
-                if (synced) {
-                    switchRow(Icons.Rounded.AutoAwesome, "Highlight words", checked = karaoke, onCheckedChange = PlayerChromePreferences::setKaraokeEnabled)
+    } else {
+        EchoSheet(onDismiss = onDismiss, title = "Lyrics", trailingAction = EchoAction("Done", onDismiss)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                EchoGroupSection {
+                    row(Icons.Rounded.Translate, "Translate", value = translation?.displayName ?: "Off", onClick = { picking = true })
+                    row(Icons.Rounded.FormatSize, "Text size", onClick = { onDismiss(); onSize() })
+                    if (synced) row(Icons.Rounded.Timer, "Sync timing", onClick = { onDismiss(); onOffset() })
+                    row(Icons.Rounded.Share, "Share a quote", onClick = { onDismiss(); onShare() })
                 }
-                switchRow(
-                    Icons.Rounded.Mic, "Sing mode", subtitle = "Lowers the vocals",
-                    checked = singing,
-                    onCheckedChange = { DspPreferences.setKaraokeVocalVolume(if (it) SING_VOLUME else 1.0f) },
-                )
+                Spacer(Modifier.height(Echo.spacing.s4))
+                EchoGroupSection {
+                    switchRow(Icons.Rounded.Abc, "Show romanised text", checked = roman, onCheckedChange = SettingsManager::setLyricsUseRomanized)
+                    if (synced) {
+                        switchRow(Icons.Rounded.AutoAwesome, "Highlight words", checked = karaoke, onCheckedChange = PlayerChromePreferences::setKaraokeEnabled)
+                    }
+                    switchRow(
+                        Icons.Rounded.Mic, "Sing mode", subtitle = "Lowers the vocals",
+                        checked = singing,
+                        onCheckedChange = { DspPreferences.setKaraokeVocalVolume(if (it) SING_VOLUME else 1.0f) },
+                    )
+                }
             }
         }
     }

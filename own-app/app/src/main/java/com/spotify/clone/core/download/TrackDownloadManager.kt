@@ -15,11 +15,15 @@ import com.spotify.clone.core.lyrics.LyricsRepository
 import com.spotify.clone.core.model.LyricLine
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -235,20 +239,22 @@ class TrackDownloadManager private constructor(context: Context) {
 
         // Verify files actually exist on disk or SAF off the caller thread
         scope.launch {
-            val validTrackIds = tracksSet.filter { trackId ->
-                findTrackFileOnDisk(trackId) != null || findSafUriForTrack(trackId) != null
+            val invalidTrackIds = tracksSet.filter { trackId ->
+                findTrackFileOnDisk(trackId) == null && findSafUriForTrack(trackId) == null
             }.toSet()
 
             synchronized(stateLock) {
-                if (validTrackIds.size != tracksSet.size) {
+                val current = _downloadedTrackIds.value
+                val validTrackIds = current - invalidTrackIds
+                if (validTrackIds.size != current.size) {
                     prefs.edit().putStringSet(KEY_DOWNLOADED_TRACK_IDS, validTrackIds).apply()
+                    _downloadedTrackIds.value = validTrackIds
                 }
-                _downloadedTrackIds.value = validTrackIds
 
                 if (persistedStandalone != null) {
-                    _standaloneTrackIds.value = persistedStandalone.intersect(validTrackIds)
+                    _standaloneTrackIds.value = _standaloneTrackIds.value.intersect(validTrackIds)
                 } else {
-                    val playlistTrackIds = playlistSet.flatMap { pid ->
+                    val playlistTrackIds = _downloadedPlaylistIds.value.flatMap { pid ->
                         getDownloadedPlaylist(pid)?.tracks?.map { it.id }.orEmpty()
                     }.toSet()
                     val inferredStandalone = validTrackIds - playlistTrackIds
@@ -332,11 +338,13 @@ class TrackDownloadManager private constructor(context: Context) {
         quality: DownloadQuality = _downloadQuality.value
     ): Boolean {
         val deferred = synchronized(inFlightDownloads) {
-            inFlightDownloads[track.id] ?: scope.async {
+            inFlightDownloads[track.id] ?: scope.async(start = CoroutineStart.LAZY) {
                 try {
                     performTrackDownload(track, quality)
                 } finally {
-                    inFlightDownloads.remove(track.id)
+                    synchronized(inFlightDownloads) {
+                        inFlightDownloads.remove(track.id)
+                    }
                 }
             }.also { inFlightDownloads[track.id] = it }
         }
@@ -362,29 +370,34 @@ class TrackDownloadManager private constructor(context: Context) {
                 setRequestProperty("Accept", "*/*")
             }
 
-            val code = conn.responseCode
-            if (code == HttpURLConnection.HTTP_MOVED_TEMP ||
-                code == HttpURLConnection.HTTP_MOVED_PERM ||
-                code == HttpURLConnection.HTTP_SEE_OTHER ||
-                code == 307 || code == 308
-            ) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (location.isNullOrBlank()) return null
-                val resolvedNext = if (location.startsWith("http", ignoreCase = true)) {
-                    location
-                } else {
-                    URL(url, location).toString()
+            try {
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 || code == 308
+                ) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank()) return null
+                    val resolvedNext = if (location.startsWith("http", ignoreCase = true)) {
+                        location
+                    } else {
+                        URL(url, location).toString()
+                    }
+                    currentUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(resolvedNext) ?: return null
+                    continue
                 }
-                currentUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(resolvedNext) ?: return null
-                continue
-            }
 
-            if (code in 200..299) {
-                return conn
-            } else {
+                if (code in 200..299) {
+                    return conn
+                } else {
+                    conn.disconnect()
+                    return null
+                }
+            } catch (e: Exception) {
                 conn.disconnect()
-                return null
+                throw e
             }
         }
         return null
@@ -500,6 +513,7 @@ class TrackDownloadManager private constructor(context: Context) {
                             var lastEmitTimeMs = 0L
 
                             while (input.read(buffer).also { bytesRead = it } != -1) {
+                                currentCoroutineContext().ensureActive()
                                 output.write(buffer, 0, bytesRead)
                                 totalRead += bytesRead
                                 if (totalSize > 0) {
@@ -565,10 +579,16 @@ class TrackDownloadManager private constructor(context: Context) {
                     Log.e(TAG, "Downloaded track too small or corrupt: $actualLength bytes")
                     false
                 }
+            } catch (e: CancellationException) {
+                if (tempFile.exists()) tempFile.delete()
+                _activeDownloads.update { it - track.id }
+                throw e
             } catch (e: Exception) {
                 if (tempFile.exists()) tempFile.delete()
                 throw e
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error downloading track ${track.title}: ${e.message}", e)
             _activeDownloads.update { it - track.id }
@@ -601,8 +621,21 @@ class TrackDownloadManager private constructor(context: Context) {
                         out.flush()
                     }
                     if (taggedTemp.exists() && taggedTemp.length() > file.length()) {
-                        file.delete()
-                        taggedTemp.renameTo(file)
+                        val backup = File(file.parentFile, "${file.name}.bak")
+                        if (backup.exists()) backup.delete()
+                        if (file.renameTo(backup)) {
+                            val moved = taggedTemp.renameTo(file)
+                            if (moved) {
+                                backup.delete()
+                            } else {
+                                runCatching { taggedTemp.copyTo(file, overwrite = true); backup.delete() }
+                                    .onFailure { backup.renameTo(file) }
+                                taggedTemp.delete()
+                            }
+                        } else {
+                            runCatching { taggedTemp.copyTo(file, overwrite = true) }
+                            taggedTemp.delete()
+                        }
                     } else {
                         taggedTemp.delete()
                     }
@@ -623,8 +656,9 @@ class TrackDownloadManager private constructor(context: Context) {
         val frames = ByteArrayOutputStream()
         fun writeTextFrame(frameId: String, value: String) {
             if (value.isBlank()) return
-            val textBytes = value.toByteArray(StandardCharsets.UTF_8)
-            val payloadSize = 1 + textBytes.size // 1 byte encoding (0x03 = UTF-8)
+            // ID3v2.3 supports ISO-8859-1 (0x00) or UTF-16 with BOM (0x01), not UTF-8 (0x03).
+            val textBytes = value.toByteArray(StandardCharsets.UTF_16LE)
+            val payloadSize = 3 + textBytes.size // 1 byte encoding (0x01) + 2-byte LE BOM + UTF-16LE bytes
             frames.write(frameId.toByteArray(StandardCharsets.US_ASCII), 0, 4)
             frames.write((payloadSize ushr 24) and 0xFF)
             frames.write((payloadSize ushr 16) and 0xFF)
@@ -632,7 +666,9 @@ class TrackDownloadManager private constructor(context: Context) {
             frames.write(payloadSize and 0xFF)
             frames.write(0) // flags 1
             frames.write(0) // flags 2
-            frames.write(0x03) // UTF-8 encoding
+            frames.write(0x01) // UTF-16 with BOM
+            frames.write(0xFF)
+            frames.write(0xFE)
             frames.write(textBytes)
         }
 
@@ -783,6 +819,30 @@ class TrackDownloadManager private constructor(context: Context) {
         mimeType: String,
         displayName: String
     ): Uri? {
+        runCatching {
+            val parentId = DocumentsContract.getDocumentId(parentDocUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(parentDocUri, parentId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    if (idCol >= 0 && nameCol >= 0 && cursor.getString(nameCol) == displayName) {
+                        val existingId = cursor.getString(idCol)
+                        val existingUri = DocumentsContract.buildDocumentUriUsingTree(parentDocUri, existingId)
+                        DocumentsContract.deleteDocument(resolver, existingUri)
+                    }
+                }
+            }
+        }
         return DocumentsContract.createDocument(resolver, parentDocUri, mimeType, displayName)
     }
 
@@ -850,7 +910,7 @@ class TrackDownloadManager private constructor(context: Context) {
             }
 
             if (successCount > 0) {
-                savePlaylistMetadata(playlist)
+                savePlaylistMetadata(playlist, effectiveQuality)
                 synchronized(stateLock) {
                     val updatedPlaylists = _downloadedPlaylistIds.value + playlist.id
                     _downloadedPlaylistIds.value = updatedPlaylists
@@ -920,7 +980,7 @@ class TrackDownloadManager private constructor(context: Context) {
         }
     }
 
-    private fun savePlaylistMetadata(playlist: Playlist) {
+    private fun savePlaylistMetadata(playlist: Playlist, quality: DownloadQuality = _downloadQuality.value) {
         try {
             val json = JSONObject().apply {
                 put("id", playlist.id)
@@ -931,7 +991,9 @@ class TrackDownloadManager private constructor(context: Context) {
                 val trackIds = JSONArray()
                 playlist.tracks.forEach {
                     trackIds.put(it.id)
-                    saveTrackMetadata(it)
+                    if (!prefs.contains("track_meta_${it.id}")) {
+                        saveTrackMetadata(it, quality = quality)
+                    }
                 }
                 put("trackIds", trackIds)
             }

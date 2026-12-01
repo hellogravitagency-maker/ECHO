@@ -111,25 +111,36 @@ object GenreAlbumCreator {
         val favIds = favorites.mapTo(HashSet()) { it.id }
         val thisYear = Calendar.getInstance().get(Calendar.YEAR).toString()
 
-        // bounded ranking: top 2x the album size of at most 500 candidates, the rest scores neutral
+        val neighbors = effectiveGenre.neighborGenres().toSet()
+        val eligiblePool = candidatePool.filter {
+            !EchoRecommendationEngine.isDismissed(it) && !EchoRecommendationEngine.isJunkTitle(it.title)
+        }
+        val genreMatchingPool = eligiblePool.filter { tr ->
+            effectiveGenre == MusicGenre.ALL ||
+                effectiveGenre.matchesTrack(tr) ||
+                MusicGenre.inferGenre(tr) == effectiveGenre
+        }
+        val rankingInput = if (genreMatchingPool.size >= targetCap || effectiveGenre == MusicGenre.ALL) {
+            genreMatchingPool.take(500)
+        } else {
+            val neighborMatches = eligiblePool.filter { MusicGenre.inferGenre(it) in neighbors }
+            (genreMatchingPool + neighborMatches).distinctBy { it.id }.take(500)
+        }
+
+        // Rank filtered genre candidates so unranked overflow tracks cannot invert scores
         val mlRanks = EchoTasteMlModel.rankCandidatesWithMl(
-            candidates = candidatePool.take(500),
+            candidates = rankingInput,
             favorites = favorites,
             recentlyPlayed = recentlyPlayed,
-            limit = (targetCap * 2).coerceAtMost(candidatePool.size).coerceAtLeast(1)
+            limit = rankingInput.size.coerceAtLeast(1)
         ).associateBy { SmartRadioQueue.normalizedSongKey(it.track.title, it.track.artistName) }
-
-        val neighbors = effectiveGenre.neighborGenres().toSet()
 
         fun scoreAndDedup(filterFn: (Track) -> Boolean): List<Track> {
             val seenKeys = HashSet<String>(skipSongKeys)
             val seenIds = HashSet<String>()
             val scored = mutableListOf<Pair<Track, Double>>()
 
-            for (candidate in candidatePool) {
-                if (EchoRecommendationEngine.isDismissed(candidate) ||
-                    EchoRecommendationEngine.isJunkTitle(candidate.title)
-                ) continue
+            for (candidate in eligiblePool) {
                 val key = SmartRadioQueue.normalizedSongKey(candidate.title, candidate.artistName)
                 if (!seenIds.add(candidate.id) || !seenKeys.add(key)) continue
                 if (!filterFn(candidate)) continue
@@ -138,7 +149,7 @@ object GenreAlbumCreator {
                     .lowercase(Locale.ROOT)
                 val inferred = MusicGenre.inferGenre(candidate)
                 val exactMatch = effectiveGenre.matchesTrack(candidate) || inferred == effectiveGenre
-                var score = (mlRanks[key]?.totalScore ?: 0.5) * 35.0
+                var score = (mlRanks[key]?.totalScore ?: 0.0) * 35.0
                 if (exactMatch) score += 45.0
                 if (candArtist in seedArtists) score += 18.0
                 if (candidate.id in favIds) score += 10.0

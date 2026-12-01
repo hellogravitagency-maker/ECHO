@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.Locale
 
 data class SignalPathStage(
     val name: String,
@@ -25,6 +26,8 @@ data class SignalPathInfo(
     val outputSampleRateHz: Int = 48_000,
     val isLosslessPath: Boolean = false,
     val headroomDb: Float = 0f,
+    val measuredLufs: Float = -14.0f,
+    val appliedLoudnessGainDb: Float = 0.0f,
     val stages: List<SignalPathStage> = emptyList()
 )
 
@@ -49,6 +52,13 @@ object SignalPathInspector {
         )
     }
 
+    private fun isLosslessCodec(codec: String): Boolean {
+        return codec.contains("FLAC", ignoreCase = true) ||
+            codec.contains("ALAC", ignoreCase = true) ||
+            codec.contains("PCM", ignoreCase = true) ||
+            codec.contains("WAV", ignoreCase = true)
+    }
+
     fun updateSource(
         codec: String,
         sampleRateHz: Int,
@@ -56,18 +66,13 @@ object SignalPathInspector {
         bitrateKbps: Int
     ) {
         _signalPath.update { current ->
-            val lossless = codec.contains("FLAC", ignoreCase = true) ||
-                codec.contains("ALAC", ignoreCase = true) ||
-                codec.contains("PCM", ignoreCase = true) ||
-                codec.contains("WAV", ignoreCase = true)
+            val anyDspActive = current.stages.drop(1).dropLast(1).any { it.isActive }
             val updated = current.copy(
                 sourceCodec = codec,
                 sourceSampleRateHz = sampleRateHz,
                 sourceBitDepth = bitDepth,
                 sourceBitrateKbps = bitrateKbps,
-                isLosslessPath = lossless && !DspPreferences.graphicEqEnabled.value &&
-                    !DspPreferences.parametricEqEnabled.value &&
-                    !DspPreferences.clarityEnabled.value
+                isLosslessPath = isLosslessCodec(codec) && !anyDspActive
             )
             updated.copy(stages = rebuildStages(updated))
         }
@@ -100,6 +105,12 @@ object SignalPathInspector {
 
     fun updateHeadroom(headroomDb: Float) {
         _signalPath.update { it.copy(headroomDb = headroomDb) }
+    }
+
+    fun updateLoudnessTelemetry(measuredLufs: Float, appliedGainDb: Float) {
+        _signalPath.update {
+            it.copy(measuredLufs = measuredLufs, appliedLoudnessGainDb = appliedGainDb)
+        }
     }
 
     fun refreshStages(
@@ -156,7 +167,11 @@ object SignalPathInspector {
                     bitDepth = 24
                 )
             )
-            current.copy(stages = stages)
+            val anyDspActive = graphicEqActive || parametricActive || autoEqActive || clarityActive || (loudnessMode != "OFF")
+            current.copy(
+                isLosslessPath = isLosslessCodec(current.sourceCodec) && !anyDspActive,
+                stages = stages
+            )
         }
     }
 
@@ -182,7 +197,7 @@ object SignalPathInspector {
     private fun formatRate(hz: Int): String {
         return if (hz >= 1000) {
             val khz = hz / 1000.0
-            if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else String.format("%.1f kHz", khz)
+            if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else String.format(Locale.US, "%.1f kHz", khz)
         } else {
             "$hz Hz"
         }

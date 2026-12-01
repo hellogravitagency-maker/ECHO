@@ -341,7 +341,7 @@ object EchoNotificationManager {
         val appContext = context.applicationContext
         if (!canPostCategory(appContext, SettingsManager.notifDownloadsEnabled.value)) return
 
-        val notifId = EchoNotificationChannels.NOTIF_DOWNLOAD + (track.id.hashCode() and 0x0FFF)
+        val notifId = 10_000 + (track.id.hashCode() and 0x0FFF)
         val n = NotificationCompat.Builder(appContext, EchoNotificationChannels.CHANNEL_DOWNLOAD)
             .setSmallIcon(R.drawable.ic_notif_download)
             .setContentTitle("Download complete")

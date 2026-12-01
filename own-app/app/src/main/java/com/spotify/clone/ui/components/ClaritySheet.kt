@@ -10,9 +10,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,6 +32,8 @@ import com.spotify.clone.core.player.dsp.ClarityProcessor
 import com.spotify.clone.core.player.dsp.DspPreferences
 import com.spotify.clone.core.player.dsp.LoudnessMode
 import com.spotify.clone.core.player.dsp.LoudnessNormalizer
+import com.spotify.clone.core.player.dsp.SignalPathInspector
+import java.util.Locale
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -50,7 +52,9 @@ fun ClaritySheet(
 
     val loudnessMode by normalizer.mode.collectAsState()
     val loudnessPreamp by normalizer.preampDb.collectAsState()
-    val measuredLufs by normalizer.measuredLufs.collectAsState()
+    val normalizerLufs by normalizer.measuredLufs.collectAsState()
+    val signalPath by SignalPathInspector.signalPath.collectAsState()
+    val measuredLufs = if (loudnessNormalizer != null) normalizerLufs else signalPath.measuredLufs
     val karaokeVocalVol by DspPreferences.karaokeVocalVolume.collectAsState()
 
     EchoSheet(onDismiss = onDismiss, title = "Clarity & Volume Leveling") {
@@ -79,21 +83,21 @@ fun ClaritySheet(
                 }
             }
 
-            EchoGroupSection(header = "Steady volume leveling", footer = String.format("Measured %.1f LUFS", measuredLufs)) {
+            EchoGroupSection(header = "Steady volume leveling", footer = String.format(Locale.US, "Measured %.1f LUFS", measuredLufs)) {
                 custom {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Echo.spacing.s4),
                         horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = c.accent)
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = c.accent)
                         LoudnessMode.entries.forEach { mode ->
                             EchoChip(mode.displayName, loudnessMode == mode, { normalizer.setMode(mode) })
                         }
                     }
                 }
                 custom {
-                    SliderRow("Gain", String.format("%+.1f dB", loudnessPreamp), loudnessPreamp, -12f..12f, true, centered = true) { normalizer.setPreampDb(it) }
+                    SliderRow("Gain", String.format(Locale.US, "%+.1f dB", loudnessPreamp), loudnessPreamp, -12f..12f, true, centered = true) { normalizer.setPreampDb(it) }
                 }
             }
 

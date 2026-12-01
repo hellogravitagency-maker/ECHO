@@ -44,9 +44,10 @@ internal fun <T> LazyListScope.librarySection(
         data.isEmpty() -> item(key = "${key}_empty") { empty() }
         grid && !allView && cell != null -> {
             val pairs = data.chunked(2)
-            itemsIndexed(pairs, key = { i, _ -> "${key}_grid_$i" }) { _, pair ->
+            itemsIndexed(pairs, key = { _, pair -> "${key}_grid_${pair.joinToString("_") { itemKey(it) }}" }) { _, pair ->
                 val s = Echo.spacing
-                val w = (LocalConfiguration.current.screenWidthDp.dp - s.screenMargin * 2 - s.s3) / 2
+                val cappedScreenWidth = LocalConfiguration.current.screenWidthDp.dp.coerceAtMost(860.dp)
+                val w = (cappedScreenWidth - s.screenMargin * 2 - s.s3) / 2
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = s.screenMargin).padding(bottom = s.s4),
                     horizontalArrangement = Arrangement.spacedBy(s.s3),

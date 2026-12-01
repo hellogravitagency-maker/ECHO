@@ -147,10 +147,16 @@ object LrcParser {
 
     private fun buildWordTimings(raw: RawLine, shift: Long, lineEnd: Long, nextStart: Long): List<WordTiming> {
         if (raw.pieces.isEmpty()) return emptyList()
-        // Trim the combined text; adjust the first and last piece accordingly.
+        // Trim the combined text across piece boundaries so blank leading/trailing pieces are stripped cleanly.
         val texts = raw.pieces.map { it.text }.toMutableList()
-        texts[0] = texts[0].trimStart()
-        texts[texts.lastIndex] = texts[texts.lastIndex].trimEnd()
+        for (i in texts.indices) {
+            texts[i] = texts[i].trimStart()
+            if (texts[i].isNotEmpty()) break
+        }
+        for (i in texts.indices.reversed()) {
+            texts[i] = texts[i].trimEnd()
+            if (texts[i].isNotEmpty()) break
+        }
         val spans = ArrayList<Pair<Long, Int>>() // start, numChars
         for ((i, p) in raw.pieces.withIndex()) {
             val len = texts[i].length

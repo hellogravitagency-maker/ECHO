@@ -47,6 +47,9 @@ interface OfflineScrobbleDao {
     @Query("SELECT * FROM offline_scrobbles ORDER BY timestampSec ASC LIMIT :limit")
     suspend fun getPendingBatch(limit: Int = 50): List<OfflineScrobbleEntity>
 
+    @Query("SELECT * FROM offline_scrobbles WHERE service IN (:services) ORDER BY timestampSec ASC LIMIT :limit")
+    suspend fun getPendingBatchForServices(services: List<String>, limit: Int = 100): List<OfflineScrobbleEntity>
+
     @Query("SELECT COUNT(*) FROM offline_scrobbles")
     fun observePendingCount(): Flow<Int>
 
@@ -121,15 +124,33 @@ class OfflineScrobbleQueue(context: Context) {
     suspend fun getPendingBatch(limit: Int = 50): List<OfflineScrobbleEntity> =
         dao.getPendingBatch(limit)
 
+    suspend fun getEligiblePendingBatch(
+        enabledServices: List<ScrobbleServiceType>,
+        limit: Int = 50,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<OfflineScrobbleEntity> {
+        if (enabledServices.isEmpty()) return emptyList()
+        val rows = dao.getPendingBatchForServices(enabledServices.map { it.id }, limit * 3)
+        return rows.filter { item ->
+            if (item.attemptCount <= 0 || item.lastAttemptMs <= 0L) return@filter true
+            val shift = (item.attemptCount - 1).coerceIn(0, 10)
+            val backoffMs = minOf(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl shift)
+            (nowMs - item.lastAttemptMs) >= backoffMs
+        }.take(limit)
+    }
+
     suspend fun remove(id: Long) = dao.deleteById(id)
 
     /**
-     * Records a failed delivery. Rows that keep failing are dropped after [MAX_ATTEMPTS] so a poison
-     * scrobble cannot occupy the head of the oldest-first batch forever.
+     * Records a failed delivery with exponential backoff. Never discards queued scrobbles simply
+     * because the user played offline for extended periods.
      */
-    suspend fun markFailed(id: Long) {
+    suspend fun markFailed(id: Long, permanentError: Boolean = false) {
+        if (permanentError) {
+            dao.deleteById(id)
+            return
+        }
         dao.markAttemptFailed(id)
-        dao.purgeExhausted(MAX_ATTEMPTS)
     }
 
     suspend fun count(): Int = dao.getPendingCount()
@@ -137,6 +158,8 @@ class OfflineScrobbleQueue(context: Context) {
     suspend fun clear() = dao.clearAll()
 
     companion object {
-        const val MAX_ATTEMPTS = 25
+        const val MAX_ATTEMPTS = 200
+        private const val BASE_BACKOFF_MS = 15_000L
+        private const val MAX_BACKOFF_MS = 3_600_000L
     }
 }

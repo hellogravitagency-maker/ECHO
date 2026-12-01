@@ -4,13 +4,15 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.spotify.clone.core.data.NetworkSecurity
 import com.spotify.clone.core.data.video.MusicVideoResolver
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
 
@@ -30,10 +32,16 @@ object CanvasProvider {
 
     private const val TAG = "EchoCanvasProvider"
     private const val MAX_CACHE_ENTRIES = 64
+    private const val NEGATIVE_CACHE_TTL_MS = 3L * 60L * 1000L
 
-    private val cache: MutableMap<String, CanvasVideoInfo?> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, CanvasVideoInfo?>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CanvasVideoInfo?>?): Boolean =
+    private data class CacheEntry(
+        val info: CanvasVideoInfo?,
+        val cachedAtMs: Long
+    )
+
+    private val cache: MutableMap<String, CacheEntry> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CacheEntry>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
                 size > MAX_CACHE_ENTRIES
         }
     )
@@ -60,12 +68,16 @@ object CanvasProvider {
 
     suspend fun getCanvasInfo(track: Track): CanvasVideoInfo? = withContext(Dispatchers.IO) {
         val key = "${track.id}_${track.title.lowercase()}_${track.artistName.lowercase()}"
-        if (cache.containsKey(key)) {
-            return@withContext cache[key]
+        val now = System.currentTimeMillis()
+        cache[key]?.let { entry ->
+            if (entry.info != null || (now - entry.cachedAtMs) < NEGATIVE_CACHE_TTL_MS) {
+                return@withContext entry.info
+            }
+            cache.remove(key)
         }
 
         val resolved = fetchFromItunesMotionPreview(track)
-        cache[key] = resolved
+        cache[key] = CacheEntry(resolved, System.currentTimeMillis())
         resolved
     }
 
@@ -73,7 +85,7 @@ object CanvasProvider {
         cache.clear()
     }
 
-    private fun fetchFromItunesMotionPreview(track: Track): CanvasVideoInfo? {
+    private suspend fun fetchFromItunesMotionPreview(track: Track): CanvasVideoInfo? {
         val cleanTitle = MusicVideoResolver.cleanTrackTitle(track.title)
         val primaryArtist = MusicVideoResolver.extractPrimaryArtist(track.artistName)
         if (cleanTitle.isBlank()) return null
@@ -87,6 +99,7 @@ object CanvasProvider {
             }
         }
         for (endpoint in endpoints) {
+            currentCoroutineContext().ensureActive()
             queryCanvasEndpoint(endpoint, track, cleanTitle)?.let { return it }
         }
         return null
@@ -97,27 +110,22 @@ object CanvasProvider {
         return "https://itunes.apple.com/search?term=$encoded&country=$country&entity=musicVideo&limit=10"
     }
 
-    private fun queryCanvasEndpoint(endpoint: String, track: Track, cleanTitle: String): CanvasVideoInfo? {
+    private suspend fun queryCanvasEndpoint(endpoint: String, track: Track, cleanTitle: String): CanvasVideoInfo? {
         return try {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4500
-                readTimeout = 4500
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                conn.disconnect()
-                return null
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val body = NetworkSecurity.httpGetText(
+                urlStr = endpoint,
+                headers = mapOf("Accept" to "application/json"),
+                connectTimeoutMs = 4500,
+                readTimeoutMs = 4500,
+                maxAttempts = 1
+            ) ?: return null
 
             val results = JSONObject(body).optJSONArray("results") ?: return null
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
-                val itemTitle = item.optString("trackName", "")
+                val itemTitle = if (item.isNull("trackName")) "" else item.optString("trackName", "")
                 if (!MusicVideoResolver.titleMatches(itemTitle, cleanTitle)) continue
-                val previewUrl = item.optString("previewUrl", "").trim()
+                val previewUrl = if (item.isNull("previewUrl")) "" else item.optString("previewUrl", "").trim()
                 if (previewUrl.startsWith("https://") &&
                     (previewUrl.endsWith(".m4v", ignoreCase = true) ||
                         previewUrl.endsWith(".mp4", ignoreCase = true) ||
@@ -133,6 +141,8 @@ object CanvasProvider {
                 }
             }
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Canvas lookup failed for '${track.title}': ${e.message}")
             null

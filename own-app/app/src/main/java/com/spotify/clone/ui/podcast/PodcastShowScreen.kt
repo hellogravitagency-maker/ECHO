@@ -57,7 +57,6 @@ fun PodcastShowScreen(
     val context = LocalContext.current
     val musicController = remember { MusicController.getInstance(context) }
     val playbackState by musicController.playbackState.collectAsState()
-    val positionState by musicController.positionState.collectAsState()
     val s = Echo.spacing
 
     LaunchedEffect(Unit) {
@@ -73,21 +72,23 @@ fun PodcastShowScreen(
     val listState = rememberLazyListState()
     val progress = rememberHeroProgress(listState)
 
-    // Sync active episode playback progress back into PodcastProgressStore (throttled every 3s)
-    val lastSavedEpisodePosMs = androidx.compose.runtime.remember(showId) { androidx.compose.runtime.mutableLongStateOf(-1L) }
-    LaunchedEffect(playbackState.currentTrack?.id, positionState.currentPositionMs) {
+    // Sync active episode playback progress back into PodcastProgressStore (throttled every 3s) without recomposing screen
+    LaunchedEffect(showId, playbackState.currentTrack?.id) {
         val currentId = playbackState.currentTrack?.id ?: return@LaunchedEffect
         val ep = show?.episodes?.firstOrNull { it.id == currentId } ?: return@LaunchedEffect
-        val pos = positionState.currentPositionMs
-        if (pos > 0L && (lastSavedEpisodePosMs.longValue < 0L || kotlin.math.abs(pos - lastSavedEpisodePosMs.longValue) >= 3_000L)) {
-            lastSavedEpisodePosMs.longValue = pos
-            PodcastProgressStore.updateProgress(
-                episodeId = ep.id,
-                positionMs = pos,
-                durationMs = positionState.durationMs.takeIf { it > 0L }
-                    ?: playbackState.durationMs.takeIf { it > 0L }
-                    ?: ep.durationMs
-            )
+        var lastSavedMs = -1L
+        musicController.positionState.collect { positionState ->
+            val pos = positionState.currentPositionMs
+            if (pos > 0L && (lastSavedMs < 0L || kotlin.math.abs(pos - lastSavedMs) >= 3_000L)) {
+                lastSavedMs = pos
+                PodcastProgressStore.updateProgress(
+                    episodeId = ep.id,
+                    positionMs = pos,
+                    durationMs = positionState.durationMs.takeIf { it > 0L }
+                        ?: playbackState.durationMs.takeIf { it > 0L }
+                        ?: ep.durationMs
+                )
+            }
         }
     }
 
@@ -151,9 +152,6 @@ fun PodcastShowScreen(
                             val targetTrack = episodeTracks.firstOrNull { it.id == ep.id }
                                 ?: PodcastCatalog.episodeToTrack(show, ep)
                             val resumePos = (prog?.positionMs ?: 0L).takeIf { prog?.isCompleted != true } ?: 0L
-                            if (resumePos == 0L) {
-                                PodcastProgressStore.updateProgress(ep.id, 30_000L, ep.durationMs)
-                            }
                             musicController.playTrack(
                                 targetTrack,
                                 episodeTracks.ifEmpty { listOf(targetTrack) },

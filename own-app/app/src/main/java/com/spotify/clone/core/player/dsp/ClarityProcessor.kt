@@ -121,6 +121,10 @@ class ClarityProcessor : BaseAudioProcessor() {
     private var vocalBassLpMid: Double = 0.0
     private var vocalBassLpAlpha: Double = 0.02
 
+    // Preallocated scratch buffers to avoid allocations on the audio thread
+    private var dryScratch: DoubleArray = DoubleArray(2)
+    private var wetScratch: DoubleArray = DoubleArray(2)
+
     init {
         rebuildChain()
     }
@@ -222,6 +226,8 @@ class ClarityProcessor : BaseAudioProcessor() {
         dcPrevOut = DoubleArray(ch)
         limiterGain = 1.0
         vocalBassLpMid = 0.0
+        if (dryScratch.size != ch) dryScratch = DoubleArray(ch)
+        if (wetScratch.size != ch) wetScratch = DoubleArray(ch)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -261,11 +267,10 @@ class ClarityProcessor : BaseAudioProcessor() {
         val frameCount = remaining / bytesPerFrame
         val dcR = 0.995
         val ceiling = 0.966 // -0.3 dBFS peak ceiling
+        val drySamples = if (dryScratch.size >= chCount) dryScratch else DoubleArray(chCount).also { dryScratch = it }
+        val wetSamples = if (wetScratch.size >= chCount) wetScratch else DoubleArray(chCount).also { wetScratch = it }
 
         for (frame in 0 until frameCount) {
-            val drySamples = DoubleArray(chCount)
-            val wetSamples = DoubleArray(chCount)
-
             for (ch in 0 until chCount) {
                 val sample = if (isFloat) {
                     inputBuffer.float.toDouble()

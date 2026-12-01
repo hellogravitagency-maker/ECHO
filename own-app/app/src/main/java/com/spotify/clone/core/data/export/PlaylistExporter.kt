@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import com.spotify.clone.core.download.TrackDownloadManager
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -68,6 +69,8 @@ class PlaylistExporter(private val context: Context) {
             val content = buildM3uContent(playlist, resolveLocalFiles)
             outFile.writeText(content, StandardCharsets.UTF_8)
             Result.success(outFile)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

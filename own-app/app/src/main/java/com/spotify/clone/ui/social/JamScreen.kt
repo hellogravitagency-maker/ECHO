@@ -137,7 +137,6 @@ fun JamScreen(
     val state by jamRepository.roomState.collectAsState()
     val nearbySessions by jamRepository.nearbySessions.collectAsState()
     val playbackState = musicController?.playbackState?.collectAsState()?.value
-    val playerPositionState = musicController?.positionState?.collectAsState()?.value
     val playbackSpeed = musicController?.playbackSpeed?.collectAsState()?.value ?: 1.0f
 
     var displayNameInput by remember(state.localUserName) { mutableStateOf(state.localUserName) }
@@ -180,23 +179,6 @@ fun JamScreen(
         onDispose { jamRepository.stopNearbyDiscovery() }
     }
 
-    var livePositionMs by remember { mutableLongStateOf(state.positionMs) }
-    LaunchedEffect(state.positionMs, state.stateTimestampMs, state.isPlaying, state.clockOffsetMs, state.currentTrack?.durationMs) {
-        while (true) {
-            livePositionMs = JamProtocol.extrapolatePositionMs(
-                positionMs = state.positionMs,
-                stateTimestampMs = state.stateTimestampMs,
-                isPlaying = state.isPlaying,
-                clockOffsetMs = state.clockOffsetMs,
-                durationMs = state.currentTrack?.durationMs ?: 0L
-            )
-            if (!state.isPlaying) break
-            delay(500L)
-        }
-    }
-
-    val syncedVideoPosMs = playerPositionState?.currentPositionMs?.takeIf { it > 0L } ?: livePositionMs
-
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Echo.insets.navBarHeight
     val lobbyScroll = rememberScrollState()
     val chatListState = rememberLazyListState()
@@ -227,8 +209,18 @@ fun JamScreen(
         else jamRepository.requestSkipPrevious()
     }
     val onTogglePlayAction = {
-        if (musicController != null) musicController.togglePlayPause()
-        else jamRepository.requestTogglePlay(!state.isPlaying, livePositionMs)
+        if (musicController != null) {
+            musicController.togglePlayPause()
+        } else {
+            val currentPosMs = JamProtocol.extrapolatePositionMs(
+                positionMs = state.positionMs,
+                stateTimestampMs = state.stateTimestampMs,
+                isPlaying = state.isPlaying,
+                clockOffsetMs = state.clockOffsetMs,
+                durationMs = state.currentTrack?.durationMs ?: 0L
+            )
+            jamRepository.requestTogglePlay(!state.isPlaying, currentPosMs)
+        }
     }
     val onNextAction = {
         if (musicController != null) musicController.skipNext()
@@ -537,7 +529,7 @@ fun JamScreen(
                             JamNowPlayingCard(
                                 state = state,
                                 displayedTrack = displayedTrack,
-                                livePositionMs = syncedVideoPosMs,
+                                musicController = musicController,
                                 playbackSpeed = playbackSpeed,
                                 onPrev = onPrevAction,
                                 onTogglePlay = onTogglePlayAction,
@@ -873,7 +865,7 @@ private fun JamAirySessionStrip(
 private fun JamNowPlayingCard(
     state: JamRoomState,
     displayedTrack: Track?,
-    livePositionMs: Long,
+    musicController: MusicController?,
     playbackSpeed: Float,
     onPrev: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -886,6 +878,26 @@ private fun JamNowPlayingCard(
 ) {
     val c = Echo.colors
     var videoAspect by remember(displayedTrack?.id) { mutableFloatStateOf(16f / 9f) }
+    val playerPositionState = musicController?.positionState?.collectAsState()?.value
+    var livePositionMs by remember { mutableLongStateOf(state.positionMs) }
+    LaunchedEffect(state.positionMs, state.stateTimestampMs, state.isPlaying, state.clockOffsetMs, state.currentTrack?.durationMs) {
+        while (true) {
+            livePositionMs = JamProtocol.extrapolatePositionMs(
+                positionMs = state.positionMs,
+                stateTimestampMs = state.stateTimestampMs,
+                isPlaying = state.isPlaying,
+                clockOffsetMs = state.clockOffsetMs,
+                durationMs = state.currentTrack?.durationMs ?: 0L
+            )
+            if (!state.isPlaying) break
+            delay(500L)
+        }
+    }
+    val syncedVideoPosMs = if (state.participationMode != JamParticipationMode.REMOTE_CONTROL) {
+        playerPositionState?.currentPositionMs?.takeIf { it > 0L } ?: livePositionMs
+    } else {
+        livePositionMs
+    }
 
     Column(
         Modifier
@@ -906,7 +918,7 @@ private fun JamNowPlayingCard(
             ) {
                 SyncedVideoPlayer(
                     track = displayedTrack,
-                    currentPositionMs = livePositionMs,
+                    currentPositionMs = syncedVideoPosMs,
                     durationMs = displayedTrack.durationMs,
                     isPlaying = state.isPlaying,
                     playbackSpeed = playbackSpeed,
@@ -966,7 +978,7 @@ private fun JamNowPlayingCard(
 
         val durMs = (displayedTrack?.durationMs ?: 0L).coerceAtLeast(1L)
         val frac = if (displayedTrack != null && displayedTrack.durationMs > 0L) {
-            (livePositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+            (syncedVideoPosMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
         } else 0f
         LinearProgressIndicator(
             progress = { frac },
@@ -1157,7 +1169,7 @@ private fun JamChatBubbleItem(
                         .background(c.accent)
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
-                    Text(message.text, style = Echo.type.callout, color = c.onArt)
+                    Text(message.text, style = Echo.type.callout, color = c.onAccent)
                 }
                 Text(
                     timeText,
@@ -1255,7 +1267,7 @@ private fun JamChatComposer(
             Icon(
                 Icons.AutoMirrored.Rounded.Send,
                 contentDescription = "Send",
-                tint = if (canSend) c.onArt else c.textTertiary,
+                tint = if (canSend) c.onAccent else c.textTertiary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1422,7 +1434,7 @@ private fun JamAddSongSheet(
                 Text("Searching…", style = Echo.type.footnote, color = c.textSecondary)
             } else {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    items(results, key = { "add_${it.id}" }) { track ->
+                    itemsIndexed(results, key = { idx, track -> "add_${track.id}_$idx" }) { _, track ->
                         EchoRow(
                             leading = {
                                 EchoArtworkImage(

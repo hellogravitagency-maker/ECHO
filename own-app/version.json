@@ -1,11 +1,11 @@
 {
-  "versionCode": 16,
-  "versionName": "2.6.4",
-  "releaseTitle": "echo v2.6.4 - Fast Home Startup, Identify Music & Jam Fixes",
-  "releaseNotes": "• Fixed Identify Music continuing to listen after finding a match\n• Fixed Jam wrong-code 'Room not found' handling, participant approval redirect, and LAN/Cloud sync reliability\n• Accelerated Home startup with instant disk-cached shelves, parallel splash prewarming, and faster local-first loading\n• Fixed stream re-resolution on playback errors, faster artist loading, and app-wide stability polish",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.4/echo.apk",
-  "apkSize": 6382821,
-  "sha256": "647c2dedb1cf2f4d704e9c184b58fa6b42a5c19d995ce9570ba0f5d9619ba06a",
+  "versionCode": 17,
+  "versionName": "2.6.5",
+  "releaseTitle": "echo v2.6.5 - Full-App Stability, Audio, Playback, Sync & UI Polish",
+  "releaseNotes": "• Fixed DSP & Equalizer synchronization, audio focus/projection leaks, and offline scrobbling/lyrics caching\n• Fixed playback queue resolution, Android Auto, Cast streaming, downloads, widgets, and Jam LAN/Cloud sync races\n• Improved Dark Mode contrast, RTL layout, accessibility semantics, scrubber precision, and recognition/Jam UI smoothness\n• Hardened backup/restore atomicity, HTTP timeouts, and recommendation signal reliability",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.5/echo.apk",
+  "apkSize": 6415603,
+  "sha256": "07014b5a3031fbdeeef415d770c3fc03d2293811",
   "mandatory": false,
-  "publishedAt": "2026-11-30T22:55:00Z"
+  "publishedAt": "2026-12-01T08:13:55Z"
 }

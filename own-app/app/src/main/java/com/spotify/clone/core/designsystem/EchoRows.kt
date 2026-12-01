@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -189,7 +190,7 @@ fun EchoTrackRow(
             onClick = onClick,
             onLongClick = onMore,
             showSeparator = showSeparator,
-            modifier = mod.semantics { customActions = actions },
+            modifier = if (onSwipeQueue == null && actions.isNotEmpty()) mod.semantics { customActions = actions } else mod,
             onClickLabel = "Play ${track.title}",
         ) {
             EchoMarqueeText(
@@ -201,7 +202,11 @@ fun EchoTrackRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (track.isExplicit) {
                     Box(
-                        Modifier.size(ExplicitBadge).clip(Echo.shapes.badge).background(c.textTertiary),
+                        Modifier
+                            .defaultMinSize(minWidth = ExplicitBadge, minHeight = ExplicitBadge)
+                            .clip(Echo.shapes.badge)
+                            .background(c.textSecondary)
+                            .padding(horizontal = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) { Text("E", style = Echo.type.caption2, color = c.bg) }
                     Spacer(Modifier.width(Echo.spacing.s1))
@@ -287,7 +292,7 @@ internal fun EchoGroupCell(
                             checkedTrackColor = c.accent,
                             checkedThumbColor = c.onAccent,
                             checkedBorderColor = Color.Transparent,
-                            uncheckedTrackColor = c.separatorOpaque,
+                            uncheckedTrackColor = if (c.isDark) c.fillPressed else c.textTertiary.copy(alpha = 0.45f),
                             uncheckedThumbColor = Color.White,
                             uncheckedBorderColor = Color.Transparent,
                         ),

@@ -127,19 +127,22 @@ fun GenresScreen(
                             if (creatingGenreId == null) {
                                 creatingGenreId = detectedGenre.id
                                 scope.launch {
-                                    val result = repository.createGenreAlbum(
-                                        targetGenre = detectedGenre,
-                                        seedTrack = playbackState.currentTrack
-                                    )
-                                    creatingGenreId = null
-                                    if (result.album.tracks.isNotEmpty()) {
-                                        musicController.playTrack(result.album.tracks.first(), result.album.tracks)
+                                    try {
+                                        val result = repository.createGenreAlbum(
+                                            targetGenre = detectedGenre,
+                                            seedTrack = playbackState.currentTrack
+                                        )
+                                        if (result.album.tracks.isNotEmpty()) {
+                                            musicController.playTrack(result.album.tracks.first(), result.album.tracks)
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            "Created \"${result.album.name}\" (${result.addedCount} songs)",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } finally {
+                                        creatingGenreId = null
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        "Created \"${result.album.name}\" (${result.addedCount} songs)",
-                                        Toast.LENGTH_LONG
-                                    ).show()
                                 }
                             }
                         }, Icons.Rounded.Add),
@@ -159,22 +162,26 @@ fun GenresScreen(
                         EchoIconButton(
                             icon = Icons.Rounded.Add,
                             contentDescription = "Save ${genre.displayName} as album",
-                            style = EchoIconButtonStyle.OnArt,
+                            style = EchoIconButtonStyle.Tinted,
                             enabled = creatingGenreId == null,
                             modifier = Modifier.align(Alignment.TopEnd),
                             onClick = {
+                                if (creatingGenreId != null) return@EchoIconButton
                                 creatingGenreId = genre.id
                                 scope.launch {
-                                    val result = repository.createGenreAlbum(
-                                        targetGenre = genre,
-                                        seedTrack = playbackState.currentTrack
-                                    )
-                                    creatingGenreId = null
-                                    Toast.makeText(
-                                        context,
-                                        "Saved \"${result.album.name}\" (${result.addedCount} songs) to Library Albums",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    try {
+                                        val result = repository.createGenreAlbum(
+                                            targetGenre = genre,
+                                            seedTrack = playbackState.currentTrack
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "Saved \"${result.album.name}\" (${result.addedCount} songs) to Library Albums",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } finally {
+                                        creatingGenreId = null
+                                    }
                                 }
                             },
                         )

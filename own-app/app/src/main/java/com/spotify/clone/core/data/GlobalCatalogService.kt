@@ -184,7 +184,8 @@ class GlobalCatalogService {
                 Pair("Geetha Govindam", "https://c.saavncdn.com/237/Geetha-Govindam-Telugu-2018-20180921-500x500.jpg")
             else -> {
                 val cleanAlb = MatchText.decodeHtml(rawAlbum).trim()
-                Pair(cleanAlb.ifBlank { "Single" }, rawCover.replace("150x150", "500x500"))
+                val safeCover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(rawCover.replace("150x150", "500x500")).orEmpty()
+                Pair(cleanAlb.ifBlank { "Single" }, safeCover)
             }
         }
     }
@@ -206,7 +207,9 @@ class GlobalCatalogService {
                     val artist = item.safeOptString("artistName", "Unknown Artist")
                     val album = item.safeOptString("collectionName", "Single")
                     val rawCover = item.safeOptString("artworkUrl100")
-                    val highResCover = rawCover.replace("100x100bb", "600x600bb")
+                    val highResCover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        rawCover.replace("100x100bb", "600x600bb")
+                    ).orEmpty()
                     val duration = item.optLong("trackTimeMillis", 0L)
                     val previewUrl = item.safeOptString("previewUrl")
                     val isExplicit = item.safeOptString("trackExplicitness") == "explicit"
@@ -304,7 +307,9 @@ class GlobalCatalogService {
                     if (id.isBlank() || rawTitle.isBlank()) continue
                     val title = MatchText.decodeHtml(rawTitle).trim()
                     val sub = MatchText.decodeHtml(item.safeOptString("subtitle", "Playlist")).trim()
-                    val cover = item.safeOptString("image").replace("150x150", "500x500")
+                    val cover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        item.safeOptString("image").replace("150x150", "500x500")
+                    ).orEmpty()
                     playlists.add(
                         Playlist(
                             id = "saavn_pl_$id",
@@ -474,14 +479,19 @@ class GlobalCatalogService {
      * Fetches curated playlist by keyword and storefront.
      */
     suspend fun getCuratedPlaylist(term: String, playlistName: String, coverUrl: String, country: String = "IN"): Playlist = withContext(Dispatchers.IO) {
-        val tracks = fetchSaavnTracks(term, limit = 20)
+        val tracks = if (country.equals("IN", ignoreCase = true)) {
+            fetchSaavnTracks(term, limit = 20)
+        } else {
+            val apple = fetchAppleTracks("https://itunes.apple.com/search?term=${URLEncoder.encode(term.trim(), "UTF-8")}&country=${country.uppercase()}&entity=song&limit=20")
+            if (apple.isNotEmpty()) apple else searchTracks(term, limit = 20)
+        }
         val finalTracks = if (tracks.isNotEmpty()) tracks else searchTracks(term, limit = 20)
 
         Playlist(
             id = "global_pl_${term.lowercase().replace(" ", "_")}",
             name = playlistName,
             description = "The hottest tracks right now across the catalog (Full Length).",
-            coverArtUrl = coverUrl,
+            coverArtUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(coverUrl).orEmpty(),
             ownerName = "echo Curated",
             tracks = finalTracks
         )
@@ -507,7 +517,9 @@ class GlobalCatalogService {
                     val title = MatchText.decodeHtml(rawTitle).trim()
                     val year = item.safeOptString("year")
                     val rawImage = item.safeOptString("image")
-                    val cover = rawImage.replace("150x150", "500x500")
+                    val cover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        rawImage.replace("150x150", "500x500")
+                    ).orEmpty()
                     val moreInfo = item.optJSONObject("more_info")
                     val rawArtist = moreInfo?.safeOptString("music")
                         ?.ifBlank { item.safeOptString("subtitle") }
@@ -563,7 +575,9 @@ class GlobalCatalogService {
                     val songArtist = MatchText.decodeHtml(item.safeOptString("subtitle", artist).substringBefore(" - ")).trim()
                     val encUrl = moreInfo?.safeOptString("encrypted_media_url") ?: ""
                     val duration = (moreInfo?.optLong("duration", 0L) ?: 0L) * 1000L
-                    val songCover = item.safeOptString("image", cover).replace("150x150", "500x500")
+                    val songCover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        item.safeOptString("image", cover).replace("150x150", "500x500")
+                    ).orEmpty()
 
                     tracks.add(
                         Track(
@@ -748,7 +762,9 @@ class GlobalCatalogService {
                     val obj = array.optJSONObject(i) ?: continue
                     val id = obj.safeOptString("id")
                     val rawTitle = obj.safeOptString("title")
-                    val image = obj.safeOptString("image").replace("150x150", "500x500")
+                    val image = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        obj.safeOptString("image").replace("150x150", "500x500")
+                    ).orEmpty()
                     if (id.isBlank() || rawTitle.isBlank()) continue
                     val title = MatchText.decodeHtml(rawTitle).trim()
                     charts.add(
@@ -788,7 +804,9 @@ class GlobalCatalogService {
                         val id = item.safeOptString("id")
                         val rawTitle = item.safeOptString("title")
                         val rawSub = item.safeOptString("subtitle", "Trending Now")
-                        val image = item.safeOptString("image").replace("150x150", "500x500")
+                        val image = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                            item.safeOptString("image").replace("150x150", "500x500")
+                        ).orEmpty()
                         val type = item.safeOptString("type", "playlist")
                         if (id.isBlank() || rawTitle.isBlank()) continue
                         val title = MatchText.decodeHtml(rawTitle).trim()
@@ -831,7 +849,9 @@ class GlobalCatalogService {
                         val item = artistRecos.optJSONObject(i) ?: continue
                         val id = item.safeOptString("id")
                         val rawName = item.safeOptString("title", item.safeOptString("name"))
-                        val rawArt = item.safeOptString("image").replace("150x150", "500x500")
+                        val rawArt = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                            item.safeOptString("image").replace("150x150", "500x500")
+                        ).orEmpty()
                         if (rawName.isBlank()) continue
                         val name = MatchText.decodeHtml(rawName).trim()
                         radios.add(
@@ -867,7 +887,9 @@ class GlobalCatalogService {
                 val rawTitle = json.safeOptString("title")
                 if (rawTitle.isBlank()) return@withContext null
                 val title = MatchText.decodeHtml(rawTitle).trim()
-                val image = json.safeOptString("image").replace("150x150", "500x500")
+                val image = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                    json.safeOptString("image").replace("150x150", "500x500")
+                ).orEmpty()
                 val subtitle = json.safeOptString("subtitle", "Official Chart")
                 val list = json.optJSONArray("list") ?: return@withContext null
 
@@ -882,7 +904,9 @@ class GlobalCatalogService {
                     val albumName = MatchText.decodeHtml(moreInfo?.safeOptString("album", title) ?: title).trim()
                     val encUrl = moreInfo?.safeOptString("encrypted_media_url") ?: ""
                     val duration = (moreInfo?.optLong("duration", 0L) ?: 0L) * 1000L
-                    val songCover = item.safeOptString("image", image).replace("150x150", "500x500")
+                    val songCover = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                        item.safeOptString("image", image).replace("150x150", "500x500")
+                    ).orEmpty()
 
                     tracks.add(
                         Track(

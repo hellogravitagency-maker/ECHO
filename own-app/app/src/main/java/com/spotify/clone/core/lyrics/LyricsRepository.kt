@@ -14,6 +14,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,27 +77,37 @@ object LyricsRepository {
     // ------------------------------------------------------------------ public API
 
     /** Instant, main-thread-safe lookup: memory cache and embedded lyrics only. NONE result if unknown. */
-    fun getCachedLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult =
-        cachedDoc(track)?.toResult() ?: embeddedDoc(track, keyFor(track))?.also { memory[keyFor(track)] = it }?.toResult()
+    fun getCachedLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult {
+        val dur = maxOf(track.durationMs, durationHintMs)
+        val key = keyFor(track, dur)
+        return (memory[key] ?: memory[keyFor(track)])?.toResult()
+            ?: embeddedDoc(track, key)?.also { memory[key] = it }?.toResult()
             ?: LyricsResult(LyricsSyncType.NONE, emptyList(), "")
+    }
 
     /** Memory-cached document for [track], if any. Never blocks. */
-    fun cachedDoc(track: Track): LyricsDoc? = memory[keyFor(track)]
+    fun cachedDoc(track: Track, durationHintMs: Long = track.durationMs): LyricsDoc? {
+        val dur = maxOf(track.durationMs, durationHintMs)
+        return memory[keyFor(track, dur)] ?: memory[keyFor(track)]
+    }
 
     /** Resolves lyrics through every tier. Same shape the UI already consumes. */
     suspend fun getOrFetchLyrics(track: Track, durationHintMs: Long = track.durationMs): LyricsResult =
         getLyricsDoc(track, durationHintMs).toResult()
 
-    /** Resolves the immutable [LyricsDoc]. Concurrent calls for the same track id share one fetch. */
+    /** Resolves the immutable [LyricsDoc]. Concurrent calls for the same track share one fetch. */
     suspend fun getLyricsDoc(track: Track, durationHintMs: Long = track.durationMs): LyricsDoc {
-        cachedDoc(track)?.let { return it }
-        val fresh = scope.async(start = CoroutineStart.LAZY) { resolve(track, maxOf(track.durationMs, durationHintMs)) }
-        val existing = inFlight.putIfAbsent(track.id, fresh)
+        val effectiveDuration = maxOf(track.durationMs, durationHintMs)
+        val key = keyFor(track, effectiveDuration)
+        cachedDoc(track, effectiveDuration)?.let { return it }
+        val inFlightKey = "${track.id}|$key"
+        val fresh = scope.async(start = CoroutineStart.LAZY) { resolve(track, effectiveDuration, key) }
+        val existing = inFlight.putIfAbsent(inFlightKey, fresh)
         if (existing != null) {
             fresh.cancel()
             return existing.await()
         }
-        fresh.invokeOnCompletion { inFlight.remove(track.id, fresh) }
+        fresh.invokeOnCompletion { inFlight.remove(inFlightKey, fresh) }
         fresh.start()
         return fresh.await()
     }
@@ -124,8 +135,13 @@ object LyricsRepository {
     fun clearCaches() {
         memory.clear()
         negativeMemory.clear()
-        disk?.clear()
         LyricsTranslationService.clearCache()
+        val diskCache = disk ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            scope.launch { diskCache.clear() }
+        } else {
+            diskCache.clear()
+        }
     }
 
     /** Translation passthrough kept for the UI. Off-device translation is opt-in, see [LyricsTranslationService]. */
@@ -180,10 +196,10 @@ object LyricsRepository {
 
     // ------------------------------------------------------------------ resolution
 
-    private fun keyFor(track: Track): String = LyricsMatcher.trackKey(track.title, track.artistName, track.durationMs)
+    private fun keyFor(track: Track, durationMs: Long = track.durationMs): String =
+        LyricsMatcher.trackKey(track.title, track.artistName, durationMs)
 
-    private suspend fun resolve(track: Track, durationMs: Long): LyricsDoc = withContext(Dispatchers.IO) {
-        val key = keyFor(track)
+    private suspend fun resolve(track: Track, durationMs: Long, key: String = keyFor(track, durationMs)): LyricsDoc = withContext(Dispatchers.IO) {
         memory[key]?.let { return@withContext it }
         disk?.read(key)?.let { memory[key] = it; return@withContext it }
 
@@ -298,6 +314,8 @@ object LyricsRepository {
                     404 -> Unit
                     else -> failed = true
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.d(TAG, "LRCLIB /api/get error: ${e.message}")
                 failed = true
@@ -323,6 +341,8 @@ object LyricsRepository {
                         404 -> Unit
                         else -> failed = true
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.d(TAG, "LRCLIB /api/search error: ${e.message}")
                     failed = true
@@ -389,6 +409,8 @@ object LyricsRepository {
                 val lines = parsePlainLyrics(Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString())
                 if (lines.isEmpty()) ProviderOutcome.NotFound
                 else ProviderOutcome.Found(LyricsResult(LyricsSyncType.UNSYNCED, lines, "JioSaavn"), LyricsConfidence.UNSYNCED)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ProviderOutcome.Failed(e.message ?: "saavn error")
             } finally {

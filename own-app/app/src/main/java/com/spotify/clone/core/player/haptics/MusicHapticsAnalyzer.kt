@@ -36,12 +36,14 @@ class MusicHapticsAnalyzer {
         const val VOCAL_HIGH_HZ = 3200f
     }
 
+    @Volatile
     private var previousEnergy = 0f
 
     /**
      * Analyzes an Android Visualizer FFT byte array and produces a [HapticFrame]
      * with amplitude in [0, 255].
      */
+    @Synchronized
     fun analyzeFft(
         fftBytes: ByteArray,
         samplingRateHz: Int,
@@ -102,6 +104,7 @@ class MusicHapticsAnalyzer {
         )
     }
 
+    @Synchronized
     fun reset() {
         previousEnergy = 0f
     }

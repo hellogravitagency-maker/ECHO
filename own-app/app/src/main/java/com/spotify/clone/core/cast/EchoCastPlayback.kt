@@ -44,6 +44,8 @@ class EchoCastPlayback(context: Context) {
         appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var isResolvingService = false
 
     private val _sessionState = MutableStateFlow(CastSessionState())
     val sessionState: StateFlow<CastSessionState> = _sessionState.asStateFlow()
@@ -74,15 +76,18 @@ class EchoCastPlayback(context: Context) {
             }
 
             override fun onDiscoveryStopped(serviceType: String) {
+                discoveryListener = null
                 _sessionState.update { it.copy(isDiscovering = false) }
             }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Cast discovery start failed: $errorCode")
+                discoveryListener = null
                 _sessionState.update { it.copy(isDiscovering = false) }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                discoveryListener = null
                 _sessionState.update { it.copy(isDiscovering = false) }
             }
         }
@@ -168,27 +173,51 @@ class EchoCastPlayback(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
-        runCatching {
-            manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+        synchronized(resolveQueue) {
+            resolveQueue.addLast(serviceInfo)
+            if (isResolvingService) return
+            isResolvingService = true
+        }
+        drainResolveQueue(manager)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainResolveQueue(manager: NsdManager) {
+        val next = synchronized(resolveQueue) {
+            if (resolveQueue.isEmpty()) {
+                isResolvingService = false
+                return
+            }
+            resolveQueue.removeFirst()
+        }
+        val started = runCatching {
+            manager.resolveService(next, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
                     Log.d(TAG, "Cast resolve failed for ${info.serviceName}: $errorCode")
+                    drainResolveQueue(manager)
                 }
 
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    val host = info.host?.hostAddress ?: return
-                    val device = CastDeviceInfo(
-                        id = info.serviceName,
-                        name = info.serviceName,
-                        host = host,
-                        port = info.port
-                    )
-                    _sessionState.update { state ->
-                        val updated = state.availableDevices
-                            .filterNot { it.id == device.id } + device
-                        state.copy(availableDevices = updated)
+                    val host = info.host?.hostAddress
+                    if (host != null) {
+                        val device = CastDeviceInfo(
+                            id = info.serviceName,
+                            name = info.serviceName,
+                            host = host,
+                            port = info.port
+                        )
+                        _sessionState.update { state ->
+                            val updated = state.availableDevices
+                                .filterNot { it.id == device.id } + device
+                            state.copy(availableDevices = updated)
+                        }
                     }
+                    drainResolveQueue(manager)
                 }
             })
+        }
+        if (started.isFailure) {
+            drainResolveQueue(manager)
         }
     }
 

@@ -472,7 +472,11 @@ private fun NowPlayingBody(
             synced = doc.isSynced,
             onSize = { sheet = NpSheet.Size },
             onOffset = { sheet = NpSheet.Offset },
-            onShare = { shareIndex = 0 },
+            onShare = {
+                shareIndex = com.spotify.clone.core.lyrics.LyricsSyncEngine
+                    .activeLineIndex(doc.startMs, controller.positionClock.positionMs() + lyricsOffset)
+                    .coerceAtLeast(0)
+            },
             onDismiss = close,
         )
         NpSheet.Offset -> LyricsOffsetDialog(

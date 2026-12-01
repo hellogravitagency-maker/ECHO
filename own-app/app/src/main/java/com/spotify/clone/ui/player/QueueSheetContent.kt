@@ -265,6 +265,8 @@ private fun LazyItemScope.QueueRow(
     var dragging by remember { mutableStateOf(false) }
     var pendingMove by remember { mutableStateOf(false) }
     var lastIndex0 by remember { mutableIntStateOf(index) }
+    val latestFirstUpcoming by rememberUpdatedState(firstUpcoming)
+    val latestLastIndex by rememberUpdatedState(lastIndex)
     LaunchedEffect(index) {
         // The list reordered under the finger: keep the row where the finger is.
         if (dragging) dragOffset -= (index - lastIndex0) * rowHeight
@@ -340,7 +342,7 @@ private fun LazyItemScope.QueueRow(
                                         dragOffset += delta.y
                                         if (!pendingMove && abs(dragOffset) > rowHeight * MOVE_THRESHOLD) {
                                             val target = currentIndex + sign(dragOffset).toInt()
-                                            if (target in firstUpcoming..lastIndex) {
+                                            if (target in latestFirstUpcoming..latestLastIndex) {
                                                 pendingMove = true
                                                 haptics.perform(EchoHapticType.Selection)
                                                 controller.moveQueueItem(currentIndex, target)

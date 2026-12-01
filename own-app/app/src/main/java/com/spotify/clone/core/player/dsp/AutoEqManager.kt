@@ -95,6 +95,7 @@ class AutoEqManager(
     val activeProfile: StateFlow<AutoEqProfile?> = _activeProfile.asStateFlow()
 
     private var isRegistered = false
+    private var currentDeviceType: Int? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -134,15 +135,19 @@ class AutoEqManager(
     }
 
     fun reloadFromPreferences() {
+        val wasEnabled = _enabled.value
+        val prevProfileId = _activeProfile.value?.id
         _enabled.value = DspPreferences.autoEqEnabled.value
         reloadProfiles()
         val mappedProfileId = DspPreferences.getDeviceProfileMapping(_connectedDeviceKey.value)
-        val matched = if (mappedProfileId != null) {
-            _availableProfiles.value.find { it.id == mappedProfileId }
-        } else {
-            _activeProfile.value
-        }
+            ?: defaultProfileIdForType(currentDeviceType)
+        val matched = _availableProfiles.value.find { it.id == mappedProfileId }
+            ?: _activeProfile.value
+            ?: _availableProfiles.value.firstOrNull()
         _activeProfile.value = matched
+        if (_enabled.value && matched != null && (!wasEnabled || prevProfileId != matched.id)) {
+            applyActiveProfileToEq()
+        }
         SignalPathInspector.refreshStages(
             autoEqActive = _enabled.value,
             autoEqDetail = matched?.name ?: "Bypassed"
@@ -210,6 +215,7 @@ class AutoEqManager(
         val deviceName = preferred?.productName?.toString()?.takeIf { it.isNotBlank() }
             ?: deviceTypeLabel(preferred?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
         val deviceType = deviceTypeLabel(preferred?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        currentDeviceType = preferred?.type
         val deviceKey = "${preferred?.type ?: 0}_${deviceName.lowercase().replace(Regex("[^a-z0-9]"), "_")}"
         val maxRate = preferred?.sampleRates?.maxOrNull() ?: 48_000
 

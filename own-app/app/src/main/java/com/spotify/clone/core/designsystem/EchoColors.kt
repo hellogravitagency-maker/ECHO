@@ -150,7 +150,13 @@ fun echoCustomAccentSpec(color: Color): EchoAccentSpec {
         l -= 0.02f
         light = hslToColor(hsl[0], hsl[1], l)
     }
-    val dark = hslToColor(hsl[0], hsl[1], (hsl[2] + 0.18f).coerceAtMost(0.92f))
+    var dl = (hsl[2] + 0.18f).coerceAtMost(0.92f)
+    var dark = hslToColor(hsl[0], hsl[1], dl)
+    var darkGuard = 0
+    while (contrastRatio(dark, EchoPalette.DarkBg) < 4.5f && dl < 0.94f && darkGuard++ < 40) {
+        dl = (dl + 0.02f).coerceAtMost(0.94f)
+        dark = hslToColor(hsl[0], hsl[1], dl)
+    }
     return EchoAccentSpec(light, dark, echoContrastOn(light), echoContrastOn(dark))
 }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.profile.UserProfileManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +29,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLSocketFactory
 import com.spotify.clone.core.notifications.EchoNotificationManager
 
@@ -91,7 +93,12 @@ class JamRepository private constructor(context: Context) {
                         cloudRelay.publishStateSnapshot(json)
                         syncHostMetadataFromJson(json)
                     }
-                    "CHAT", "REACTION" -> cloudRelay.publishChatOrReaction(json)
+                    "CHAT", "REACTION" -> {
+                        cloudRelay.publishChatOrReaction(json)
+                        if (json.optString("userId") != localUserId) {
+                            handleIncomingMessage(json.toString())
+                        }
+                    }
                 }
             }
         },
@@ -158,6 +165,7 @@ class JamRepository private constructor(context: Context) {
     private var cloudPruneJob: Job? = null
     private var joinTimeoutJob: Job? = null
     @Volatile private var isCloudRelayClient: Boolean = false
+    private val roomGen = AtomicInteger(0)
     @Volatile private var awaitingJoinAck: Boolean = false
     @Volatile private var bestPingRttMs: Long = Long.MAX_VALUE
     private val writeLock = Any()
@@ -208,6 +216,7 @@ class JamRepository private constructor(context: Context) {
 
         if (cleanServer.isBlank()) {
             // Host locally on device AND bridge to Cloud Relay for cross-network / Emulator guests
+            roomGen.incrementAndGet()
             readerJob?.cancel()
             pingJob?.cancel()
             joinTimeoutJob?.cancel()
@@ -403,16 +412,21 @@ class JamRepository private constructor(context: Context) {
     }
 
     fun leaveRoom() {
+        val leaveGen = roomGen.incrementAndGet()
         val wasLocalHosted = _roomState.value.isLocalHosted
         val wasHost = _roomState.value.isHost
         val wasCloudGuest = isCloudRelayClient
         val roomCode = _roomState.value.roomCode
         val savedName = _roomState.value.localUserName
+        val oldSocket = socket
+        val oldOut = outputStream
 
         readerJob?.cancel()
         pingJob?.cancel()
         joinTimeoutJob?.cancel()
         cloudPruneJob?.cancel()
+        socket = null
+        outputStream = null
         isCloudRelayClient = false
         awaitingJoinAck = false
         bestPingRttMs = Long.MAX_VALUE
@@ -428,20 +442,24 @@ class JamRepository private constructor(context: Context) {
                         put("userId", localUserId)
                     })
                 }
-            } else if (!wasLocalHosted && outputStream != null) {
+            } else if (!wasLocalHosted && oldOut != null) {
                 runCatching {
-                    sendJson(JSONObject().apply {
+                    val payload = JSONObject().apply {
                         put("type", if (wasHost) "END_JAM" else "LEAVE")
                         put("roomCode", roomCode)
                         put("userId", localUserId)
-                    })
+                    }.toString().toByteArray(StandardCharsets.UTF_8)
+                    JamWebSocketCodec.writeFrame(oldOut, JamWebSocketCodec.OPCODE_TEXT, payload, maskPayload = true)
                 }
             }
-            disconnectSocket()
-            cloudRelay.stop(sendRoomEnded = wasHost && wasLocalHosted)
-            if (wasLocalHosted) {
-                hostServer.stop()
-                lanDiscovery.stopAdvertising()
+            runCatching { oldOut?.close() }
+            runCatching { oldSocket?.close() }
+            if (roomGen.get() == leaveGen) {
+                cloudRelay.stop(sendRoomEnded = wasHost && wasLocalHosted)
+                if (wasLocalHosted) {
+                    hostServer.stop()
+                    lanDiscovery.stopAdvertising()
+                }
             }
         }
     }
@@ -630,6 +648,7 @@ class JamRepository private constructor(context: Context) {
                     put("type", "QUEUE_ADD")
                     put("roomCode", state.roomCode)
                     put("userId", localUserId)
+                    put("userName", state.localUserName)
                     put("slotId", item.slotId)
                     put("playNext", playNext)
                     put("track", JamProtocol.trackToJson(track))
@@ -685,6 +704,16 @@ class JamRepository private constructor(context: Context) {
         _roomState.update { it.copy(guestControlsEnabled = enabled) }
         if (state.isLocalHosted) {
             hostServer.updateHostConfig(enabled, state.requireHostApproval)
+        } else if (outputStream != null) {
+            scope.launch {
+                sendJson(JSONObject().apply {
+                    put("type", "SET_HOST_CONFIG")
+                    put("roomCode", state.roomCode)
+                    put("userId", localUserId)
+                    put("guestControlsEnabled", enabled)
+                    put("requireHostApproval", state.requireHostApproval)
+                })
+            }
         }
     }
 
@@ -694,6 +723,16 @@ class JamRepository private constructor(context: Context) {
         _roomState.update { it.copy(requireHostApproval = enabled) }
         if (state.isLocalHosted) {
             hostServer.updateHostConfig(state.guestControlsEnabled, enabled)
+        } else if (outputStream != null) {
+            scope.launch {
+                sendJson(JSONObject().apply {
+                    put("type", "SET_HOST_CONFIG")
+                    put("roomCode", state.roomCode)
+                    put("userId", localUserId)
+                    put("guestControlsEnabled", state.guestControlsEnabled)
+                    put("requireHostApproval", enabled)
+                })
+            }
         }
     }
 
@@ -740,6 +779,15 @@ class JamRepository private constructor(context: Context) {
         if (state.isHost) {
             if (state.isLocalHosted) {
                 hostServer.updateVideoEnabled(enabled)
+            } else if (outputStream != null) {
+                scope.launch {
+                    sendJson(JSONObject().apply {
+                        put("type", "SET_VIDEO")
+                        put("roomCode", state.roomCode)
+                        put("userId", localUserId)
+                        put("enabled", enabled)
+                    })
+                }
             }
         } else {
             scope.launch {
@@ -901,6 +949,7 @@ class JamRepository private constructor(context: Context) {
             )
         }
 
+        val sessionGen = roomGen.incrementAndGet()
         readerJob = scope.launch {
             var handshakeCompleted = false
             try {
@@ -915,10 +964,11 @@ class JamRepository private constructor(context: Context) {
                 }
 
                 val connectTimeout = if (fallbackToCloudRelay) LAN_FALLBACK_TIMEOUT_MS else CONNECT_TIMEOUT_MS
+                val tcp = Socket().apply { connect(InetSocketAddress(host, port), connectTimeout) }
                 val rawSocket = if (isSecure) {
-                    SSLSocketFactory.getDefault().createSocket(host, port)
+                    (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true)
                 } else {
-                    Socket().apply { connect(InetSocketAddress(host, port), connectTimeout) }
+                    tcp
                 }
                 rawSocket.soTimeout = 0
                 socket = rawSocket
@@ -947,7 +997,10 @@ class JamRepository private constructor(context: Context) {
                         JamWebSocketCodec.OPCODE_PING -> sendFrame(JamWebSocketCodec.OPCODE_PONG, frame.payloadBytes)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (roomGen.get() != sessionGen) return@launch
                 Log.w(TAG, "Jam WebSocket error: ${e.message}")
                 if (!handshakeCompleted && fallbackToCloudRelay && !isHost) {
                     Log.i(TAG, "LAN unreachable, switching Jam guest to Cloud Relay for $roomCode")

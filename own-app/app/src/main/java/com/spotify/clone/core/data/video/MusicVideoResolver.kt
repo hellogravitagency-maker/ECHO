@@ -1,15 +1,17 @@
 package com.spotify.clone.core.data.video
 
 import android.util.Log
+import com.spotify.clone.core.data.NetworkSecurity
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
 import kotlin.math.abs
@@ -334,7 +336,7 @@ object MusicVideoResolver {
             .filter { seenUrls.add(it.videoUrl) }
     }
 
-    private fun fetchItunesMusicVideos(track: Track): List<ScoredVideoCandidate> {
+    private suspend fun fetchItunesMusicVideos(track: Track): List<ScoredVideoCandidate> {
         val cleanTitle = cleanTrackTitle(track.title)
         val primaryArtist = extractPrimaryArtist(track.artistName)
         if (cleanTitle.isBlank()) return emptyList()
@@ -348,10 +350,12 @@ object MusicVideoResolver {
             buildItunesEndpoint(primaryQuery, country = "IN")
         )
         for (endpoint in endpoints) {
+            currentCoroutineContext().ensureActive()
             queryItunesEndpoint(endpoint, track, cleanTitle, primaryArtist, seenUrls, candidates)
         }
 
         if (candidates.isEmpty() && primaryArtist.isNotBlank()) {
+            currentCoroutineContext().ensureActive()
             queryItunesEndpoint(
                 buildItunesEndpoint(cleanTitle, country = "IN"),
                 track,
@@ -360,6 +364,7 @@ object MusicVideoResolver {
                 seenUrls,
                 candidates
             )
+            currentCoroutineContext().ensureActive()
             queryItunesEndpoint(
                 buildItunesEndpoint(cleanTitle, country = "US"),
                 track,
@@ -377,7 +382,7 @@ object MusicVideoResolver {
         return "https://itunes.apple.com/search?term=$encoded&country=$country&entity=musicVideo&limit=15"
     }
 
-    private fun queryItunesEndpoint(
+    private suspend fun queryItunesEndpoint(
         endpoint: String,
         track: Track,
         cleanTitle: String,
@@ -385,25 +390,23 @@ object MusicVideoResolver {
         seenUrls: MutableSet<String>,
         out: MutableList<ScoredVideoCandidate>
     ) {
-        var conn: HttpURLConnection? = null
         try {
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4500
-                readTimeout = 4500
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val body = NetworkSecurity.httpGetText(
+                urlStr = endpoint,
+                headers = mapOf("Accept" to "application/json"),
+                connectTimeoutMs = 4500,
+                readTimeoutMs = 4500,
+                maxAttempts = 1
+            ) ?: return
             val results = JSONObject(body).optJSONArray("results") ?: return
 
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
-                val videoUrl = item.optString("previewUrl", "").trim()
+                val videoUrl = if (item.isNull("previewUrl")) "" else item.optString("previewUrl", "").trim()
                 if (!videoUrl.startsWith("https://") || !seenUrls.add(videoUrl)) continue
 
-                val itemTitle = item.optString("trackName", "")
-                val itemArtist = item.optString("artistName", "")
+                val itemTitle = if (item.isNull("trackName")) "" else item.optString("trackName", "")
+                val itemArtist = if (item.isNull("artistName")) "" else item.optString("artistName", "")
                 val durationMs = item.optLong("trackTimeMillis", 0L)
                 val score = scoreItunesCandidate(
                     itemTitle = itemTitle,
@@ -428,14 +431,14 @@ object MusicVideoResolver {
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "iTunes video lookup failed for '${track.title}': ${e.message}")
-        } finally {
-            conn?.disconnect()
         }
     }
 
-    private fun fetchInvidiousMusicVideos(track: Track): List<ScoredVideoCandidate> {
+    private suspend fun fetchInvidiousMusicVideos(track: Track): List<ScoredVideoCandidate> {
         val cleanTitle = cleanTrackTitle(track.title)
         val primaryArtist = extractPrimaryArtist(track.artistName)
         val albumContext = cleanAlbumContext(track.albumName, cleanTitle)
@@ -460,16 +463,17 @@ object MusicVideoResolver {
         )
 
         val matchedById = LinkedHashMap<String, VideoSearchHit>()
-        fun searchMirrors(mirrors: List<String>) {
+        suspend fun searchMirrors(mirrors: List<String>) {
             for (baseUrl in mirrors) {
                 for (query in searchQueries) {
+                    currentCoroutineContext().ensureActive()
                     val items = queryInvidiousSearch(baseUrl, query)
                     for (i in 0 until items.length()) {
                         val item = items.optJSONObject(i) ?: continue
-                        val videoId = item.optString("videoId", "").trim()
+                        val videoId = if (item.isNull("videoId")) "" else item.optString("videoId", "").trim()
                         if (videoId.isBlank() || matchedById.containsKey(videoId)) continue
-                        val title = item.optString("title", "").trim()
-                        val author = item.optString("author", "").trim()
+                        val title = if (item.isNull("title")) "" else item.optString("title", "").trim()
+                        val author = if (item.isNull("author")) "" else item.optString("author", "").trim()
                         val lengthSec = item.optLong("lengthSeconds", 0L)
                         val score = scoreFullVideoCandidate(
                             itemTitle = title,
@@ -510,6 +514,7 @@ object MusicVideoResolver {
 
         val topHits = matchedById.values.sortedByDescending { it.score }.take(2)
         return topHits.mapNotNull { hit ->
+            currentCoroutineContext().ensureActive()
             val streamUrl = fetchInvidiousMp4StreamUrl(hit.baseUrl, hit.videoId) ?: return@mapNotNull null
             val durMs = hit.lengthSec * 1000L
             val headers = mapOf(
@@ -533,68 +538,67 @@ object MusicVideoResolver {
         }
     }
 
-    private fun queryInvidiousSearch(baseUrl: String, query: String): JSONArray {
-        var conn: HttpURLConnection? = null
+    private suspend fun queryInvidiousSearch(baseUrl: String, query: String): JSONArray {
         return try {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")
             val endpoint = "$baseUrl/api/v1/search?q=$encoded&type=video"
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("User-Agent", STREAM_USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return JSONArray()
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val body = NetworkSecurity.httpGetText(
+                urlStr = endpoint,
+                headers = mapOf(
+                    "User-Agent" to STREAM_USER_AGENT,
+                    "Accept" to "application/json"
+                ),
+                connectTimeoutMs = 5000,
+                readTimeoutMs = 5000,
+                maxAttempts = 1
+            ) ?: return JSONArray()
             JSONArray(body)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Video search failed for '$query': ${e.message}")
             JSONArray()
-        } finally {
-            conn?.disconnect()
         }
     }
 
-    private fun fetchInvidiousMp4StreamUrl(baseUrl: String, videoId: String): String? {
-        var conn: HttpURLConnection? = null
+    private suspend fun fetchInvidiousMp4StreamUrl(baseUrl: String, videoId: String): String? {
         return try {
             val endpoint = "$baseUrl/api/v1/videos/$videoId?local=true"
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5500
-                readTimeout = 5500
-                setRequestProperty("User-Agent", STREAM_USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val body = NetworkSecurity.httpGetText(
+                urlStr = endpoint,
+                headers = mapOf(
+                    "User-Agent" to STREAM_USER_AGENT,
+                    "Accept" to "application/json"
+                ),
+                connectTimeoutMs = 5500,
+                readTimeoutMs = 5500,
+                maxAttempts = 1
+            ) ?: return null
             val json = JSONObject(body)
             selectPreferredMp4StreamUrl(json.optJSONArray("adaptiveFormats"))
                 ?: selectPreferredMp4StreamUrl(json.optJSONArray("formatStreams"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Video stream metadata failed for '$videoId': ${e.message}")
             null
-        } finally {
-            conn?.disconnect()
         }
     }
 
-    private fun fetchBackupInvidiousMirrors(): List<String> {
+    private suspend fun fetchBackupInvidiousMirrors(): List<String> {
         val now = System.currentTimeMillis()
         if (cachedDynamicMirrors.isNotEmpty() && now - dynamicMirrorsFetchedAtMs < MIRROR_CACHE_TTL_MS) {
             return cachedDynamicMirrors
         }
-        var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("https://api.invidious.io/instances.json").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4000
-                readTimeout = 4000
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return emptyList()
-            val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            val body = NetworkSecurity.httpGetText(
+                urlStr = "https://api.invidious.io/instances.json",
+                headers = mapOf("Accept" to "application/json"),
+                connectTimeoutMs = 4000,
+                readTimeoutMs = 4000,
+                maxAttempts = 1
+            ) ?: return emptyList()
+            val arr = JSONArray(body)
             val mirrors = buildList {
                 for (i in 0 until arr.length()) {
                     val pair = arr.optJSONArray(i) ?: continue
@@ -610,11 +614,11 @@ object MusicVideoResolver {
             cachedDynamicMirrors = mirrors
             dynamicMirrorsFetchedAtMs = now
             mirrors
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Backup video mirror discovery failed: ${e.message}")
             emptyList()
-        } finally {
-            conn?.disconnect()
         }
     }
 }

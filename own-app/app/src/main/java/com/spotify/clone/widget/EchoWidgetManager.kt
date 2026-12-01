@@ -2,6 +2,7 @@ package com.spotify.clone.widget
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -42,12 +43,12 @@ object EchoWidgetManager {
         COMPACT, EXPANDED, STRIP, GLASS, CIRCULAR, LIBRARY
     }
 
+    private class CachedArt(val url: String, val bitmap: Bitmap)
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var updateJob: Job? = null
-    @Volatile private var lastCachedArtUrl: String? = null
-    @Volatile private var lastCachedBitmap: Bitmap? = null
-    @Volatile private var lastCachedCircleUrl: String? = null
-    @Volatile private var lastCachedCircleBitmap: Bitmap? = null
+    @Volatile private var cachedRectArt: CachedArt? = null
+    @Volatile private var cachedCircleArt: CachedArt? = null
     @Volatile private var lastPersistedSignature: String? = null
 
     fun updateAll(context: Context, state: PlaybackState) {
@@ -69,7 +70,7 @@ object EchoWidgetManager {
 
         updateJob?.cancel()
         updateJob = scope.launch {
-            val resolvedTrack = track ?: getPersistedTrack(appContext)
+            val resolvedTrack = track
             val isPlaying = state.isPlaying
             val progress = state.progress
 
@@ -97,13 +98,15 @@ object EchoWidgetManager {
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
-        isCompact: Boolean
+        isCompact: Boolean,
+        pendingResult: BroadcastReceiver.PendingResult? = null
     ) {
         updateProvider(
             context = context,
             appWidgetManager = appWidgetManager,
             appWidgetIds = appWidgetIds,
-            kind = if (isCompact) WidgetKind.COMPACT else WidgetKind.EXPANDED
+            kind = if (isCompact) WidgetKind.COMPACT else WidgetKind.EXPANDED,
+            pendingResult = pendingResult
         )
     }
 
@@ -111,30 +114,38 @@ object EchoWidgetManager {
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
-        kind: WidgetKind
+        kind: WidgetKind,
+        pendingResult: BroadcastReceiver.PendingResult? = null
     ) {
-        if (appWidgetIds.isEmpty()) return
+        if (appWidgetIds.isEmpty()) {
+            pendingResult?.finish()
+            return
+        }
         val appContext = context.applicationContext
 
         scope.launch {
-            val track = getPersistedTrack(appContext)
-            val isPlaying = getPersistedIsPlaying(appContext)
-            val progress = getPersistedProgress(appContext)
-            val artBitmap = loadArtwork(
-                appContext,
-                track?.coverArtUrl,
-                circular = (kind == WidgetKind.CIRCULAR)
-            )
-            val views = buildViewsForKind(
-                context = appContext,
-                kind = kind,
-                track = track,
-                isPlaying = isPlaying,
-                progress = progress,
-                artBitmap = artBitmap
-            )
-            for (widgetId in appWidgetIds) {
-                appWidgetManager.updateAppWidget(widgetId, views)
+            try {
+                val track = getPersistedTrack(appContext)
+                val isPlaying = getPersistedIsPlaying(appContext)
+                val progress = getPersistedProgress(appContext)
+                val artBitmap = loadArtwork(
+                    appContext,
+                    track?.coverArtUrl,
+                    circular = (kind == WidgetKind.CIRCULAR)
+                )
+                val views = buildViewsForKind(
+                    context = appContext,
+                    kind = kind,
+                    track = track,
+                    isPlaying = isPlaying,
+                    progress = progress,
+                    artBitmap = artBitmap
+                )
+                for (widgetId in appWidgetIds) {
+                    appWidgetManager.updateAppWidget(widgetId, views)
+                }
+            } finally {
+                pendingResult?.finish()
             }
         }
     }
@@ -278,14 +289,9 @@ object EchoWidgetManager {
         circular: Boolean
     ): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isNullOrBlank()) return@withContext null
-        if (circular) {
-            if (url == lastCachedCircleUrl) {
-                lastCachedCircleBitmap?.takeIf { !it.isRecycled }?.let { return@withContext it }
-            }
-        } else {
-            if (url == lastCachedArtUrl) {
-                lastCachedBitmap?.takeIf { !it.isRecycled }?.let { return@withContext it }
-            }
+        val cached = if (circular) cachedCircleArt else cachedRectArt
+        if (cached != null && cached.url == url && !cached.bitmap.isRecycled) {
+            return@withContext cached.bitmap
         }
         try {
             val transformation = if (circular) CircleCropTransformation() else RoundedCornersTransformation(24f)
@@ -298,12 +304,11 @@ object EchoWidgetManager {
             val result = context.imageLoader.execute(request)
             if (result is SuccessResult) {
                 val bmp = result.drawable.toBitmap()
+                val entry = CachedArt(url, bmp)
                 if (circular) {
-                    lastCachedCircleUrl = url
-                    lastCachedCircleBitmap = bmp
+                    cachedCircleArt = entry
                 } else {
-                    lastCachedArtUrl = url
-                    lastCachedBitmap = bmp
+                    cachedRectArt = entry
                 }
                 return@withContext bmp
             }
@@ -324,6 +329,13 @@ object EchoWidgetManager {
                 putString("album_name", track.albumName)
                 putString("cover_art_url", track.coverArtUrl)
                 putLong("duration_ms", track.durationMs)
+            } else {
+                remove("track_id")
+                remove("track_title")
+                remove("artist_name")
+                remove("album_name")
+                remove("cover_art_url")
+                remove("duration_ms")
             }
             putBoolean("is_playing", state.isPlaying)
             putFloat("progress", state.progress)

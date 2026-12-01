@@ -226,18 +226,22 @@ class ParametricEqualizer : BaseAudioProcessor() {
     )
     val bands: StateFlow<List<ParametricBand>> = _bands.asStateFlow()
 
-    @Volatile
-    private var activeCoefficients: Array<BiquadCoefficients> = emptyArray()
+    private class FilterSnapshot(
+        val coeffs: Array<BiquadCoefficients>,
+        val preampLinear: Double,
+        val channelCount: Int,
+        val z1: Array<DoubleArray>,
+        val z2: Array<DoubleArray>
+    )
 
     @Volatile
-    private var preampLinear: Double = 1.0
+    private var snapshot = FilterSnapshot(emptyArray(), 1.0, 2, emptyArray(), emptyArray())
 
     @Volatile
     private var configuredSampleRate: Int = 48_000
 
+    @Volatile
     private var channelCount: Int = 2
-    private var z1: Array<DoubleArray> = emptyArray()
-    private var z2: Array<DoubleArray> = emptyArray()
 
     init {
         recomputeCoefficients()
@@ -252,11 +256,20 @@ class ParametricEqualizer : BaseAudioProcessor() {
         )
     }
 
+    @Synchronized
     fun setPreampDb(preampDb: Float) {
         val clamped = preampDb.coerceIn(-12f, 12f)
         _preampDb.value = clamped
         DspPreferences.setParametricPreampDb(clamped)
-        preampLinear = 10.0.pow(clamped / 20.0)
+        val cur = snapshot
+        snapshot = FilterSnapshot(
+            coeffs = cur.coeffs,
+            preampLinear = 10.0.pow(clamped / 20.0),
+            channelCount = cur.channelCount,
+            z1 = cur.z1,
+            z2 = cur.z2
+        )
+        SignalPathInspector.updateHeadroom(-clamped)
     }
 
     fun setBands(bands: List<ParametricBand>) {
@@ -318,22 +331,37 @@ class ParametricEqualizer : BaseAudioProcessor() {
         }
     }
 
-    private fun recomputeCoefficients() {
+    @Synchronized
+    private fun recomputeCoefficients(resetDelayLines: Boolean = false) {
         val sr = configuredSampleRate.coerceAtLeast(8000)
-        preampLinear = 10.0.pow(_preampDb.value / 20.0)
-        activeCoefficients = _bands.value
+        val newPreamp = 10.0.pow(_preampDb.value / 20.0)
+        val newCoeffs = _bands.value
             .take(MAX_BANDS)
             .map { BiquadCoefficients.fromBand(it, sr) }
             .toTypedArray()
-        allocateFilterState()
+        val channels = channelCount.coerceAtLeast(1)
+        val cur = snapshot
+        val canReuseDelay = !resetDelayLines &&
+            cur.coeffs.size == newCoeffs.size &&
+            cur.channelCount == channels &&
+            cur.z1.size == newCoeffs.size &&
+            cur.z2.size == newCoeffs.size
+        val newZ1 = if (canReuseDelay) cur.z1 else Array(newCoeffs.size) { DoubleArray(channels) }
+        val newZ2 = if (canReuseDelay) cur.z2 else Array(newCoeffs.size) { DoubleArray(channels) }
+        snapshot = FilterSnapshot(newCoeffs, newPreamp, channels, newZ1, newZ2)
     }
 
     @Synchronized
-    private fun allocateFilterState() {
-        val bandCount = activeCoefficients.size
+    private fun resetDelayLines() {
+        val cur = snapshot
         val channels = channelCount.coerceAtLeast(1)
-        z1 = Array(bandCount) { DoubleArray(channels) }
-        z2 = Array(bandCount) { DoubleArray(channels) }
+        snapshot = FilterSnapshot(
+            coeffs = cur.coeffs,
+            preampLinear = cur.preampLinear,
+            channelCount = channels,
+            z1 = Array(cur.coeffs.size) { DoubleArray(channels) },
+            z2 = Array(cur.coeffs.size) { DoubleArray(channels) }
+        )
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -344,7 +372,7 @@ class ParametricEqualizer : BaseAudioProcessor() {
         }
         configuredSampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
-        recomputeCoefficients()
+        recomputeCoefficients(resetDelayLines = true)
         SignalPathInspector.updateDspFormat(
             sampleRateHz = inputAudioFormat.sampleRate,
             formatLabel = if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) "32-bit Float PCM" else "16-bit PCM -> Float"
@@ -357,17 +385,18 @@ class ParametricEqualizer : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        if (!_enabled.value || activeCoefficients.isEmpty()) {
+        val snap = snapshot
+        if (!_enabled.value || snap.coeffs.isEmpty()) {
             out.put(inputBuffer)
             out.flip()
             return
         }
 
-        val coeffs = activeCoefficients
-        val preamp = preampLinear
-        val chCount = channelCount.coerceAtLeast(1)
-        val state1 = z1
-        val state2 = z2
+        val coeffs = snap.coeffs
+        val preamp = snap.preampLinear
+        val chCount = snap.channelCount.coerceAtLeast(1)
+        val state1 = snap.z1
+        val state2 = snap.z2
 
         if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) {
             val totalSamples = remaining / 4
@@ -407,11 +436,10 @@ class ParametricEqualizer : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        allocateFilterState()
+        resetDelayLines()
     }
 
     override fun onReset() {
-        z1 = emptyArray()
-        z2 = emptyArray()
+        resetDelayLines()
     }
 }

@@ -10,7 +10,7 @@ class EchoExpandedWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         Log.d(TAG, "onUpdate called for ${appWidgetIds.size} expanded widgets")
-        EchoWidgetManager.updateSingleProvider(context, appWidgetManager, appWidgetIds, isCompact = false)
+        EchoWidgetManager.updateSingleProvider(context, appWidgetManager, appWidgetIds, isCompact = false, pendingResult = goAsync())
     }
 
     companion object {

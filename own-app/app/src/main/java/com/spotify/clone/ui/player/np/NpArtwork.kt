@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import com.spotify.clone.core.designsystem.ArtworkColors
 import com.spotify.clone.core.designsystem.Echo
@@ -92,8 +93,9 @@ internal fun NpArtwork(
     )
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val regionWidth = maxWidth
         val regionHeight = maxHeight
-        val artSize = min(maxWidth, regionHeight)
+        val artSize = min(regionWidth, regionHeight)
         val artPx = with(LocalDensity.current) { artSize.toPx() }.coerceAtLeast(1f)
         Box(
             Modifier
@@ -204,7 +206,10 @@ internal fun NpArtwork(
                     style = EchoIconButtonStyle.OnArt,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = (regionHeight - artSize) / 2)
+                        .padding(
+                            top = ((regionHeight - artSize) / 2).coerceAtLeast(0.dp),
+                            end = ((regionWidth - artSize) / 2).coerceAtLeast(0.dp),
+                        )
                         .padding(Echo.spacing.s1),
                 )
             }

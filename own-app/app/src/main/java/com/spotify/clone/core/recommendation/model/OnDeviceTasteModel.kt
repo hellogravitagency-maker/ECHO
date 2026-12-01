@@ -752,26 +752,29 @@ class OnDeviceTasteModel(
         val points = if (usePool) infos.map { it.vec } else histVecs
         val weights = if (usePool) null else histW.toFloatArray()
 
-        val warm = mixCentroids.takeIf { it.size == minOf(kk, points.size) }
+        val warm = synchronized(writeLock) { mixCentroids.takeIf { it.size == minOf(kk, points.size) } }
         val res = SphericalKMeans.cluster(points, weights, kk, maxIterations.coerceAtLeast(1), seed = MIX_SEED, init = warm)
         val cents = res.centroids
 
-        // stable order: match to yesterday's centroids by cosine, else heaviest first
-        val prev = mixCentroids
-        val order: IntArray = if (prev.size == cents.size && prev.isNotEmpty()) {
-            val used = BooleanArray(cents.size)
-            IntArray(prev.size) { p ->
-                var bi = -1; var bs = -2f
-                for (c in cents.indices) if (!used[c]) { val s = VecMath.dot(prev[p], cents[c]); if (s > bs) { bs = s; bi = c } }
-                used[bi] = true
-                bi
+        val order: IntArray = synchronized(writeLock) {
+            // stable order: match to yesterday's centroids by cosine, else heaviest first
+            val prev = mixCentroids
+            val ord: IntArray = if (prev.size == cents.size && prev.isNotEmpty()) {
+                val used = BooleanArray(cents.size)
+                IntArray(prev.size) { p ->
+                    var bi = -1; var bs = -2f
+                    for (c in cents.indices) if (!used[c]) { val s = VecMath.dot(prev[p], cents[c]); if (s > bs) { bs = s; bi = c } }
+                    used[bi] = true
+                    bi
+                }
+            } else {
+                val mass = FloatArray(cents.size)
+                for (i in res.assignments.indices) mass[res.assignments[i]] += weights?.get(i) ?: 1f
+                (cents.indices).sortedByDescending { mass[it] }.toIntArray()
             }
-        } else {
-            val mass = FloatArray(cents.size)
-            for (i in res.assignments.indices) mass[res.assignments[i]] += weights?.get(i) ?: 1f
-            (cents.indices).sortedByDescending { mass[it] }.toIntArray()
+            mixCentroids = ord.map { cents[it] }
+            ord
         }
-        mixCentroids = order.map { cents[it] }
 
         // assign pool tracks to the nearest centroid
         val members = Array(cents.size) { ArrayList<Int>() }
@@ -907,10 +910,9 @@ class OnDeviceTasteModel(
 
     private fun persistNow(gen: Int) {
         val st = store ?: return
-        if (gen != generation) return
-        val snap = toPersisted()
         synchronized(persistLock) {
             if (gen != generation) return
+            val snap = toPersisted()
             st.save(snap)
         }
     }

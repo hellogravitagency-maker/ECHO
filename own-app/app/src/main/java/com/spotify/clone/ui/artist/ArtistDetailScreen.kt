@@ -133,6 +133,7 @@ fun ArtistDetailScreen(
     val progress = rememberHeroProgress(listState)
 
     LaunchedEffect(activeArtistName) {
+        listState.scrollToItem(0)
         PinnedLibraryStore.init(context)
         isLoading = true
         showAllTopSongs = false
@@ -172,8 +173,13 @@ fun ArtistDetailScreen(
     }
 
     if (isLoading || artist == null) {
-        Box(modifier.fillMaxSize().background(Echo.colors.bg), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(s.space20), strokeWidth = s.space2, color = Echo.colors.textSecondary)
+        Box(modifier.fillMaxSize().background(Echo.colors.bg)) {
+            CircularProgressIndicator(
+                Modifier.size(s.space20).align(Alignment.Center),
+                strokeWidth = s.space2,
+                color = Echo.colors.textSecondary,
+            )
+            EchoNavBar(title = activeArtistName, onBack = onBack, progress = { 1f }, modifier = Modifier.align(Alignment.TopCenter))
         }
         return
     }
@@ -292,7 +298,7 @@ fun ArtistDetailScreen(
             if (hasTracks) {
                 val visibleTracks = if (showAllTopSongs) topTracks else topTracks.take(5)
                 item(key = "artist_popular_header", contentType = "section_header") { EchoShelfHeader("Popular") }
-                items(visibleTracks.size, key = { "pop_${visibleTracks[it].id}" }) { index ->
+                items(visibleTracks.size, key = { "pop_${visibleTracks[it].id}_$it" }) { index ->
                     val track = visibleTracks[index]
                     EchoTrackRow(
                         track = track,
@@ -451,7 +457,7 @@ fun ArtistDetailScreen(
                     }, Icons.Filled.Shuffle),
                 )
                 LazyColumn(Modifier.height(s.space80 * 3)) {
-                    items(release.tracks.size, key = { "rel_tr_${release.tracks[it].id}" }) { i ->
+                    items(release.tracks.size, key = { "rel_tr_${release.tracks[it].id}_$it" }) { i ->
                         val tr = release.tracks[i]
                         EchoRow(
                             title = tr.title,

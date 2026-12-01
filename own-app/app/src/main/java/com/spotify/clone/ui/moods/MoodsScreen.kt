@@ -13,8 +13,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -30,6 +33,7 @@ import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.CategoryCard
 import com.spotify.clone.ui.components.CategoryItem
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private data class MoodTile(
@@ -62,6 +66,7 @@ fun MoodsScreen(
     val repository = remember { AudioRepository(context) }
     val musicController = remember { MusicController.getInstance(context) }
     val scope = rememberCoroutineScope()
+    var pendingMoodJob by remember { mutableStateOf<Job?>(null) }
     val s = Echo.spacing
     val gridState = rememberLazyGridState()
     val collapsePx = with(LocalDensity.current) { s.s9.toPx() }
@@ -95,7 +100,8 @@ fun MoodsScreen(
                     category = CategoryItem(mood.title, mood.title, EchoTints.forKey(mood.title)),
                     subtitle = mood.subtitle,
                     onClick = {
-                        scope.launch {
+                        pendingMoodJob?.cancel()
+                        pendingMoodJob = scope.launch {
                             val tracks = runCatching { repository.search(mood.query) }.getOrDefault(emptyList())
                             if (tracks.isNotEmpty()) {
                                 musicController.playTrack(tracks.first(), tracks)

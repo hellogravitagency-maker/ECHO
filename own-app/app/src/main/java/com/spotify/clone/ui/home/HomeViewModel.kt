@@ -156,7 +156,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         fun prewarm(application: Application) {
             if (!prewarmStarted.compareAndSet(false, true)) return
-            prewarmScope.launch {
+            prewarmCatalogDeferred = prewarmScope.async {
                 val todayKey = DailyFeedCoordinator.formatDateKey()
                 HomeSectionsManager.init(application)
                 PodcastProgressStore.init(application)
@@ -172,18 +172,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Start network catalog fetch immediately during splash so Home updates seamlessly.
-                if (prewarmCatalogDeferred == null) {
-                    val repo = AudioRepository(application)
-                    val recent = runCatching { repo.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-                    val favorites = runCatching { repo.getFavoriteTracks().first() }.getOrDefault(emptyList())
-                    val rankedGenres = EchoTasteMlModel.getRankedPreferredGenres(favorites, recent)
-                    val preferredLangs = EchoRecommendationEngine.getOnboardedLanguages()
-                    AudioRepository.invalidateDailyCacheIfNewDay(todayKey)
-                    prewarmCatalogDeferred = async {
-                        fetchNetworkCatalog(repo, preferredLangs, rankedGenres)
-                    }
-                }
+                val repo = AudioRepository(application)
+                val recent = runCatching { repo.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                val favorites = runCatching { repo.getFavoriteTracks().first() }.getOrDefault(emptyList())
+                val rankedGenres = EchoTasteMlModel.getRankedPreferredGenres(favorites, recent)
+                val preferredLangs = EchoRecommendationEngine.getOnboardedLanguages()
+                AudioRepository.invalidateDailyCacheIfNewDay(todayKey)
+                fetchNetworkCatalog(repo, preferredLangs, rankedGenres)
             }
         }
 
@@ -517,9 +512,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             AudioRepository.invalidateDailyCacheIfNewDay(todayKey)
             if (forceRefresh) {
                 AudioRepository.forceInvalidateHomeCache()
-                if (!backgroundRefresh) {
-                    prewarmCatalogDeferred = null
-                }
+                prewarmCatalogDeferred = null
             }
 
             // Stage 0: Fast disk cache hydrate (<20 ms) so cold start never stalls on a skeleton.
@@ -541,12 +534,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 engineReady.await()
-                val recent = _uiState.value.recentlyPlayed.ifEmpty {
-                    runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
-                }
-                val favorites = _uiState.value.favoriteTracks.ifEmpty {
-                    runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
-                }
+                val recent = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                val favorites = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
                 val customAlbums = runCatching { repository.getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
 
                 // Stage 1: First-launch local seed paint (<80 ms) if no disk cache existed.
@@ -619,30 +608,43 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                 lastRawPlaylists = playlists
                 val todaySeed = DailyFeedCoordinator.dailySeed(todayKey)
+                val favIds = favorites.mapTo(HashSet()) { it.id }
+                val syncFav: (Track) -> Track = { t ->
+                    val fav = t.id in favIds
+                    if (t.isFavorite == fav) t else t.copy(isFavorite = fav)
+                }
                 val prepared = withContext(Dispatchers.Default) {
                     val combinedPool = SongUpgradeEngine.upgradeCatalogFast(
                         rawNewSongs + topTracks + playlists.flatMap { it.tracks } + newAlbums.flatMap { it.tracks } + SampleCatalog.sampleTracks
-                    ).distinctBy { homeSongKey(it) }
+                    ).distinctBy { homeSongKey(it) }.map(syncFav)
                     val mlNewSongs = EchoTasteMlModel.rankCandidatesWithMl(
                         candidates = rawNewSongs.ifEmpty { topTracks },
                         favorites = favorites,
                         recentlyPlayed = recent,
                         limit = 34,
                         dailySeed = todaySeed
-                    ).map { it.track }
+                    ).map { syncFav(it.track) }
+                    val syncedTrending = SongUpgradeEngine.upgradeCatalogFast(topTracks).map(syncFav)
                     val alignedNewAlbums = (customAlbums + newAlbums)
                         .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
                         .distinctBy { it.name.lowercase().trim() }
-                    Triple(combinedPool, mlNewSongs, alignedNewAlbums)
+                    listOf(combinedPool, mlNewSongs, syncedTrending, alignedNewAlbums)
                 }
-                val (combinedPool, mlNewSongs, alignedNewAlbums) = prepared
+                @Suppress("UNCHECKED_CAST")
+                val combinedPool = prepared[0] as List<Track>
+                @Suppress("UNCHECKED_CAST")
+                val mlNewSongs = prepared[1] as List<Track>
+                @Suppress("UNCHECKED_CAST")
+                val syncedTrending = prepared[2] as List<Track>
+                @Suppress("UNCHECKED_CAST")
+                val alignedNewAlbums = prepared[3] as List<Playlist>
 
                 val feed = computeFeed(
                     recent = recent,
                     favorites = favorites,
                     pool = combinedPool,
                     newSongs = mlNewSongs,
-                    trending = SongUpgradeEngine.upgradeCatalogFast(topTracks),
+                    trending = syncedTrending,
                 )
                 markFeedInputs(recent, favorites)
                 lastCatalogPool = combinedPool
@@ -733,7 +735,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         when (event) {
             is HomeEvent.Refresh -> loadHomeData(backgroundRefresh = false, forceRefresh = true)
             is HomeEvent.CheckDailyRollover -> {
-                if (DailyFeedCoordinator.checkDayRollover()) {
+                if (loadJob?.isActive != true && DailyFeedCoordinator.checkDayRollover()) {
                     loadHomeData(backgroundRefresh = true, forceRefresh = true)
                     EchoNotificationManager.showDiscoverRecommendation(
                         getApplication(),

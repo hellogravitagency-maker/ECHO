@@ -24,6 +24,7 @@ object AutoMixPreferences {
     private const val KEY_HARMONIC_MATCH = "automix_harmonic_match"
     private const val KEY_ENERGY_MATCH = "automix_energy_match"
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     private val _enabled = MutableStateFlow(false)
@@ -41,6 +42,7 @@ object AutoMixPreferences {
     private val _energyMatchingEnabled = MutableStateFlow(true)
     val energyMatchingEnabled: StateFlow<Boolean> = _energyMatchingEnabled.asStateFlow()
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

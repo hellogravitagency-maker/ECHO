@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 // Component metrics (spec 4.1, 4.10, 4.11).
@@ -244,6 +246,7 @@ fun <T> EchoSegmented(
 ) {
     val c = Echo.colors
     val haptics = rememberEchoHaptics()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val index = options.indexOf(selected).coerceAtLeast(0)
     val pos by animateFloatAsState(
         targetValue = index.toFloat(),
@@ -263,7 +266,7 @@ fun <T> EchoSegmented(
                 Modifier
                     .fillMaxWidth(1f / options.size.coerceAtLeast(1))
                     .fillMaxHeight()
-                    .graphicsLayer { translationX = pos * size.width }
+                    .graphicsLayer { translationX = (if (isRtl) -pos else pos) * size.width }
                     .clip(RoundedCornerShape(Echo.radius.r8))
                     .background(c.surfaceRaised),
             )

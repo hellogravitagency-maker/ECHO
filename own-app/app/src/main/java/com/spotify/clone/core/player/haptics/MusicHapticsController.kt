@@ -34,6 +34,7 @@ class MusicHapticsController(context: Context) {
 
     private val analyzer = MusicHapticsAnalyzer()
     private var visualizer: Visualizer? = null
+    private var lastAudioSessionId: Int = 0
     private var lastPulseTimeMs = 0L
 
     private val _enabled = MutableStateFlow(false)
@@ -48,14 +49,21 @@ class MusicHapticsController(context: Context) {
     val isSupported: Boolean
         get() = vibrator?.hasVibrator() == true
 
+    @Synchronized
     fun setEnabled(enabled: Boolean) {
         _enabled.value = enabled
         if (!enabled) {
             analyzer.reset()
+            detachVisualizerOnly()
+            return
         }
-        try {
-            visualizer?.enabled = enabled
-        } catch (_: Exception) {
+        if (visualizer == null && lastAudioSessionId > 0) {
+            attachAudioSession(lastAudioSessionId)
+        } else {
+            try {
+                visualizer?.enabled = true
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -68,9 +76,11 @@ class MusicHapticsController(context: Context) {
         _intensity.value = intensity
     }
 
+    @Synchronized
     fun attachAudioSession(audioSessionId: Int) {
-        detach()
-        if (audioSessionId <= 0 || !isSupported) return
+        detachVisualizerOnly()
+        lastAudioSessionId = audioSessionId
+        if (audioSessionId <= 0 || !isSupported || !_enabled.value) return
         try {
             val captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
             val rate = Visualizer.getMaxCaptureRate().coerceAtMost(20_000)
@@ -107,7 +117,7 @@ class MusicHapticsController(context: Context) {
             }
         } catch (e: Exception) {
             Log.d(TAG, "Visualizer attach skipped: ${e.message}")
-            detach()
+            detachVisualizerOnly()
         }
     }
 
@@ -134,7 +144,13 @@ class MusicHapticsController(context: Context) {
         }
     }
 
+    @Synchronized
     fun detach() {
+        lastAudioSessionId = 0
+        detachVisualizerOnly()
+    }
+
+    private fun detachVisualizerOnly() {
         try {
             visualizer?.enabled = false
             visualizer?.release()

@@ -3,6 +3,7 @@ package com.spotify.clone.core.social.scrobble
 import android.content.Context
 import android.content.SharedPreferences
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -43,8 +44,9 @@ class ListenBrainzScrobbler(context: Context) {
     suspend fun validateAndSaveToken(token: String): Result<String> = withContext(Dispatchers.IO) {
         val clean = token.trim()
         if (clean.isBlank()) return@withContext Result.failure(IllegalArgumentException("Token cannot be empty"))
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (URL("https://api.listenbrainz.org/1/validate-token").openConnection() as HttpURLConnection).apply {
+            conn = (URL("https://api.listenbrainz.org/1/validate-token").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 10_000
@@ -52,8 +54,7 @@ class ListenBrainzScrobbler(context: Context) {
                 setRequestProperty("User-Agent", "ECHO/2.4.1 (Android)")
             }
             val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
-            conn.disconnect()
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
 
             if (code !in 200..299) {
                 return@withContext Result.failure(IllegalStateException("HTTP $code: $body"))
@@ -67,8 +68,12 @@ class ListenBrainzScrobbler(context: Context) {
             username = name
             isEnabled = true
             Result.success(name)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -113,6 +118,7 @@ class ListenBrainzScrobbler(context: Context) {
         val token = userToken ?: return@withContext Result.failure(IllegalStateException("Not authenticated"))
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("ListenBrainz disabled"))
 
+        var conn: HttpURLConnection? = null
         try {
             val additionalInfo = JSONObject().apply {
                 put("media_player", "ECHO")
@@ -134,7 +140,7 @@ class ListenBrainzScrobbler(context: Context) {
                 put("payload", JSONArray().put(listenItem))
             }
 
-            val conn = (URL("https://api.listenbrainz.org/1/submit-listens").openConnection() as HttpURLConnection).apply {
+            conn = (URL("https://api.listenbrainz.org/1/submit-listens").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 10_000
@@ -146,16 +152,19 @@ class ListenBrainzScrobbler(context: Context) {
             conn.outputStream.use { it.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
 
             val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
-            conn.disconnect()
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
 
             if (code in 200..299) {
                 Result.success(Unit)
             } else {
                 Result.failure(IllegalStateException("HTTP $code: $body"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 

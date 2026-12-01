@@ -59,6 +59,7 @@ object IdentifiedSongPopupManager {
     private const val PREFS_NAME = "echo_recognition_popup_prefs"
     private const val KEY_POPUP_OVER_APPS = "popup_over_apps_enabled"
     private const val AUTO_DISMISS_MS = 8_500L
+    private val OVERLAY_SHOW_TOKEN = Any()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -78,6 +79,7 @@ object IdentifiedSongPopupManager {
         val count = startedActivities.incrementAndGet()
         _isAppInForeground.value = count > 0
         if (count > 0) {
+            mainHandler.removeCallbacksAndMessages(OVERLAY_SHOW_TOKEN)
             removeSystemOverlay()
         }
     }
@@ -150,7 +152,11 @@ object IdentifiedSongPopupManager {
             canDrawOverlays(appContext)
 
         if (shouldShowSystemOverlay) {
-            mainHandler.post { showSystemOverlay(appContext, event) }
+            mainHandler.postAtTime(
+                { showSystemOverlay(appContext, event) },
+                OVERLAY_SHOW_TOKEN,
+                android.os.SystemClock.uptimeMillis()
+            )
         }
     }
 
@@ -163,9 +169,13 @@ object IdentifiedSongPopupManager {
         if (current.track.id != track.id) return
         val updated = current.copy(track = track, isPlayableStreamReady = isPlayableStreamReady)
         _inAppPopup.value = updated
-        if (!_isAppInForeground.value && activeOverlayView != null) {
+        if (!_isAppInForeground.value) {
             val appContext = context.applicationContext
-            mainHandler.post { showSystemOverlay(appContext, updated) }
+            mainHandler.post {
+                if (!_isAppInForeground.value && activeOverlayView != null) {
+                    showSystemOverlay(appContext, updated)
+                }
+            }
         }
     }
 
@@ -173,11 +183,12 @@ object IdentifiedSongPopupManager {
         dismissJob?.cancel()
         dismissJob = null
         _inAppPopup.value = null
+        mainHandler.removeCallbacksAndMessages(OVERLAY_SHOW_TOKEN)
         mainHandler.post { removeSystemOverlay() }
     }
 
     private fun showSystemOverlay(appContext: Context, event: IdentifiedSongPopupEvent) {
-        if (!canDrawOverlays(appContext)) return
+        if (_isAppInForeground.value || !canDrawOverlays(appContext)) return
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         removeSystemOverlay()
 

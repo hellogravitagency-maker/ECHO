@@ -39,11 +39,23 @@ object DailyFeedCoordinator {
         if (prefs == null) {
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
-            inMemoryLastDate = p.getString(KEY_LAST_DATE, null)
-            inMemoryLastTs = p.getLong(KEY_LAST_TS, 0L)
-            _lastUpdatedTimestampMs.value = inMemoryLastTs
-            _currentDateKey.value = formatDateKey(System.currentTimeMillis())
+            loadFromPrefsLocked(p)
         }
+    }
+
+    @Synchronized
+    fun reload(context: Context) {
+        val p = prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also {
+            prefs = it
+        }
+        loadFromPrefsLocked(p)
+    }
+
+    private fun loadFromPrefsLocked(p: SharedPreferences) {
+        inMemoryLastDate = p.getString(KEY_LAST_DATE, null)
+        inMemoryLastTs = p.getLong(KEY_LAST_TS, 0L)
+        _lastUpdatedTimestampMs.value = inMemoryLastTs
+        _currentDateKey.value = formatDateKey(System.currentTimeMillis())
     }
 
     fun formatDateKey(nowMs: Long = System.currentTimeMillis()): String =

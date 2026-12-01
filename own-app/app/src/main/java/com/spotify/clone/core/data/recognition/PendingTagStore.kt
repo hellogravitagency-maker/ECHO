@@ -49,8 +49,9 @@ class PendingTagStore(context: Context) {
     private fun getAllInternal(): List<PendingTag> {
         val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
         val now = System.currentTimeMillis()
-        val parsed = deserialize(raw).filter { now - it.createdAtMs <= TTL_MS }
-        if (parsed.size != deserialize(raw).size) {
+        val all = deserialize(raw)
+        val parsed = all.filter { now - it.createdAtMs <= TTL_MS }
+        if (parsed.size != all.size) {
             saveInternal(parsed)
         }
         return parsed

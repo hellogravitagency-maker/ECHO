@@ -101,24 +101,41 @@ object EchoRecommendationEngine {
         "karaoke", "ringtone", "1 hour", "10 hour", "clean version", "sped up"
     )
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
+    @Synchronized
     fun init(context: Context) {
         EchoTasteMlModel.init(context)
         DailyFeedCoordinator.init(context)
         if (prefs == null) {
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
-            inMemorySeedArtists = p.getStringSet(KEY_SEED_ARTISTS, emptySet())?.toSet() ?: emptySet()
-            inMemorySeedGenres = p.getStringSet(KEY_SEED_GENRES, emptySet())?.toSet() ?: emptySet()
-            inMemorySeedLanguages = p.getStringSet(KEY_SEED_LANGUAGES, emptySet())?.toSet() ?: emptySet()
-            inMemorySeedSongs = p.getStringSet(KEY_SEED_SONGS, emptySet())?.toSet() ?: emptySet()
-            inMemorySeedSongTracks = inMemorySeedSongs.mapNotNull { WorldOnboardingCatalog.findSongById(it)?.toTrack() }
-            val now = System.currentTimeMillis()
-            p.all.forEach { (k, v) ->
-                if (k.startsWith(KEY_DISMISSED_PREFIX) && v is Long && v > now) {
-                    inMemoryDismissedUntil[k.removePrefix(KEY_DISMISSED_PREFIX)] = v
-                }
+            loadSignalsFromPrefsLocked(p)
+        }
+    }
+
+    @Synchronized
+    fun reloadSignalsFromPrefs(context: Context) {
+        val p = prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also {
+            prefs = it
+        }
+        loadSignalsFromPrefsLocked(p)
+        EchoTasteMlModel.reload()
+        FeedBuilders.resetCaches()
+    }
+
+    private fun loadSignalsFromPrefsLocked(p: SharedPreferences) {
+        inMemorySeedArtists = p.getStringSet(KEY_SEED_ARTISTS, emptySet())?.toSet() ?: emptySet()
+        inMemorySeedGenres = p.getStringSet(KEY_SEED_GENRES, emptySet())?.toSet() ?: emptySet()
+        inMemorySeedLanguages = p.getStringSet(KEY_SEED_LANGUAGES, emptySet())?.toSet() ?: emptySet()
+        inMemorySeedSongs = p.getStringSet(KEY_SEED_SONGS, emptySet())?.toSet() ?: emptySet()
+        inMemorySeedSongTracks = inMemorySeedSongs.mapNotNull { WorldOnboardingCatalog.findSongById(it)?.toTrack() }
+        inMemoryDismissedUntil.clear()
+        val now = System.currentTimeMillis()
+        p.all.forEach { (k, v) ->
+            if (k.startsWith(KEY_DISMISSED_PREFIX) && v is Long && v > now) {
+                inMemoryDismissedUntil[k.removePrefix(KEY_DISMISSED_PREFIX)] = v
             }
         }
     }
@@ -258,6 +275,8 @@ object EchoRecommendationEngine {
         inMemorySeedSongTracks = emptyList()
         inMemoryDismissedUntil.clear()
         EchoTasteMlModel.resetForTests()
+        FeedBuilders.resetCaches()
+        DailyFeedCoordinator.resetForTests()
         prefs?.edit()?.clear()?.apply()
     }
 
@@ -906,8 +925,10 @@ object EchoRecommendationEngine {
             val albLower = alb.name.lowercase(Locale.ROOT)
             val ownerLower = alb.ownerName.lowercase(Locale.ROOT)
             val anchor = seeds.firstOrNull {
-                albLower.contains(it.albumName.lowercase(Locale.ROOT)) ||
-                    ownerLower.contains(primaryArtistOf(it.artistName).lowercase(Locale.ROOT))
+                val seedAlb = it.albumName.trim().lowercase(Locale.ROOT)
+                val seedArt = primaryArtistOf(it.artistName).trim().lowercase(Locale.ROOT)
+                (seedAlb.isNotBlank() && albLower.contains(seedAlb)) ||
+                    (seedArt.isNotBlank() && ownerLower.contains(seedArt))
             } ?: return@mapNotNull null
             LikedAlbumShelfItem(
                 playlist = alb,
