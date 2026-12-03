@@ -431,15 +431,44 @@ class AudioRepository(
                 it.artistName.lowercase().contains(q) ||
                 it.albumName.lowercase().contains(q)
         }
+        val catalogMatches = (SampleCatalog.sampleTracks + WorldOnboardingCatalog.allOnboardingTracks()).filter {
+            it.title.lowercase().contains(q) ||
+                it.artistName.lowercase().contains(q) ||
+                it.albumName.lowercase().contains(q)
+        }
 
         coroutineScope {
-            val globalDef = async { runCatchingCancellable { globalCatalog.searchTracks(query, limit = 25) }.getOrDefault(emptyList()) }
-            val cloudDef = async { runCatchingCancellable { openMusicApi.searchTracks(query, limit = 15) }.getOrDefault(emptyList()) }
+            val globalDef = async {
+                runCatchingCancellable { withTimeoutOrNull(3_200L) { globalCatalog.searchTracks(query, limit = 25) } }
+                    .getOrNull().orEmpty()
+            }
+            val cloudDef = async {
+                runCatchingCancellable { withTimeoutOrNull(2_800L) { openMusicApi.searchTracks(query, limit = 15) } }
+                    .getOrNull().orEmpty()
+            }
 
-            (globalDef.await() + cloudDef.await() + localMatches).ingested().distinctBy {
+            (globalDef.await() + cloudDef.await() + catalogMatches + localMatches).ingested().distinctBy {
                 "${it.title.lowercase().trim()}_${it.artistName.lowercase().trim()}"
             }
         }
+    }
+
+    suspend fun searchArtists(query: String, limit: Int = 12): List<Artist> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        val remote = runCatchingCancellable {
+            withTimeoutOrNull(2_400L) { globalCatalog.searchArtists(trimmed, limit = limit) }
+        }.getOrNull().orEmpty()
+        val localCatalogMatches = (
+            SampleCatalog.sampleArtists +
+                WorldOnboardingCatalog.ALL_ARTISTS
+                    .filter { it.name.contains(trimmed, ignoreCase = true) }
+                    .map { it.toArtist() }
+            ).filter { it.name.contains(trimmed, ignoreCase = true) }
+
+        (remote + localCatalogMatches)
+            .distinctBy { ArtistImageResolver.canonicalKey(it.name).ifBlank { it.name.lowercase().trim() } }
+            .take(limit)
     }
 
     suspend fun searchAlbums(query: String): List<Playlist> = withContext(Dispatchers.IO) {
@@ -1376,27 +1405,91 @@ class AudioRepository(
      * Fetches a fresh daily pool of new releases across global and regional storefronts,
      * tailored to the user's preferred languages and genres, and upgrades metadata immediately.
      */
+    private suspend fun collectMatchingLocalArtistTracks(artistName: String, limit: Int): List<Track> {
+        val rawTrimmed = artistName.trim()
+        val clean = EchoRecommendationEngine.primaryArtistOf(rawTrimmed).ifBlank { rawTrimmed }
+        if (clean.isBlank()) return emptyList()
+
+        val onboardingMatch = WorldOnboardingCatalog.findOnboardingArtist(rawTrimmed)
+            ?: WorldOnboardingCatalog.findOnboardingArtist(clean)
+        val targetNames = buildSet {
+            add(clean.lowercase())
+            if (rawTrimmed.isNotBlank()) add(rawTrimmed.lowercase())
+            onboardingMatch?.name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        val targetCanon = targetNames.mapNotNullTo(HashSet()) { key ->
+            ArtistImageResolver.canonicalKey(key).takeIf { it.isNotBlank() }
+        }
+        val targetCompact = targetCanon.mapNotNullTo(HashSet()) { key ->
+            key.replace(" ", "").takeIf { it.isNotBlank() }
+        }
+
+        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
+        return (EchoRecommendationEngine.getOnboardedSongTracks() +
+            persisted +
+            WorldOnboardingCatalog.allOnboardingTracks() +
+            SampleCatalog.sampleTracks)
+            .filter { track ->
+                EchoRecommendationEngine.matchesSelectedArtist(track, targetNames) ||
+                    ArtistImageResolver.canonicalKey(EchoRecommendationEngine.primaryArtistOf(track.artistName)) in targetCanon ||
+                    ArtistImageResolver.compactKey(EchoRecommendationEngine.primaryArtistOf(track.artistName)) in targetCompact ||
+                    WorldOnboardingCatalog.extractArtistTokens(track.artistName).any { token ->
+                        ArtistImageResolver.canonicalKey(token) in targetCanon ||
+                            ArtistImageResolver.compactKey(token) in targetCompact
+                    }
+            }
+            .filter { !EchoRecommendationEngine.isJunkTitle(it.title) && !EchoRecommendationEngine.isDismissed(it) }
+            .distinctBy { com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            .take(limit)
+    }
+
+    /**
+     * Returns locally available/cached/onboarding tracks for [artistName] immediately without
+     * blocking on network calls.
+     */
+    suspend fun getLocalArtistTracks(artistName: String, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
+        collectMatchingLocalArtistTracks(artistName, limit)
+    }
+
     /**
      * Resolves songs authentically by [artistName], merging local/onboarding/Room tracks with
      * network search results and keeping true artist matches ranked first.
      */
     suspend fun getArtistTracks(artistName: String, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
-        val clean = EchoRecommendationEngine.primaryArtistOf(artistName).ifBlank { artistName.trim() }
+        val rawTrimmed = artistName.trim()
+        val clean = EchoRecommendationEngine.primaryArtistOf(rawTrimmed).ifBlank { rawTrimmed }
         if (clean.isBlank()) return@withContext emptyList()
-        val targetSet = setOf(clean.lowercase())
 
-        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
-        val localMatches = (EchoRecommendationEngine.getOnboardedSongTracks() +
-            persisted +
-            WorldOnboardingCatalog.allOnboardingTracks() +
-            SampleCatalog.sampleTracks)
-            .filter { EchoRecommendationEngine.matchesSelectedArtist(it, targetSet) }
+        val onboardingMatch = WorldOnboardingCatalog.findOnboardingArtist(rawTrimmed)
+            ?: WorldOnboardingCatalog.findOnboardingArtist(clean)
+        val searchQuery = onboardingMatch?.name?.takeIf { it.isNotBlank() } ?: clean
+        val targetNames = buildSet {
+            add(clean.lowercase())
+            if (rawTrimmed.isNotBlank()) add(rawTrimmed.lowercase())
+            onboardingMatch?.name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        val targetCanon = targetNames.mapNotNullTo(HashSet()) { key ->
+            ArtistImageResolver.canonicalKey(key).takeIf { it.isNotBlank() }
+        }
+        val targetCompact = targetCanon.mapNotNullTo(HashSet()) { key ->
+            key.replace(" ", "").takeIf { it.isNotBlank() }
+        }
+
+        val localMatches = collectMatchingLocalArtistTracks(artistName, limit)
 
         val networkRaw = runCatchingCancellable {
-            withTimeoutOrNull(2_400L) { globalCatalog.searchTracks(clean, limit = limit) }
+            withTimeoutOrNull(2_800L) { globalCatalog.searchTracks(searchQuery, limit = limit) }
         }.getOrNull().orEmpty()
 
-        val exactNetwork = networkRaw.filter { EchoRecommendationEngine.matchesSelectedArtist(it, targetSet) }
+        val exactNetwork = networkRaw.filter { track ->
+            EchoRecommendationEngine.matchesSelectedArtist(track, targetNames) ||
+                ArtistImageResolver.canonicalKey(EchoRecommendationEngine.primaryArtistOf(track.artistName)) in targetCanon ||
+                ArtistImageResolver.compactKey(EchoRecommendationEngine.primaryArtistOf(track.artistName)) in targetCompact ||
+                WorldOnboardingCatalog.extractArtistTokens(track.artistName).any { token ->
+                    ArtistImageResolver.canonicalKey(token) in targetCanon ||
+                        ArtistImageResolver.compactKey(token) in targetCompact
+                }
+        }
         val partialNetwork = networkRaw.filter {
             it !in exactNetwork && (
                 it.artistName.contains(clean, ignoreCase = true) ||

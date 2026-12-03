@@ -72,15 +72,18 @@ import com.spotify.clone.core.model.Artist
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
+import com.spotify.clone.core.player.SmartRadioQueue
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import com.spotify.clone.ui.playlist.rememberHeroProgress
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 private fun formatMonthlyListeners(count: Long): String {
@@ -113,6 +116,7 @@ fun ArtistDetailScreen(
 
     var activeArtistName by remember(artistName) { mutableStateOf(artistName) }
     var isLoading by remember { mutableStateOf(true) }
+    var isFetchingTracks by remember { mutableStateOf(false) }
     var artist by remember { mutableStateOf<Artist?>(null) }
     var rawTopTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var discography by remember { mutableStateOf<List<Playlist>>(emptyList()) }
@@ -134,53 +138,137 @@ fun ArtistDetailScreen(
     val progress = rememberHeroProgress(listState)
 
     LaunchedEffect(activeArtistName) {
-        listState.scrollToItem(0)
         PinnedLibraryStore.init(context)
+        if (listState.layoutInfo.totalItemsCount > 0 &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
+            listState.scrollToItem(0)
+        }
         isLoading = true
+        isFetchingTracks = true
         showAllTopSongs = false
         val primaryName = activeArtistName.split(",", "&", "•", "/").firstOrNull()?.trim()
             .orEmpty().ifBlank { activeArtistName }
-        coroutineScope {
-            val homeArtistsDef = async { runCatching { repository.getHomeArtists() }.getOrDefault(emptyList()) }
-            val tracksDef = async {
-                runCatching {
-                    val primaryTracks = repository.getArtistTracks(activeArtistName, limit = 20)
-                    if (primaryTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
-                        primaryTracks
-                    } else {
-                        repository.getArtistTracks(primaryName, limit = 20)
-                    }
-                }.getOrDefault(emptyList())
-            }
-            val discographyDef = async { runCatching { repository.getArtistDiscography(primaryName) }.getOrDefault(emptyList()) }
 
-            val homeArtists = homeArtistsDef.await()
-            val tracks = tracksDef.await()
-            val trackCoverFallback = tracks.firstOrNull()?.coverArtUrl.orEmpty()
-            val resolvedMatch = homeArtists.find {
+        // 1. Instant local/onboarding/cached resolution (<30ms) so the screen and known songs appear immediately.
+        val (instantArtist, instantTracks) = withContext(Dispatchers.IO) {
+            val localTracks = runCatching {
+                val direct = repository.getLocalArtistTracks(activeArtistName, limit = 20)
+                if (direct.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
+                    direct
+                } else {
+                    repository.getLocalArtistTracks(primaryName, limit = 20)
+                }
+            }.getOrDefault(emptyList())
+
+            val catalogMatch = SampleCatalog.sampleArtists.find {
                 it.name.equals(activeArtistName, ignoreCase = true) ||
                     it.name.equals(primaryName, ignoreCase = true) ||
                     it.name.contains(primaryName, ignoreCase = true)
-            } ?: SampleCatalog.sampleArtists.find {
-                it.name.contains(primaryName, ignoreCase = true)
-            } ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()
-            val resolvedPortrait = if (resolvedMatch != null && ArtistImageResolver.isValidPortraitUrl(resolvedMatch.avatarUrl)) {
-                resolvedMatch.avatarUrl
-            } else {
-                ArtistImageResolver.resolve(primaryName, fallbackTrackArt = trackCoverFallback)
-            }
-            val matched = resolvedMatch?.let {
-                if (it.avatarUrl == resolvedPortrait) it else it.copy(avatarUrl = resolvedPortrait)
-            } ?: Artist(
+            } ?: WorldOnboardingCatalog.findOnboardingArtist(activeArtistName)?.toArtist()
+                ?: WorldOnboardingCatalog.findOnboardingArtist(primaryName)?.toArtist()
+
+            val cachedPortrait = ArtistImageResolver.peekCached(activeArtistName)
+                ?: ArtistImageResolver.peekCached(primaryName)
+                ?: catalogMatch?.avatarUrl?.takeIf { ArtistImageResolver.isValidPortraitUrl(it) }
+                ?: localTracks.firstOrNull()?.coverArtUrl.orEmpty()
+
+            val resolved = (catalogMatch ?: Artist(
                 id = "art_${primaryName.lowercase().replace(" ", "_")}",
                 name = activeArtistName,
-                avatarUrl = resolvedPortrait,
+                avatarUrl = cachedPortrait,
                 monthlyListeners = 12_400_000L
-            )
-            artist = matched
-            rawTopTracks = tracks
-            discography = discographyDef.await()
-            isLoading = false
+            )).let { base ->
+                if (cachedPortrait.isNotBlank() && ArtistImageResolver.isValidPortraitUrl(cachedPortrait)) {
+                    base.copy(avatarUrl = cachedPortrait)
+                } else {
+                    base
+                }
+            }
+            resolved to localTracks
+        }
+
+        artist = instantArtist
+        rawTopTracks = instantTracks
+        isLoading = false
+
+        // 2. Non-blocking parallel remote upgrades with strict timeouts so loading can never stall forever.
+        coroutineScope {
+            val homeArtistsJob = if (!ArtistImageResolver.isValidPortraitUrl(instantArtist.avatarUrl)) {
+                launch {
+                    val homeArtists = withTimeoutOrNull(2_200L) {
+                        runCatching { repository.getHomeArtists() }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    val remoteMatch = homeArtists.find {
+                        it.name.equals(activeArtistName, ignoreCase = true) ||
+                            it.name.equals(primaryName, ignoreCase = true) ||
+                            it.name.contains(primaryName, ignoreCase = true)
+                    }
+                    if (remoteMatch != null && ArtistImageResolver.isValidPortraitUrl(remoteMatch.avatarUrl)) {
+                        ArtistImageResolver.primeCache(remoteMatch.name, remoteMatch.avatarUrl)
+                        artist = (artist ?: instantArtist).copy(
+                            avatarUrl = remoteMatch.avatarUrl,
+                            monthlyListeners = remoteMatch.monthlyListeners,
+                            isVerified = remoteMatch.isVerified
+                        )
+                    }
+                }
+            } else null
+
+            val tracksJob = launch {
+                try {
+                    val remoteTracks = withTimeoutOrNull(3_800L) {
+                        runCatching {
+                            val primaryTracks = repository.getArtistTracks(activeArtistName, limit = 20)
+                            if (primaryTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
+                                primaryTracks
+                            } else {
+                                repository.getArtistTracks(primaryName, limit = 20)
+                            }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    val merged = (remoteTracks + rawTopTracks)
+                        .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+                        .take(20)
+                    if (merged.isNotEmpty()) {
+                        rawTopTracks = merged
+                        val cur = artist
+                        if (cur != null && cur.avatarUrl.isBlank()) {
+                            val fallbackArt = merged.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty()
+                            if (fallbackArt.isNotBlank()) {
+                                artist = cur.copy(avatarUrl = fallbackArt)
+                            }
+                        }
+                    }
+                } finally {
+                    isFetchingTracks = false
+                }
+            }
+
+            launch {
+                val releases = withTimeoutOrNull(3_000L) {
+                    runCatching { repository.getArtistDiscography(primaryName) }.getOrDefault(emptyList())
+                }.orEmpty()
+                if (releases.isNotEmpty()) {
+                    discography = releases
+                }
+            }
+
+            launch {
+                homeArtistsJob?.join()
+                val cur = artist ?: instantArtist
+                if (!ArtistImageResolver.isValidPortraitUrl(cur.avatarUrl)) {
+                    val resolvedUrl = withTimeoutOrNull(3_500L) {
+                        val fallbackArt = rawTopTracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty()
+                        ArtistImageResolver.resolve(primaryName, fallbackTrackArt = fallbackArt)
+                    }.orEmpty()
+                    if (resolvedUrl.isNotBlank()) {
+                        artist = (artist ?: cur).copy(avatarUrl = resolvedUrl)
+                    }
+                }
+            }
+
+            tracksJob.join()
         }
     }
 
@@ -341,6 +429,19 @@ fun ArtistDetailScreen(
                             style = EchoButtonStyle.Plain,
                             size = EchoButtonSize.Compact,
                             modifier = Modifier.padding(start = s.s3),
+                        )
+                    }
+                }
+            } else if (isFetchingTracks) {
+                item(key = "artist_tracks_loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = s.s6),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(s.space20),
+                            strokeWidth = s.space2,
+                            color = Echo.colors.textSecondary,
                         )
                     }
                 }

@@ -880,6 +880,58 @@ class GlobalCatalogService {
     /**
      * Fetches full 50-song playlist or chart from JioSaavn.
      */
+    /**
+     * Searches JioSaavn for artists matching [query], caching their portraits for UI reuse.
+     */
+    suspend fun searchArtists(query: String, limit: Int = 12): List<Artist> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        val artists = mutableListOf<Artist>()
+        try {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val url = "https://www.jiosaavn.com/api.php?__call=search.getArtistResults&q=$encoded&_format=json&_marker=0&ctx=web6dot0"
+            val body = fetchBody(url, referer = "https://www.jiosaavn.com/")
+            if (body != null) {
+                val results = JSONObject(body).optJSONArray("results")
+                if (results != null) {
+                    val seenKeys = HashSet<String>()
+                    for (i in 0 until results.length()) {
+                        if (artists.size >= limit) break
+                        val item = results.optJSONObject(i) ?: continue
+                        val rawName = item.safeOptString("name", item.safeOptString("title"))
+                        val name = MatchText.decodeHtml(rawName).trim()
+                        if (name.isBlank()) continue
+                        val key = ArtistImageResolver.canonicalKey(name)
+                        if (key.isBlank() || !seenKeys.add(key)) continue
+                        val id = item.safeOptString("id").ifBlank { "saavn_art_${key.replace(" ", "_")}" }
+                        val rawArt = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(
+                            item.safeOptString("image")
+                                .replace("50x50", "500x500")
+                                .replace("150x150", "500x500")
+                        ).orEmpty()
+                        if (ArtistImageResolver.isValidPortraitUrl(rawArt)) {
+                            ArtistImageResolver.primeCache(name, rawArt)
+                        }
+                        artists.add(
+                            Artist(
+                                id = id,
+                                name = name,
+                                avatarUrl = rawArt.takeIf { ArtistImageResolver.isValidPortraitUrl(it) }.orEmpty(),
+                                monthlyListeners = 0L,
+                                isVerified = item.optBoolean("isRadioPresent", true)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to search JioSaavn artists for $trimmed", e)
+        }
+        artists
+    }
+
     suspend fun getJioSaavnPlaylist(listId: String): Playlist? = withContext(Dispatchers.IO) {
         try {
             val encodedId = URLEncoder.encode(listId.trim(), "UTF-8")

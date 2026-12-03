@@ -416,4 +416,61 @@ class RegressionFixesUnitTest {
     fun networkSecurity_blocksUntrustedHttpUrl() {
         assertNull(com.spotify.clone.core.data.NetworkSecurity.enforceHttpsOrUpgradeKnownCdn("http://untrusted.example.com/test"))
     }
+
+    @Test
+    fun searchRanking_rankMatchingArtists_returnsCatalogAndRemoteArtistsEvenWithoutTracks() {
+        val rankedCatalog = com.spotify.clone.core.data.SearchRankingEngine.rankMatchingArtists(
+            query = "anirudh",
+            remoteArtists = emptyList(),
+            tracks = emptyList()
+        )
+        assertTrue("Expected Anirudh Ravichander in catalog artist matches: $rankedCatalog", rankedCatalog.any { it.contains("Anirudh", ignoreCase = true) })
+        assertTrue(rankedCatalog.first().contains("Anirudh", ignoreCase = true))
+
+        val rankedInitials = com.spotify.clone.core.data.SearchRankingEngine.rankMatchingArtists(
+            query = "ar rahman",
+            remoteArtists = emptyList(),
+            tracks = emptyList()
+        )
+        assertTrue("Expected A.R. Rahman match: $rankedInitials", rankedInitials.any { it.contains("Rahman", ignoreCase = true) })
+
+        val remote = listOf(
+            com.spotify.clone.core.model.Artist(
+                id = "rem_1",
+                name = "Indie Wave",
+                avatarUrl = "https://c.saavncdn.com/artists/Indie_Wave_500x500.jpg",
+                monthlyListeners = 12_000_000L
+            )
+        )
+        val trackDerived = listOf(
+            sampleTrack(id = "t_1", title = "Ocean Lights", artist = "Indie Wave, Guest Vocalist")
+        )
+        val rankedRemote = com.spotify.clone.core.data.SearchRankingEngine.rankMatchingArtists(
+            query = "indie wave",
+            remoteArtists = remote,
+            tracks = trackDerived
+        )
+        assertEquals("Indie Wave", rankedRemote.firstOrNull())
+        assertEquals(
+            "https://c.saavncdn.com/artists/Indie_Wave_500x500.jpg",
+            com.spotify.clone.core.data.ArtistImageResolver.peekCached("Indie Wave")
+        )
+    }
+
+    @Test
+    fun artistImageResolver_primeCacheAndCanonicalOnboardingLookupWorkTogether() {
+        com.spotify.clone.core.data.ArtistImageResolver.primeCache(
+            "Test Custom Artist",
+            "https://c.saavncdn.com/artists/Test_Custom_500x500.jpg"
+        )
+        assertEquals(
+            "https://c.saavncdn.com/artists/Test_Custom_500x500.jpg",
+            com.spotify.clone.core.data.ArtistImageResolver.peekCached("test.custom artist")
+        )
+        assertTrue(com.spotify.clone.core.data.WorldOnboardingCatalog.findOnboardingArtist("AR Rahman") != null)
+        assertTrue(
+            com.spotify.clone.core.data.WorldOnboardingCatalog.allOnboardingTracks()
+                .any { EchoRecommendationEngine.matchesSelectedArtist(it, setOf("anirudh ravichander")) }
+        )
+    }
 }

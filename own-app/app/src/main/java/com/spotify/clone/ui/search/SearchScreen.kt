@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.spotify.clone.core.data.ArtistImageResolver
 import com.spotify.clone.core.data.SearchHighlightType
 import com.spotify.clone.core.data.TrendingRegion
 import com.spotify.clone.core.data.WorldOnboardingCatalog
@@ -98,6 +99,7 @@ import com.spotify.clone.ui.components.CategoryCard
 import com.spotify.clone.ui.components.TrackOptionsBottomSheet
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
 import com.spotify.clone.ui.podcast.PodcastCatalog
+import kotlinx.coroutines.withTimeoutOrNull
 import com.spotify.clone.ui.podcast.PodcastProgressStore
 import com.spotify.clone.ui.podcast.PodcastShow
 import com.spotify.clone.ui.shell.FloatingNavDefaults
@@ -297,9 +299,9 @@ fun SearchScreen(
         SearchTab.ALL, SearchTab.ARTISTS -> state.searchArtists
         else -> emptyList()
     }
-    val artistTrackFallbackMap = remember(state.searchResults, state.localAudioTracks) {
+    val artistTrackFallbackMap = remember(state.searchResults, state.localAudioTracks, state.songRecommendations) {
         buildMap<String, String> {
-            (state.searchResults + state.localAudioTracks).forEach { track ->
+            (state.searchResults + state.localAudioTracks + state.songRecommendations).forEach { track ->
                 val art = track.coverArtUrl
                 if (art.isNotBlank()) {
                     WorldOnboardingCatalog.extractArtistTokens(track.artistName).forEach { token ->
@@ -382,6 +384,28 @@ fun SearchScreen(
                                                 submitQueryOrEchoUri(state.query)
                                             },
                                         )
+                                    }
+                                }
+                            }
+                        }
+                        if (state.instantArtists.isNotEmpty()) {
+                            item(key = "instant_artists_grp") {
+                                Column {
+                                    EchoShelfHeader("Artists", modifier = sectionTop)
+                                    LazyRow(
+                                        contentPadding = shelfPadding,
+                                        horizontalArrangement = Arrangement.spacedBy(s.shelfCardGap),
+                                    ) {
+                                        items(state.instantArtists.take(10), key = { "inst_art_$it" }) { artist ->
+                                            SearchArtistItem(
+                                                artist = artist,
+                                                fallbackUrl = artistTrackFallbackMap[artist.trim().lowercase()].orEmpty(),
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    onArtistClick?.invoke(artist)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1034,13 +1058,24 @@ private fun SearchArtistItem(
     width: Dp? = null,
     onClick: () -> Unit,
 ) {
-    val knownAvatar = remember(artist) {
-        WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
+    var portraitUrl by remember(artist, fallbackUrl) {
+        mutableStateOf(
+            ArtistImageResolver.peekCached(artist)
+                ?: WorldOnboardingCatalog.findOnboardingArtist(artist)?.avatarUrl.orEmpty()
+        )
+    }
+    LaunchedEffect(artist, fallbackUrl) {
+        if (!ArtistImageResolver.isValidPortraitUrl(portraitUrl)) {
+            val resolved = withTimeoutOrNull(3_000L) {
+                ArtistImageResolver.resolve(artist, fallbackTrackArt = fallbackUrl)
+            }.orEmpty()
+            if (resolved.isNotBlank()) portraitUrl = resolved
+        }
     }
     EchoShelfCard(
         title = artist,
         subtitle = null,
-        artworkUrl = knownAvatar,
+        artworkUrl = portraitUrl,
         shape = EchoShelfShape.Circle,
         width = width,
         onClick = onClick,

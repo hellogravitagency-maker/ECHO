@@ -900,7 +900,50 @@ class MusicController private constructor(rawContext: Context) {
             return
         }
         _activeMoodLock.value = null
+        // Clear any old genre station lock when the user plays a track under auto-match mode
+        // so Up Next strictly follows the newly played track's language, singers, and genre.
+        if (_autoMatchGenre.value && _activeGenreLock.value != MusicGenre.ALL) {
+            val clickedGenre = MusicGenre.inferGenre(track)
+            if (clickedGenre != _activeGenreLock.value) {
+                _activeGenreLock.value = MusicGenre.ALL
+                SettingsManager.setGenreLock(MusicGenre.ALL)
+            }
+        }
         playTrackInternal(track = track, queue = queue, startPositionMs = startPositionMs, playWhenReady = true)
+    }
+
+    /**
+     * Filters a heterogeneous list (such as Search hits or mixed charts) when a single track is
+     * tapped so Up Next keeps only same-language tracks by the same singers or matching genre,
+     * allowing Smart Radio to immediately fill any remaining Up Next slots consistently.
+     */
+    fun filterQueueForSeedSong(seedTrack: Track, rawQueue: List<Track>): List<Track> {
+        if (rawQueue.size <= 1) return listOf(seedTrack)
+        val seedLang = WorldOnboardingCatalog.inferLanguageFromTrack(seedTrack)
+        val isConcreteLang = seedLang.isNotBlank() && !seedLang.equals("Global", ignoreCase = true)
+        val seedGenre = MusicGenre.inferGenre(seedTrack)
+        val seedSingers = WorldOnboardingCatalog.extractArtistTokens(seedTrack.artistName)
+            .mapTo(HashSet()) { EchoRecommendationEngine.primaryArtistOf(it).lowercase() }
+            .apply { add(EchoRecommendationEngine.primaryArtistOf(seedTrack.artistName).lowercase()) }
+        val seedKey = SmartRadioQueue.normalizedSongKey(seedTrack.title, seedTrack.artistName)
+        val seenKeys = HashSet<String>().apply { add(seedKey) }
+
+        val sameSinger = ArrayList<Track>()
+        val sameGenreAndLang = ArrayList<Track>()
+        for (item in rawQueue) {
+            if (item.id == seedTrack.id) continue
+            val key = SmartRadioQueue.normalizedSongKey(item.title, item.artistName)
+            if (!seenKeys.add(key)) continue
+            val langOk = !isConcreteLang || WorldOnboardingCatalog.matchesLanguage(item, seedLang)
+            if (!langOk) continue
+            val sharesSinger = SmartRadioQueue.sharesAnySinger(item, seedSingers)
+            if (sharesSinger) {
+                sameSinger.add(item)
+            } else if (seedGenre == MusicGenre.ALL || seedGenre.matchesTrack(item) || MusicGenre.inferGenre(item) == seedGenre) {
+                sameGenreAndLang.add(item)
+            }
+        }
+        return listOf(seedTrack) + sameSinger + sameGenreAndLang
     }
 
     private fun playTrackInternal(
@@ -1082,14 +1125,27 @@ class MusicController private constructor(rawContext: Context) {
             cachedRecentlyPlayed + cachedFavorites + WorldOnboardingCatalog.allOnboardingTracks())
             .distinctBy { TrackKey.of(it) }
             .ifEmpty { SampleCatalog.sampleTracks }
+        val activeTrack = _playbackState.value.currentTrack
+        val activeLang = activeTrack?.let { WorldOnboardingCatalog.inferLanguageFromTrack(it) }
+            ?.takeIf { it.isNotBlank() && !it.equals("Global", ignoreCase = true) }
+        val langScoped = if (activeLang != null) {
+            raw.filter { WorldOnboardingCatalog.matchesLanguage(it, activeLang) }.ifEmpty { raw }
+        } else {
+            raw
+        }
         val lockedGenre = _activeGenreLock.value
         val lockedMood = _activeMoodLock.value
-        val filtered = when {
-            lockedMood != null -> raw.filter { lockedMood.matchesTrack(it) }
-            lockedGenre != MusicGenre.ALL -> raw.filter { lockedGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == lockedGenre }
-            else -> EchoRecommendationEngine.filterByUserPreferences(raw, minResults = 6)
+        val effectiveGenre = when {
+            lockedGenre != MusicGenre.ALL -> lockedGenre
+            lockedMood == null && _autoMatchGenre.value && activeTrack != null -> MusicGenre.inferGenre(activeTrack)
+            else -> MusicGenre.ALL
         }
-        return filtered.ifEmpty { raw }
+        val filtered = when {
+            lockedMood != null -> langScoped.filter { lockedMood.matchesTrack(it) }
+            effectiveGenre != MusicGenre.ALL -> langScoped.filter { effectiveGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == effectiveGenre }
+            else -> EchoRecommendationEngine.filterByUserPreferences(langScoped, minResults = 6)
+        }
+        return filtered.ifEmpty { langScoped }
     }
 
     /** Shuffle call site for a fresh queue: current track first, artist spread, never on Main. */
@@ -1115,9 +1171,15 @@ class MusicController private constructor(rawContext: Context) {
         setGenreLock(targetGenre)
         val initialPool = (WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks + cachedFavorites + cachedRecentlyPlayed)
             .distinctBy { TrackKey.of(it) }
+        val seedLang = WorldOnboardingCatalog.inferLanguageFromTrack(seedTrack)
+        val langScopedPool = if (seedLang.isNotBlank() && !seedLang.equals("Global", ignoreCase = true)) {
+            initialPool.filter { WorldOnboardingCatalog.matchesLanguage(it, seedLang) }.ifEmpty { initialPool }
+        } else {
+            initialPool
+        }
         val initialQueue = EchoRecommendationEngine.buildSameGenreOrderedQueue(
             seedTrack = seedTrack,
-            candidates = initialPool,
+            candidates = langScopedPool,
             targetGenre = targetGenre,
             limit = 16
         )
@@ -1270,7 +1332,13 @@ class MusicController private constructor(rawContext: Context) {
         _activeGenreLock.value = genre
         SettingsManager.setGenreLock(genre)
         if (genre != MusicGenre.ALL) {
-            // Re-align upcoming continuation if queue is low
+            val idx = controller?.currentMediaItemIndex ?: _playbackState.value.queueIndex
+            if (autoplayIds.isNotEmpty() && idx in currentQueue.indices) {
+                val keptManual = currentQueue.drop(idx + 1).filterNot { it.id in autoplayIds }
+                autoplayIds.clear()
+                autoplayRun = 0
+                replaceUpcoming(idx, keptManual)
+            }
             _playbackState.value.currentTrack?.let { maybeAppendSmartRadio(it, queueGenerationId) }
         }
     }

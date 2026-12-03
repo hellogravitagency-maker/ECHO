@@ -907,7 +907,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 upgradeJob?.cancel()
                 triggerBackgroundSongUpgrade(pool)
             }
-            is HomeEvent.PlayTrack -> musicController.playTrack(event.track, event.queue)
+            is HomeEvent.PlayTrack -> {
+                val alignedQueue = musicController.filterQueueForSeedSong(event.track, event.queue)
+                musicController.playTrack(event.track, alignedQueue)
+            }
             is HomeEvent.PlaySameGenreRadio -> musicController.playSameGenreRadio(event.track)
             is HomeEvent.PlayGenreRadio -> musicController.playGenreRadio(event.genre)
             is HomeEvent.PlayPlaylist -> {

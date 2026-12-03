@@ -410,4 +410,115 @@ object SearchRankingEngine {
             add("$q trending remix")
         }.distinctBy { it.lowercase(Locale.ROOT) }.take(5)
     }
+
+    /**
+     * Ranks matching artist display names across remote artist results, catalog artists,
+     * sample artists, and matching tracks, prioritizing direct name matches first.
+     */
+    fun rankMatchingArtists(
+        query: String,
+        remoteArtists: List<com.spotify.clone.core.model.Artist> = emptyList(),
+        tracks: List<Track> = emptyList(),
+        catalogArtists: List<OnboardingArtist> = WorldOnboardingCatalog.ALL_ARTISTS,
+        sampleArtists: List<com.spotify.clone.core.model.Artist> = SampleCatalog.sampleArtists,
+        limit: Int = 18
+    ): List<String> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val qLower = MatchText.fold(trimmed)
+        val qCanon = ArtistImageResolver.canonicalKey(trimmed)
+        val qCompact = qCanon.replace(" ", "")
+        val qTokens = if (qLower.isEmpty()) emptyList() else qLower.split(' ').filter { it.isNotBlank() }
+
+        data class ArtistCandidate(var displayName: String, var score: Double)
+        val candidates = LinkedHashMap<String, ArtistCandidate>()
+
+        fun consider(rawName: String, bonusScore: Double) {
+            val clean = rawName.trim()
+            if (clean.isBlank() || clean.equals("Unknown Artist", ignoreCase = true)) return
+            val key = ArtistImageResolver.canonicalKey(clean).ifBlank { clean.lowercase(Locale.ROOT) }
+            val nameLower = MatchText.fold(clean)
+            val nameCanon = ArtistImageResolver.canonicalKey(clean)
+            val nameCompact = nameCanon.replace(" ", "")
+
+            var matchScore = 0.0
+            if (
+                nameLower == qLower ||
+                (qCanon.isNotBlank() && nameCanon == qCanon) ||
+                (qCompact.isNotBlank() && nameCompact == qCompact)
+            ) {
+                matchScore += 1200.0
+            } else if (
+                nameLower.startsWith(qLower) ||
+                (qCanon.isNotBlank() && nameCanon.startsWith(qCanon)) ||
+                (qCompact.length >= 3 && nameCompact.startsWith(qCompact))
+            ) {
+                matchScore += 900.0
+            } else if (
+                qLower.length >= 2 && (
+                    nameLower.contains(qLower) ||
+                        nameCanon.contains(qCanon) ||
+                        (qCompact.length >= 3 && nameCompact.contains(qCompact))
+                    )
+            ) {
+                val boundary = boundaryContains(nameLower, qLower)
+                matchScore += if (boundary) 720.0 else 560.0
+            } else if (qTokens.isNotEmpty()) {
+                val candTokens = if (nameLower.isEmpty()) emptyList() else nameLower.split(' ').filter { it.isNotBlank() }
+                val tokenHits = qTokens.count { qt ->
+                    candTokens.any { ct -> ct == qt || ct.startsWith(qt) || normalizedSimilarity(qt, ct) >= 0.78 }
+                }
+                if (tokenHits == qTokens.size) {
+                    matchScore += 620.0
+                } else if (tokenHits > 0 && bonusScore > 0.0) {
+                    matchScore += tokenHits * 180.0
+                }
+            }
+
+            val total = matchScore + bonusScore
+            if (total <= 0.0) return
+
+            val existing = candidates[key]
+            if (existing == null) {
+                candidates[key] = ArtistCandidate(clean, total)
+            } else {
+                existing.score = max(existing.score, total)
+                // Prefer full/properly cased canonical names over abbreviated tokens
+                if (clean.length > existing.displayName.length && !clean.contains(",")) {
+                    existing.displayName = clean
+                }
+            }
+        }
+
+        remoteArtists.forEachIndexed { index, art ->
+            if (ArtistImageResolver.isValidPortraitUrl(art.avatarUrl)) {
+                ArtistImageResolver.primeCache(art.name, art.avatarUrl)
+            }
+            consider(art.name, bonusScore = (280.0 - index * 14.0).coerceAtLeast(80.0))
+        }
+
+        sampleArtists.forEach { art ->
+            if (ArtistImageResolver.isValidPortraitUrl(art.avatarUrl)) {
+                ArtistImageResolver.primeCache(art.name, art.avatarUrl)
+            }
+            consider(art.name, bonusScore = 0.0)
+        }
+
+        catalogArtists.forEach { art ->
+            consider(art.name, bonusScore = 0.0)
+        }
+
+        tracks.forEachIndexed { index, track ->
+            val trackBonus = (220.0 - index * 8.0).coerceAtLeast(30.0)
+            WorldOnboardingCatalog.extractArtistTokens(track.artistName).forEach { token ->
+                consider(token, bonusScore = trackBonus)
+            }
+        }
+
+        return candidates.values
+            .sortedByDescending { it.score }
+            .map { it.displayName }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .take(limit)
+    }
 }

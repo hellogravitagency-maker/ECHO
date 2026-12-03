@@ -81,6 +81,7 @@ data class SearchState(
     val relatedQueries: List<String> = emptyList(),
     val lyricsMatches: List<RankedSearchHit> = emptyList(),
     val liveSuggestions: List<String> = emptyList(),
+    val instantArtists: List<String> = emptyList(),
     val songRecommendations: List<Track> = emptyList(),
     val recentSearches: List<String> = emptyList(),
     val selectedRegion: TrendingRegion = TrendingRegion.INDIA,
@@ -222,7 +223,10 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             is SearchEvent.TabSelected -> _uiState.update { it.copy(selectedTab = event.tab) }
             is SearchEvent.FilterSelected -> _uiState.update { it.copy(resultFilter = event.filter) }
             is SearchEvent.RegionSelected -> loadIdleChartsAndTrending(event.region)
-            is SearchEvent.PlayTrack -> musicController.playTrack(event.track, event.queue)
+            is SearchEvent.PlayTrack -> {
+                val alignedQueue = musicController.filterQueueForSeedSong(event.track, event.queue)
+                musicController.playTrack(event.track, alignedQueue)
+            }
             is SearchEvent.PlayRadio -> musicController.playSameGenreRadio(event.track)
             is SearchEvent.RemoveRecentSearch -> historyRepository.remove(event.query)
             is SearchEvent.ClearRecentSearches -> historyRepository.clear()
@@ -236,6 +240,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                         isShowingSuggestions = false,
                         resultFilter = SearchResultFilter.ALL,
                         liveSuggestions = emptyList(),
+                        instantArtists = emptyList(),
                         songRecommendations = emptyList(),
                         searchResults = emptyList(),
                         rankedHits = emptyList(),
@@ -267,7 +272,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
         suggestionsJob = viewModelScope.launch {
             delay(120)
-            val (suggestions, instantSongs) = withContext(Dispatchers.IO) {
+            val (suggestions, instantSongs, instantArtists) = withContext(Dispatchers.IO) {
                 val suggs = SearchSuggestionService.getSuggestions(newQuery)
                 val q = newQuery.trim().lowercase()
                 val favIds = favoriteTrackIds
@@ -284,13 +289,19 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                     val fav = t.id in favIds
                     if (t.isFavorite == fav) t else t.copy(isFavorite = fav)
                 }
-                suggs to songs
+                val artists = SearchRankingEngine.rankMatchingArtists(
+                    query = newQuery,
+                    tracks = songs,
+                    limit = 10
+                )
+                Triple(suggs, songs, artists)
             }
 
             if (_uiState.value.query == newQuery) {
                 _uiState.update {
                     it.copy(
                         liveSuggestions = suggestions,
+                        instantArtists = instantArtists,
                         songRecommendations = instantSongs,
                         isShowingSuggestions = true
                     )
@@ -337,6 +348,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isSearching = false,
+                    isShowingSuggestions = false,
                     searchResults = cached.tracks.map(syncFav),
                     rankedHits = cached.rankedHits.map { h -> h.copy(track = syncFav(h.track)) },
                     searchAlbums = cached.albums,
@@ -358,6 +370,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             val tracksDeferred = async(Dispatchers.IO) {
                 runCatching { repository.search(trimmed) }.getOrDefault(emptyList())
             }
+            val artistsDeferred = async(Dispatchers.IO) {
+                runCatching { repository.searchArtists(trimmed) }.getOrDefault(emptyList())
+            }
             val albumsDeferred = async(Dispatchers.IO) {
                 runCatching { repository.searchAlbums(trimmed) }.getOrDefault(emptyList())
             }
@@ -376,6 +391,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val rawTracks = tracksDeferred.await()
+            val remoteArtists = artistsDeferred.await()
             val fetchedAlbums = albumsDeferred.await()
             val fetchedPlaylists = playlistsDeferred.await()
             val rawLocal = localDeferred.await()
@@ -390,9 +406,12 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 val rankedTracks = detailedHits.map { it.track }
                 val rankedLocal = SearchRankingEngine.rankTracks(trimmed, rawLocal)
-                val fetchedArtists = rankedTracks
-                    .flatMap { WorldOnboardingCatalog.extractArtistTokens(it.artistName) }
-                    .distinctBy { it.lowercase() }
+                val fetchedArtists = SearchRankingEngine.rankMatchingArtists(
+                    query = trimmed,
+                    remoteArtists = remoteArtists,
+                    tracks = rankedTracks + rankedLocal,
+                    limit = 18
+                )
                 val matchedPodcasts = PodcastCatalog.search(trimmed)
                 val lyricPool = (rawTracks + _uiState.value.mostPlayedChart + SampleCatalog.sampleTracks).distinctBy { it.id }
                 val lyricsHits = SearchRankingEngine.searchLyricsMatches(trimmed, lyricPool)
@@ -444,6 +463,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isSearching = false,
+                isShowingSuggestions = false,
                 searchResults = syncedTracks,
                 rankedHits = syncedHits,
                 searchAlbums = bundle.albums,

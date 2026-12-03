@@ -1,6 +1,9 @@
 package com.spotify.clone.core.recommendation.queue
 
+import com.spotify.clone.core.data.WorldOnboardingCatalog
+import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.model.RankContext
 import com.spotify.clone.core.recommendation.model.RankRequest
 import com.spotify.clone.core.recommendation.model.TasteModel
@@ -69,10 +72,26 @@ object SmartShuffle {
         val inQueue = queue.mapTo(HashSet()) { TrackKey.of(it) }
         val candidates = pool.filter { TrackKey.of(it) !in inQueue }
         if (candidates.isEmpty()) return base
-        val ctx = RankContext(favorites, listOf(base.first()) + recentlyPlayed)
+        val anchor = base.first()
+        val anchorLang = WorldOnboardingCatalog.inferLanguageFromTrack(anchor)
+        val langMatched = if (anchorLang.isNotBlank() && !anchorLang.equals("Global", ignoreCase = true)) {
+            candidates.filter { WorldOnboardingCatalog.matchesLanguage(it, anchorLang) }.ifEmpty { candidates }
+        } else {
+            candidates
+        }
+        val anchorGenre = MusicGenre.inferGenre(anchor)
+        val anchorArtists = WorldOnboardingCatalog.extractArtistTokens(anchor.artistName)
+            .mapTo(HashSet()) { EchoRecommendationEngine.primaryArtistOf(it).lowercase() }
+        val ctx = RankContext(
+            favorites = favorites,
+            recentlyPlayed = listOf(anchor) + recentlyPlayed,
+            preferredLanguages = setOf(anchorLang),
+            preferredGenres = if (anchorGenre != MusicGenre.ALL) setOf(anchorGenre) else emptySet(),
+            preferredArtists = anchorArtists
+        )
         val recs = model.rank(
             RankRequest(
-                candidates = candidates,
+                candidates = langMatched,
                 context = ctx,
                 limit = (base.size / 3).coerceIn(2, 12),
                 shelfId = null

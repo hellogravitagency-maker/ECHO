@@ -1,11 +1,11 @@
 {
-  "versionCode": 19,
-  "versionName": "2.6.7",
-  "releaseTitle": "echo v2.6.7 - Sync, Library & Reliability Fixes",
-  "releaseNotes": "• Fixed onboarding genre, mood, and selected artist Home feed ordering & song loading\n• Fixed Jam playback language matching and host-guest queue synchronization\n• Prevented playlist and Liked Songs data loss across updates and restores\n• Fixed launcher icon switching, deep links, lyrics highlighting, DSP thread safety, and stream error retries",
-  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.7/echo.apk",
-  "apkSize": 6514221,
-  "sha256": "53aa8ea833e3182718a67718072e6e5b686ae53e2ef564fd31f8f6e7b49c96b7",
+  "versionCode": 20,
+  "versionName": "2.6.8",
+  "releaseTitle": "echo v2.6.8 - Queue Language/Artist Continuity, Artist Page & Search Fixes",
+  "releaseNotes": "• Fixed Home \"Your artists\" infinite loading and missing songs on the Artist page\n• Fixed Search artists not appearing while typing and added online/catalog artist portrait loading\n• Improved Up Next / Queue continuation to stay aligned with the playing song's language, singers, and genre\n• Improved initial/dot artist matching across Search, Artist Detail, and Home shelves",
+  "downloadUrl": "https://github.com/Deadmonster-a1/ECHO/releases/download/v2.6.8/echo.apk",
+  "apkSize": 6530609,
+  "sha256": "c3b132d2f40a57282d6f64ff00562bc04a5960efa157c21ade28a71a5362357d",
   "mandatory": false,
-  "publishedAt": "2026-12-03T07:07:40Z"
+  "publishedAt": "2026-12-03T09:31:47Z"
 }

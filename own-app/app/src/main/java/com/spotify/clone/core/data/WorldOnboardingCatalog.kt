@@ -2162,12 +2162,17 @@ object WorldOnboardingCatalog {
         val trimmed = name.trim().lowercase(Locale.ROOT)
         if (trimmed.isBlank()) return null
         val canonical = ArtistImageResolver.canonicalKey(trimmed)
+        val compact = canonical.replace(" ", "")
         return artistByNameLower[trimmed]
             ?: artistByCanonicalKey[canonical]
-            ?: if (canonical.length >= 3) {
+            ?: if (compact.length >= 3) {
                 ALL_ARTISTS.firstOrNull {
                     val cand = ArtistImageResolver.canonicalKey(it.name)
-                    cand.contains(canonical) || (cand.length >= 3 && canonical.contains(cand))
+                    val candCompact = cand.replace(" ", "")
+                    candCompact == compact ||
+                        cand.contains(canonical) ||
+                        candCompact.contains(compact) ||
+                        (cand.length >= 3 && (canonical.contains(cand) || compact.contains(candCompact)))
                 }
             } else {
                 null
@@ -2215,37 +2220,93 @@ object WorldOnboardingCatalog {
         return result
     }
 
-    fun inferLanguageFromTrack(track: Track): String {
-        val key = "${track.title.lowercase(Locale.ROOT)}|${EchoRecommendationEngine.primaryArtistOf(track.artistName).lowercase(Locale.ROOT)}"
-        songByNormKey[key]?.let { return it.language }
+    private val TITLE_SUFFIX_RE = Regex("\\s*[(\\[]\\s*(?:from|feat\\.?|ft\\.?|featuring|remastered|remix|acoustic|lofi|slowed)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
+
+    /**
+     * Detects language from unambiguous script ranges, curated catalog entries, or explicit
+     * title/album/genre/single-language artist cues. Returns null when a track is untagged and
+     * may belong to multiple languages (for example a multilingual playback singer).
+     */
+    fun detectExplicitLanguage(track: Track): String? {
+        val scriptSource = "${track.title} ${track.artistName} ${track.albumName}"
+        for (ch in scriptSource) {
+            when (ch.code) {
+                in 0x0C00..0x0C7F -> return "Telugu"
+                in 0x0B80..0x0BFF -> return "Tamil"
+                in 0x0C80..0x0CFF -> return "Kannada"
+                in 0x0D00..0x0D7F -> return "Malayalam"
+                in 0x0900..0x097F -> return "Hindi"
+                in 0x0980..0x09FF -> return "Bengali"
+                in 0x0A00..0x0A7F -> return "Punjabi"
+                in 0x0A80..0x0AFF -> return "Gujarati"
+                in 0xAC00..0xD7AF -> return "Korean"
+                in 0x3040..0x30FF -> return "Japanese"
+                in 0x0600..0x06FF -> return "Arabic"
+            }
+        }
+
+        val primaryArtistLower = EchoRecommendationEngine.primaryArtistOf(track.artistName).lowercase(Locale.ROOT)
+        val rawTitleLower = track.title.trim().lowercase(Locale.ROOT)
+        val cleanTitleLower = track.title.replace(TITLE_SUFFIX_RE, "").trim().lowercase(Locale.ROOT)
+        songByNormKey["$rawTitleLower|$primaryArtistLower"]?.let { return it.language }
+        if (cleanTitleLower != rawTitleLower) {
+            songByNormKey["$cleanTitleLower|$primaryArtistLower"]?.let { return it.language }
+        }
 
         val hay = "${track.title} ${track.artistName} ${track.albumName} ${track.genre}".lowercase(Locale.ROOT)
         val explicitCue = when {
-            listOf("telugu", "devara", "pushpa", "kalki", "guntur", "sita ramam", "rrr", "hi nanna", "geetha govindam", "vaikunthapurramuloo", "sid sriram", "thaman", "devi sri", "keeravani").any { hay.contains(it) } -> "Telugu"
-            listOf("hindi", "bollywood", "brahmastra", "jawan", "pathaan", "aashiqui", "bhediya", "shershaah", "arijit", "pritam", "mithoon").any { hay.contains(it) } -> "Hindi"
-            listOf("tamil", "kollywood", "ilaiyaraaja", "yuvan", "jailer", "leo", "kaadhal").any { hay.contains(it) } -> "Tamil"
-            listOf("punjabi", "diljit", "karan aujla", "sidhu moose", "ap dhillon", "moosetape").any { hay.contains(it) } -> "Punjabi"
-            listOf("malayalam", "mollywood", "sushin", "aavesham", "hridayam").any { hay.contains(it) } -> "Malayalam"
-            listOf("kannada", "kgf", "kantara", "ravi basrur").any { hay.contains(it) } -> "Kannada"
-            listOf("marathi", "zingaat", "ajay-atul", "sairat").any { hay.contains(it) } -> "Marathi"
-            listOf("bengali", "anupam roy", "rupam").any { hay.contains(it) } -> "Bengali"
-            listOf("gujarati", "khalasi", "chogada", "garba").any { hay.contains(it) } -> "Gujarati"
-            listOf("bhojpuri", "pawan singh", "khesari").any { hay.contains(it) } -> "Bhojpuri"
-            listOf("urdu", "coke studio", "pasoori", "nusrat", "rahat", "afreen").any { hay.contains(it) } -> "Urdu"
-            listOf("bts", "blackpink", "newjeans", "jung kook", "k-pop", "korean", "stray kids", "twice", "rosé").any { hay.contains(it) } -> "Korean"
-            listOf("yoasobi", "kenshi yonezu", "fujii kaze", "j-pop", "japanese", "anime").any { hay.contains(it) } -> "Japanese"
-            listOf("bad bunny", "shakira", "karol g", "j balvin", "reggaeton", "latin", "spanish").any { hay.contains(it) } -> "Spanish"
-            listOf("amr diab", "nancy ajram", "arabic").any { hay.contains(it) } -> "Arabic"
-            listOf("stromae", "indila", "french").any { hay.contains(it) } -> "French"
-            listOf("anitta", "alok", "portuguese", "brazil").any { hay.contains(it) } -> "Portuguese"
+            listOf(
+                "telugu", "tollywood", "devara", "pushpa", "kalki", "guntur", "sita ramam",
+                "rrr", "hi nanna", "geetha govindam", "vaikunthapurramuloo", "sid sriram",
+                "thaman", "devi sri", "dsp", "keeravani", "ram miriyala", "vivek sagar",
+                "mangli", "anurag kulkarni", "mani sharma", "manisharma", "chuttamalle",
+                "samajavaragamana", "kurchi", "inkem", "inthandham", "samayama", "butta bomma",
+                "daavudi", "fear song", "naatu", "ramuloo"
+            ).any { containsCueTerm(hay, it) } -> "Telugu"
+            listOf(
+                "hindi", "bollywood", "brahmastra", "jawan", "pathaan", "aashiqui", "bhediya",
+                "shershaah", "arijit", "pritam", "mithoon", "sonu nigam", "kishore kumar",
+                "lata mangeshkar", "mohit chauhan", "jubin", "atif aslam", "vishal-shekhar",
+                "amit trivedi", "sachin-jigar", "shankar mahadevan", "badshah", "darshan raval",
+                "neha kakkar", "b praak", "sunidhi chauhan", "udit narayan", "alka yagnik",
+                "kesariya", "tum hi ho", "apna bana le", "chaleya"
+            ).any { containsCueTerm(hay, it) } -> "Hindi"
+            listOf("tamil", "kollywood", "ilaiyaraaja", "yuvan", "jailer", "leo", "kaadhal", "dhanush", "santhosh narayanan", "gv prakash", "g.v. prakash", "harris jayaraj", "hiphop tamizha").any { containsCueTerm(hay, it) } -> "Tamil"
+            listOf("punjabi", "diljit", "karan aujla", "sidhu moose", "ap dhillon", "moosetape", "guru randhawa", "jass manak", "ammy virk", "parmish verma").any { containsCueTerm(hay, it) } -> "Punjabi"
+            listOf("malayalam", "mollywood", "sushin", "aavesham", "hridayam", "illuminati", "vineeth sreenivasan").any { containsCueTerm(hay, it) } -> "Malayalam"
+            listOf("kannada", "kgf", "kantara", "ravi basrur", "belageddu").any { containsCueTerm(hay, it) } -> "Kannada"
+            listOf("marathi", "zingaat", "ajay-atul", "sairat", "apsara aali").any { containsCueTerm(hay, it) } -> "Marathi"
+            listOf("bengali", "anupam roy", "rupam").any { containsCueTerm(hay, it) } -> "Bengali"
+            listOf("gujarati", "khalasi", "chogada", "garba", "aditya gadhvi").any { containsCueTerm(hay, it) } -> "Gujarati"
+            listOf("bhojpuri", "pawan singh", "khesari").any { containsCueTerm(hay, it) } -> "Bhojpuri"
+            listOf("urdu", "coke studio", "pasoori", "nusrat", "rahat", "afreen").any { containsCueTerm(hay, it) } -> "Urdu"
+            listOf("bts", "blackpink", "newjeans", "jung kook", "k-pop", "korean", "stray kids", "twice", "rosé", "seoul").any { containsCueTerm(hay, it) } -> "Korean"
+            listOf("yoasobi", "kenshi yonezu", "fujii kaze", "j-pop", "japanese", "anime").any { containsCueTerm(hay, it) } -> "Japanese"
+            listOf("bad bunny", "shakira", "karol g", "j balvin", "reggaeton", "latin", "spanish").any { containsCueTerm(hay, it) } -> "Spanish"
+            listOf("amr diab", "nancy ajram", "arabic", "tamally maak").any { containsCueTerm(hay, it) } -> "Arabic"
+            listOf("stromae", "indila", "french").any { containsCueTerm(hay, it) } -> "French"
+            listOf("anitta", "alok", "portuguese", "brazil").any { containsCueTerm(hay, it) } -> "Portuguese"
             else -> null
         }
-        if (explicitCue != null) return explicitCue
+        return explicitCue
+    }
 
+    private fun containsCueTerm(haystack: String, term: String): Boolean {
+        if (term.isBlank()) return false
+        return MusicGenre.containsWholeTerm(haystack, term)
+    }
+
+    fun inferLanguageFromTrack(track: Track): String {
+        detectExplicitLanguage(track)?.let { return it }
+
+        val onboardedLangs = EchoRecommendationEngine.getOnboardedLanguages()
         for (tok in extractArtistTokens(track.artistName)) {
             val catalogArtist = findOnboardingArtist(tok)
             if (catalogArtist != null) {
-                return catalogArtist.languages.firstOrNull() ?: "Global"
+                val prefMatch = onboardedLangs.firstOrNull { lang ->
+                    catalogArtist.languages.any { it.equals(lang, ignoreCase = true) }
+                }
+                return prefMatch ?: catalogArtist.languages.firstOrNull() ?: "Global"
             }
         }
         return when (MusicGenre.inferGenre(track)) {
@@ -2253,6 +2314,26 @@ object WorldOnboardingCatalog {
             MusicGenre.BOLLYWOOD -> "Hindi"
             else -> "English"
         }
+    }
+
+    fun matchesLanguage(track: Track, targetLanguage: String): Boolean {
+        val target = targetLanguage.trim()
+        if (target.isBlank() || target.equals("Global", ignoreCase = true) || target.equals("All", ignoreCase = true)) {
+            return true
+        }
+        val explicit = detectExplicitLanguage(track)
+        if (explicit != null) {
+            return explicit.equals(target, ignoreCase = true)
+        }
+        val targetLower = target.lowercase(Locale.ROOT)
+        val tokens = extractArtistTokens(track.artistName)
+        val matchedArtists = tokens.mapNotNull { findOnboardingArtist(it) }
+        if (matchedArtists.isNotEmpty()) {
+            return matchedArtists.any { art ->
+                art.languages.any { it.lowercase(Locale.ROOT) == targetLower || (targetLower == "english" && it.equals("Global", ignoreCase = true)) }
+            }
+        }
+        return inferLanguageFromTrack(track).equals(target, ignoreCase = true)
     }
 
     fun languageToCode(language: String): String = when (language.trim().lowercase(Locale.ROOT)) {
@@ -2283,15 +2364,7 @@ object WorldOnboardingCatalog {
         if (preferredLanguages.isEmpty()) return true
         val lowerPrefs = preferredLanguages.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
         if ("global" in lowerPrefs && !isIndianTrack(track)) return true
-        val trackLang = inferLanguageFromTrack(track).lowercase(Locale.ROOT)
-        if (trackLang in lowerPrefs) return true
-        // Multi-lingual artists (e.g. A.R. Rahman, Shreya Ghoshal, Anirudh) whose track has no single-language cue
-        val tokens = extractArtistTokens(track.artistName)
-        return tokens.any { tok ->
-            val art = findOnboardingArtist(tok)
-            art != null && art.languages.any { it.lowercase(Locale.ROOT) in lowerPrefs } &&
-                (trackLang == "english" || trackLang in art.languages.map { it.lowercase(Locale.ROOT) })
-        }
+        return preferredLanguages.any { pref -> matchesLanguage(track, pref) }
     }
 
     private fun isIndianTrack(track: Track): Boolean {

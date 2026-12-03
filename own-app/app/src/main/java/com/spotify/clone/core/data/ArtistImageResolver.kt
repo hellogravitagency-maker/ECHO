@@ -46,6 +46,9 @@ object ArtistImageResolver {
             .replace(Regex("\\s+"), " ")
             .trim()
 
+    internal fun compactKey(name: String): String =
+        canonicalKey(name).replace(" ", "")
+
     fun isValidPortraitUrl(url: String?): Boolean {
         val safe = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(url) ?: return false
         val lower = safe.lowercase(Locale.ROOT)
@@ -60,11 +63,17 @@ object ArtistImageResolver {
     fun peekCached(name: String): String? {
         val key = canonicalKey(name)
         if (key.isBlank()) return null
+        val compact = key.replace(" ", "")
 
         resolvedCache[key]?.takeIf { isValidPortraitUrl(it) }?.let { return it }
+        if (compact != key) {
+            resolvedCache.entries.firstOrNull { (k, v) ->
+                k.replace(" ", "") == compact && isValidPortraitUrl(v)
+            }?.value?.let { return it }
+        }
 
         val sampleMatch = SampleCatalog.sampleArtists.firstOrNull {
-            canonicalKey(it.name) == key
+            canonicalKey(it.name) == key || canonicalKey(it.name).replace(" ", "") == compact
         }?.avatarUrl?.takeIf { isValidPortraitUrl(it) }
         if (sampleMatch != null) return sampleMatch
 
@@ -73,6 +82,15 @@ object ArtistImageResolver {
         if (onboardingMatch != null) return onboardingMatch
 
         return null
+    }
+
+    /** Seeds the in-memory portrait cache from an already-fetched artist result. */
+    fun primeCache(name: String, imageUrl: String) {
+        val key = canonicalKey(name)
+        val safe = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(imageUrl) ?: return
+        if (key.isBlank() || !isValidPortraitUrl(safe)) return
+        resolvedCache[key] = safe
+        negativeUntilMs.remove(key)
     }
 
     /**

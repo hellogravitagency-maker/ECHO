@@ -913,24 +913,38 @@ object EchoRecommendationEngine {
         targetGenre: MusicGenre = MusicGenre.inferGenre(seedTrack),
         limit: Int = 20
     ): List<Track> {
-        val seedArtist = primaryArtistOf(seedTrack.artistName).lowercase(Locale.ROOT)
+        val seedLanguage = WorldOnboardingCatalog.inferLanguageFromTrack(seedTrack)
+        val isConcreteLang = seedLanguage.isNotBlank() && !seedLanguage.equals("Global", ignoreCase = true)
+        val seedSingers = WorldOnboardingCatalog.extractArtistTokens(seedTrack.artistName)
+            .mapTo(HashSet()) { primaryArtistOf(it).lowercase(Locale.ROOT) }
+            .apply { add(primaryArtistOf(seedTrack.artistName).lowercase(Locale.ROOT)) }
         val seedKey = SmartRadioQueue.normalizedSongKey(seedTrack.title, seedTrack.artistName)
         val neighbors = targetGenre.neighborGenres().toSet()
 
-        val scored = candidates
-            .filter { candidate ->
-                candidate.id != seedTrack.id &&
-                    !isJunkTitle(candidate.title) &&
-                    SmartRadioQueue.normalizedSongKey(candidate.title, candidate.artistName) != seedKey
-            }
+        val eligible = candidates.filter { candidate ->
+            candidate.id != seedTrack.id &&
+                !isJunkTitle(candidate.title) &&
+                SmartRadioQueue.normalizedSongKey(candidate.title, candidate.artistName) != seedKey
+        }
+        val langMatched = if (isConcreteLang) {
+            eligible.filter { WorldOnboardingCatalog.matchesLanguage(it, seedLanguage) }
+        } else {
+            eligible
+        }
+        val poolForScoring = if (langMatched.size >= 2) langMatched else eligible
+
+        val scored = poolForScoring
             .mapNotNull { candidate ->
                 val g = MusicGenre.inferGenre(candidate)
                 val sameGenre = targetGenre == MusicGenre.ALL || targetGenre.matchesTrack(candidate) || g == targetGenre
                 val neighborGenre = g in neighbors
                 if (!sameGenre && !neighborGenre) return@mapNotNull null
 
-                val candArtist = primaryArtistOf(candidate.artistName).lowercase(Locale.ROOT)
-                val sameArtistBonus = if (candArtist == seedArtist) 24.0 else 0.0
+                val candSingers = WorldOnboardingCatalog.extractArtistTokens(candidate.artistName)
+                    .map { primaryArtistOf(it).lowercase(Locale.ROOT) } +
+                    primaryArtistOf(candidate.artistName).lowercase(Locale.ROOT)
+                val sharesSeedSinger = candSingers.any { it.isNotBlank() && it in seedSingers }
+                val sameArtistBonus = if (sharesSeedSinger) 36.0 else 0.0
                 val sameAlbumBonus = if (
                     seedTrack.albumName.isNotBlank() &&
                     !seedTrack.albumName.equals("Single", ignoreCase = true) &&
@@ -945,7 +959,7 @@ object EchoRecommendationEngine {
                         isPrimaryGenre = sameGenre,
                         isFresh = true
                     ),
-                    topArtists = setOf(seedArtist),
+                    topArtists = seedSingers,
                     recentArtists = emptySet(),
                     likedKeys = emptySet(),
                     recentKeys = emptySet()
@@ -957,11 +971,27 @@ object EchoRecommendationEngine {
 
         if (limit <= 0) return emptyList()
         if (limit == 1) return listOf(seedTrack)
-        val selected = selectWithDiversityCaps(
-            scoredTracks = scored,
+        val strictScored = scored.filter { (cand, _) ->
+            targetGenre == MusicGenre.ALL || targetGenre.matchesTrack(cand) || MusicGenre.inferGenre(cand) == targetGenre
+        }
+        val primarySelection = selectWithDiversityCaps(
+            scoredTracks = strictScored.ifEmpty { scored },
             limit = limit - 1,
-            enforceGenreCap = false // Same-genre radio stays strictly within the target genre
+            enforceGenreCap = false
         )
+        val selected = if (primarySelection.size < limit - 1 && strictScored.size < scored.size) {
+            val selectedKeys = primarySelection.mapTo(HashSet()) { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            val remainingScored = scored.filter { (cand, _) ->
+                SmartRadioQueue.normalizedSongKey(cand.title, cand.artistName) !in selectedKeys
+            }
+            primarySelection + selectWithDiversityCaps(
+                scoredTracks = remainingScored,
+                limit = (limit - 1) - primarySelection.size,
+                enforceGenreCap = false
+            )
+        } else {
+            primarySelection
+        }
         return listOf(seedTrack) + spotifyArtistInterleave(selected)
     }
 
