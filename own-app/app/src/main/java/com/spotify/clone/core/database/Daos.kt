@@ -45,8 +45,32 @@ abstract class TrackDao {
         upsertRaw(track.mergedWith(getTrackById(track.id)))
     }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    abstract suspend fun insertTracks(tracks: List<TrackEntity>)
+    @Transaction
+    open suspend fun insertTracks(tracks: List<TrackEntity>) {
+        for (t in tracks) {
+            upsertRaw(t.mergedWith(getTrackById(t.id)))
+        }
+    }
+
+    /** Inserts restored/imported tracks without ever un-liking an already favorited track. */
+    @Transaction
+    open suspend fun insertTracksPreservingFavorites(tracks: List<TrackEntity>) {
+        for (t in tracks) {
+            val existing = getTrackById(t.id)
+            val preserved = if (existing?.isFavorite == true && !t.isFavorite) {
+                t.copy(isFavorite = true, likedAt = existing.likedAt)
+            } else {
+                t
+            }
+            upsertRaw(preserved.mergedWith(existing))
+        }
+    }
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE isFavorite = 1")
+    abstract suspend fun countFavoriteTracks(): Int
+
+    @Query("SELECT COUNT(*) FROM tracks")
+    abstract suspend fun countTracks(): Int
 
     /** Sets favorite and keeps `likedAt` consistent (0 when unliked, first-like time otherwise). */
     @Query(
@@ -94,6 +118,12 @@ interface PlaylistDao {
 
     @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun countTrackInPlaylist(playlistId: String, trackId: String): Int
+
+    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun countTracksInPlaylist(playlistId: String): Int
+
+    @Query("SELECT COUNT(*) FROM playlists")
+    suspend fun countPlaylists(): Int
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)

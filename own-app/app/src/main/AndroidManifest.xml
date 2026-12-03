@@ -38,10 +38,6 @@
             android:theme="@style/Theme.Echo.Splash"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -51,14 +47,39 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="hellogravitagency-maker.github.io" android:pathPrefix="/ECHO" />
-                <data android:scheme="http" android:host="hellogravitagency-maker.github.io" android:pathPrefix="/ECHO" />
-                <data android:scheme="https" android:host="echomusic.app" />
-                <data android:scheme="https" android:host="echo.music" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="hellogravitagency-maker.github.io" />
+                <data android:pathPrefix="/ECHO" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="echomusic.app" />
+                <data android:host="echo.music" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
-        <!-- Dynamic Launcher Icon Aliases -->
+        <!-- Dynamic Launcher Icon Aliases (.MainActivity stays enabled so widgets/notifications/deep links keep working) -->
+        <activity-alias
+            android:name=".MainActivityDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <activity-alias
             android:name=".MainActivityAmoled"
             android:enabled="false"

@@ -617,7 +617,11 @@ private val ScrimBottomHeight = Echo.spacing.s10 + Echo.spacing.s5 + Echo.spacin
 private fun VideoSurface(exoPlayer: ExoPlayer, resizeMode: Int, keepScreenOn: Boolean) {
     AndroidView(
         factory = { ctx ->
-            (LayoutInflater.from(ctx).inflate(R.layout.view_splash_player, null, false) as PlayerView).apply {
+            (LayoutInflater.from(ctx).inflate(
+                R.layout.view_splash_player,
+                android.widget.FrameLayout(ctx),
+                false
+            ) as PlayerView).apply {
                 useController = false
                 isClickable = false
                 isFocusable = false

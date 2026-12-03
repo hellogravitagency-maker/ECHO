@@ -221,9 +221,9 @@ object NetworkSecurity {
         maxAttempts: Int = 2,
         maxBytes: Int = DEFAULT_MAX_RESPONSE_BYTES
     ): String? = withContext(Dispatchers.IO) {
-        val safeUrl = enforceHttpsOrUpgradeKnownCdn(urlStr)
-            ?: throw SecurityException("Blocked non-HTTPS request")
         try {
+            val safeUrl = enforceHttpsOrUpgradeKnownCdn(urlStr)
+                ?: throw SecurityException("Blocked non-HTTPS request")
             retryWithBackoff(maxAttempts = maxAttempts) {
                 currentCoroutineContext().ensureActive()
                 getOnce(safeUrl, headers, connectTimeoutMs, readTimeoutMs, maxBytes)

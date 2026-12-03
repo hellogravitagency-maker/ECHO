@@ -284,13 +284,11 @@ class GenerateViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 runCatching {
-                    val playlist = repository.createPlaylist(
+                    val playlist = repository.createPlaylistWithTracks(
                         name = state.generatedTitle,
-                        description = "Auto-generated (${state.generatedTracks.size} synced songs)"
+                        description = "Auto-generated (${state.generatedTracks.size} synced songs)",
+                        tracks = state.generatedTracks
                     )
-                    state.generatedTracks.forEach { track ->
-                        repository.addTrackToPlaylist(track, playlist.id)
-                    }
                     _effectChannel.send(GenerateEffect.ShowMessage("Saved \"${playlist.name}\" to Playlists"))
                 }.onFailure {
                     _effectChannel.send(GenerateEffect.ShowMessage("Could not save playlist"))

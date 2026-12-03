@@ -1,5 +1,6 @@
 package com.spotify.clone.core.recommendation.model
 
+import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.model.MusicGenre
 import com.spotify.clone.core.model.Track
 import java.util.Locale
@@ -211,13 +212,7 @@ object TrackFeatures {
                 c in 0x0400..0x04FF -> return "ru"
             }
         }
-        return when (genre) {
-            MusicGenre.TOL_TELUGU, MusicGenre.MASS_BEATS -> "te"
-            MusicGenre.BOLLYWOOD -> "hi"
-            MusicGenre.GLOBAL_POP, MusicGenre.HIP_HOP, MusicGenre.ROCK, MusicGenre.ELECTRONIC,
-            MusicGenre.INDIE, MusicGenre.LO_FI -> "en"
-            else -> "und"
-        }
+        return WorldOnboardingCatalog.inferLanguageCode(track)
     }
 
     /**

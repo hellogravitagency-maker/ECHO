@@ -141,8 +141,8 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class LauncherIconOption(val aliasSuffix: String?, val label: String) {
-    DEFAULT(null, "Classic White"),
+private enum class LauncherIconOption(val aliasSuffix: String, val label: String) {
+    DEFAULT(".MainActivityDefault", "Classic White"),
     AMOLED(".MainActivityAmoled", "Pure Black"),
     EMERALD(".MainActivityEmerald", "Graphite"),
     NEON(".MainActivityNeon", "Silver"),
@@ -966,8 +966,7 @@ private fun currentLauncherIcon(context: Context): LauncherIconOption {
     val pm = context.packageManager
     val pkg = context.packageName
     return LauncherIconOption.entries.firstOrNull { option ->
-        val suffix = option.aliasSuffix ?: return@firstOrNull false
-        pm.getComponentEnabledSetting(ComponentName(pkg, "com.spotify.clone$suffix")) ==
+        pm.getComponentEnabledSetting(ComponentName(pkg, "com.spotify.clone${option.aliasSuffix}")) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
     } ?: LauncherIconOption.DEFAULT
 }
@@ -980,15 +979,15 @@ private fun currentAppLanguageTag(context: Context): String =
 private fun applyLauncherIcon(context: Context, selected: LauncherIconOption) {
     val pm = context.packageManager
     val pkg = context.packageName
+    // Never disable MainActivity itself; it targets all aliases and handles deep links/widgets.
     pm.setComponentEnabledSetting(
         ComponentName(pkg, "com.spotify.clone.MainActivity"),
-        if (selected == LauncherIconOption.DEFAULT) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
         PackageManager.DONT_KILL_APP,
     )
     LauncherIconOption.entries.forEach { option ->
-        val suffix = option.aliasSuffix ?: return@forEach
         pm.setComponentEnabledSetting(
-            ComponentName(pkg, "com.spotify.clone$suffix"),
+            ComponentName(pkg, "com.spotify.clone${option.aliasSuffix}"),
             if (selected == option) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
             PackageManager.DONT_KILL_APP,
         )

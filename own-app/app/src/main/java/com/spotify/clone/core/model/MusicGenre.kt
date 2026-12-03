@@ -39,7 +39,7 @@ enum class MusicGenre(
         shortLabel = "Melodies",
         searchQueries = listOf("telugu melodies", "romantic hits", "arijit singh love songs", "sid sriram melodies"),
         keywords = listOf(
-            "melod", "romance", "romantic", "love", "inthandham", "samayama", "chuttamalle",
+            "melody", "melodies", "melodic", "romance", "romantic", "love", "inthandham", "samayama", "chuttamalle",
             "samajavaragamana", "inkem", "kesariya", "tum hi ho", "apna bana le", "tera ban",
             "sid sriram", "shreya ghoshal", "arijit singh", "hesham", "prema", "kaadhal",
             "munbe vaa", "darshana", "vaseegara", "belageddu", "apsara aali", "tamally maak"
@@ -51,10 +51,10 @@ enum class MusicGenre(
         shortLabel = "Mass Beats",
         searchQueries = listOf("telugu mass beats", "indian dance hits", "party anthems"),
         keywords = listOf(
-            "mass", "dance", "party", "anthem", "item", "fear song", "daavudi", "ayudha",
+            "mass", "dance", "party", "anthem", "fear song", "daavudi", "ayudha",
             "kurchi", "dum masala", "pushpa pushpa", "kissik", "peelings", "naatu",
             "bhairava", "ta takkara", "dhoom", "rowdy", "butta bomma", "ramuloo",
-            "zingaat", "illuminati", "tauba tauba", "lover", "chaleya", "hukum", "lollypop"
+            "zingaat", "illuminati", "tauba tauba", "chaleya", "hukum", "lollypop", "mi gente"
         )
     ),
     GLOBAL_POP(
@@ -99,7 +99,7 @@ enum class MusicGenre(
         shortLabel = "Rock",
         searchQueries = listOf("rock alternative hits", "coldplay imagine dragons", "indie rock"),
         keywords = listOf(
-            "rock", "alternative", "metal", "punk", "coldplay", "imagine dragons",
+            "rock", "alternative", "metal", "punk rock", "pop punk", "post-punk", "coldplay", "imagine dragons",
             "linkin park", "arctic monkeys", "nirvana", "queen", "radiohead",
             "metallica", "kenshi yonezu", "ado", "bohemian rhapsody", "believer"
         )
@@ -175,53 +175,134 @@ enum class MusicGenre(
 
     fun matchesTrack(track: Track): Boolean {
         if (this == ALL) return true
-        val declared = track.genre.trim().lowercase(Locale.ROOT)
-        if (declared.isNotBlank() && declared != "all" && declared != "music") {
-            if (declared == id || declared == displayNameLower ||
-                declared == shortLabelLower
-            ) {
-                return true
-            }
-            if (keywords.any { declared.contains(it) }) return true
+        val declaredGenre = resolveDeclaredGenre(track.genre)
+        if (declaredGenre != null) {
+            if (declaredGenre == this) return true
+            if (!isCompatibleGenrePair(declaredGenre, this)) return false
+            val haystack = "${track.title} ${track.artistName} ${track.albumName}".lowercase(Locale.ROOT)
+            return keywords.any { containsWholeTerm(haystack, it) }
         }
         val haystack = "${track.title} ${track.artistName} ${track.albumName}".lowercase(Locale.ROOT)
-        return keywords.any { haystack.contains(it) } || inferGenre(track) == this
+        return keywords.any { containsWholeTerm(haystack, it) } || inferGenre(track) == this
     }
 
     companion object {
         val selectableGenres: List<MusicGenre> = entries.filter { it != ALL }
 
+        private val EXPLICIT_TAG_ALIASES: Map<String, MusicGenre> = mapOf(
+            "tollywood" to TOL_TELUGU,
+            "telugu" to TOL_TELUGU,
+            "kollywood" to TOL_TELUGU,
+            "tamil" to TOL_TELUGU,
+            "melody" to MELODIES,
+            "melodies" to MELODIES,
+            "romance" to MELODIES,
+            "romantic" to MELODIES,
+            "mass" to MASS_BEATS,
+            "mass beats" to MASS_BEATS,
+            "dance" to MASS_BEATS,
+            "party" to MASS_BEATS,
+            "pop" to GLOBAL_POP,
+            "global pop" to GLOBAL_POP,
+            "k-pop" to GLOBAL_POP,
+            "kpop" to GLOBAL_POP,
+            "latin" to GLOBAL_POP,
+            "hip hop" to HIP_HOP,
+            "hip-hop" to HIP_HOP,
+            "hiphop" to HIP_HOP,
+            "rap" to HIP_HOP,
+            "trap" to HIP_HOP,
+            "edm" to ELECTRONIC,
+            "electronic" to ELECTRONIC,
+            "house" to ELECTRONIC,
+            "techno" to ELECTRONIC,
+            "dance / edm" to ELECTRONIC,
+            "rock" to ROCK,
+            "alternative" to ROCK,
+            "metal" to ROCK,
+            "hindi" to BOLLYWOOD,
+            "bollywood" to BOLLYWOOD,
+            "lofi" to LO_FI,
+            "lo-fi" to LO_FI,
+            "chill" to LO_FI,
+            "chill & lo-fi" to LO_FI,
+            "ambient" to LO_FI,
+            "indie" to INDIE,
+            "acoustic" to INDIE,
+            "folk" to INDIE,
+            "classical" to DEVOTIONAL,
+            "devotional" to DEVOTIONAL,
+            "carnatic" to DEVOTIONAL
+        )
+
+        fun resolveDeclaredGenre(rawTag: String?): MusicGenre? {
+            val declared = rawTag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (declared.isBlank() || declared == "all" || declared == "music") return null
+            EXPLICIT_TAG_ALIASES[declared]?.let { return it }
+            selectableGenres.firstOrNull { g ->
+                declared == g.id || declared == g.shortLabelLower || declared == g.displayNameLower
+            }?.let { return it }
+            // Check exact boundary match against genre labels/ids before substring matching
+            selectableGenres.firstOrNull { g ->
+                containsWholeTerm(declared, g.shortLabelLower) || containsWholeTerm(declared, g.id)
+            }?.let { return it }
+            return EXPLICIT_TAG_ALIASES.entries
+                .firstOrNull { (alias, _) -> containsWholeTerm(declared, alias) }
+                ?.value
+        }
+
+        private fun isCompatibleGenrePair(a: MusicGenre, b: MusicGenre): Boolean =
+            b in a.neighborGenres() || a in b.neighborGenres()
+
+        internal fun containsWholeTerm(haystack: String, term: String): Boolean {
+            if (term.isBlank() || haystack.length < term.length) return false
+            var fromIndex = 0
+            while (fromIndex <= haystack.length - term.length) {
+                val idx = haystack.indexOf(term, startIndex = fromIndex)
+                if (idx < 0) return false
+                val beforeOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+                val afterIdx = idx + term.length
+                val afterOk = afterIdx >= haystack.length || !haystack[afterIdx].isLetterOrDigit()
+                if (beforeOk && afterOk) return true
+                fromIndex = idx + 1
+            }
+            return false
+        }
+
         fun fromId(id: String?): MusicGenre {
             if (id.isNullOrBlank()) return ALL
+            val trimmed = id.trim()
             return entries.find {
-                it.id.equals(id, ignoreCase = true) ||
-                    it.displayName.equals(id, ignoreCase = true) ||
-                    it.shortLabel.equals(id, ignoreCase = true)
-            } ?: ALL
+                it.id.equals(trimmed, ignoreCase = true) ||
+                    it.displayName.equals(trimmed, ignoreCase = true) ||
+                    it.shortLabel.equals(trimmed, ignoreCase = true)
+            } ?: resolveDeclaredGenre(trimmed) ?: ALL
         }
 
         /**
          * Infers the strongest matching genre from explicit tag + track metadata.
+         * Uses whole-term boundary matching so short tokens like "kk", "rap", "pop"
+         * never trigger false substring collisions.
          */
         fun inferGenre(track: Track): MusicGenre {
-            val declared = track.genre.trim().lowercase(Locale.ROOT)
-            if (declared.isNotBlank() && declared != "all" && declared != "music") {
-                selectableGenres.firstOrNull { g ->
-                    declared == g.id ||
-                        declared == g.shortLabelLower ||
-                        declared.contains(g.shortLabelLower)
-                }?.let { return it }
-            }
+            resolveDeclaredGenre(track.genre)?.let { return it }
 
-            val haystack = "${track.title} ${track.artistName} ${track.albumName} $declared"
-                .lowercase(Locale.ROOT)
+            val titleAlbum = "${track.title} ${track.albumName}".lowercase(Locale.ROOT)
+            val artist = track.artistName.lowercase(Locale.ROOT)
+            val declared = track.genre.trim().lowercase(Locale.ROOT)
 
             var bestGenre = GLOBAL_POP
             var bestScore = 0
             for (genre in selectableGenres) {
-                val hits = genre.keywords.count { haystack.contains(it) }
-                if (hits > bestScore) {
-                    bestScore = hits
+                var score = 0
+                for (kw in genre.keywords) {
+                    if (containsWholeTerm(artist, kw)) score += 2
+                    else if (containsWholeTerm(titleAlbum, kw) || (declared.isNotBlank() && containsWholeTerm(declared, kw))) {
+                        score += 1
+                    }
+                }
+                if (score > bestScore) {
+                    bestScore = score
                     bestGenre = genre
                 }
             }

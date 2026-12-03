@@ -103,6 +103,7 @@ import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.MusicController
 import com.spotify.clone.core.profile.PrismAvatarOption
 import com.spotify.clone.core.profile.UserProfileManager
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.feed.FeedBuilders
 import com.spotify.clone.ui.common.adaptiveContentWidth
 import com.spotify.clone.ui.common.rememberAmbientAnimationsAllowed
@@ -187,6 +188,8 @@ fun HomeScreen(
     var selectedTrackForOptions by remember { mutableStateOf<Track?>(null) }
     var showAiDjSheet by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(HomeFilter.ALL) }
+    var activeHomeArtistFilter by remember { mutableStateOf<String?>(null) }
+    val followedArtists by UserProfileManager.favoriteArtists.collectAsState()
     val listState = rememberLazyListState()
     val isScrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
@@ -655,35 +658,38 @@ fun HomeScreen(
                                             }
                                         }
 
-                                        "new_releases" -> if (state.newAlbums.isNotEmpty()) {
-                                            item(key = "sec_new_albums", contentType = "new_albums") {
-                                                Column(
-                                                    Modifier.animateItem().echoStaggeredEntrance(5),
-                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
-                                                ) {
-                                                    EchoShelfHeader(title = "New releases")
-                                                    ShelfRow {
-                                                        items(state.newAlbums.take(12), key = { "album_${it.id}" }) { album ->
-                                                            EchoShelfCard(
-                                                                title = album.name,
-                                                                subtitle = album.ownerName.ifBlank { "Album" },
-                                                                artworkUrl = album.coverArtUrl,
-                                                                onClick = { onPlaylistClick(album.id) },
-                                                            )
+                                        "new_releases" -> {
+                                            if (state.newAlbums.isNotEmpty()) {
+                                                item(key = "sec_new_albums", contentType = "new_albums") {
+                                                    Column(
+                                                        Modifier.animateItem().echoStaggeredEntrance(5),
+                                                        verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                    ) {
+                                                        EchoShelfHeader(title = "New releases")
+                                                        ShelfRow {
+                                                            items(state.newAlbums.take(12), key = { "album_${it.id}" }) { album ->
+                                                                EchoShelfCard(
+                                                                    title = album.name,
+                                                                    subtitle = album.ownerName.ifBlank { "Album" },
+                                                                    artworkUrl = album.coverArtUrl,
+                                                                    onClick = { onPlaylistClick(album.id) },
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        } else if (state.newSongsToday.isNotEmpty()) {
-                                            item(key = "sec_new_songs", contentType = "new_songs") {
-                                                TrackShelf(
-                                                    title = "New releases",
-                                                    tracks = state.newSongsToday.take(12),
-                                                    keyPrefix = "new",
-                                                    onPlay = { viewModel.dispatch(HomeEvent.PlayTrack(it, state.newSongsToday)) },
-                                                    onMore = { selectedTrackForOptions = it },
-                                                    modifier = Modifier.animateItem().echoStaggeredEntrance(5),
-                                                )
+                                            if (state.newSongsToday.isNotEmpty()) {
+                                                item(key = "sec_new_songs", contentType = "new_songs") {
+                                                    TrackShelf(
+                                                        title = if (state.newAlbums.isNotEmpty()) "New release songs" else "New releases",
+                                                        tracks = state.newSongsToday.take(12),
+                                                        keyPrefix = "new",
+                                                        onPlay = { viewModel.dispatch(HomeEvent.PlayTrack(it, state.newSongsToday)) },
+                                                        onMore = { selectedTrackForOptions = it },
+                                                        modifier = Modifier.animateItem().echoStaggeredEntrance(5),
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -706,22 +712,91 @@ fun HomeScreen(
                                             }
                                         }
 
-                                        "favorite_artists" -> if (state.artists.isNotEmpty()) {
-                                            item(key = "sec_artists", contentType = "artists") {
-                                                Column(
-                                                    Modifier.animateItem().echoStaggeredEntrance(5),
-                                                    verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
-                                                ) {
-                                                    EchoShelfHeader(title = "Your artists", onClick = onOpenDiscover)
-                                                    ShelfRow {
-                                                        items(state.artists, key = { "artist_${it.id}" }) { artist ->
-                                                            EchoShelfCard(
-                                                                title = artist.name,
-                                                                subtitle = null,
-                                                                artworkUrl = artist.avatarUrl,
-                                                                shape = EchoShelfShape.Circle,
-                                                                onClick = { onArtistClick(artist.name) },
-                                                            )
+                                        "favorite_artists" -> {
+                                            if (state.artists.isNotEmpty()) {
+                                                item(key = "sec_artists", contentType = "artists") {
+                                                    Column(
+                                                        Modifier.animateItem().echoStaggeredEntrance(5),
+                                                        verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                    ) {
+                                                        EchoShelfHeader(title = "Your artists", onClick = onOpenDiscover)
+                                                        ShelfRow {
+                                                            items(state.artists, key = { "artist_${it.id}" }) { artist ->
+                                                                EchoShelfCard(
+                                                                    title = artist.name,
+                                                                    subtitle = null,
+                                                                    artworkUrl = artist.avatarUrl,
+                                                                    shape = EchoShelfShape.Circle,
+                                                                    onClick = { onArtistClick(artist.name) },
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (state.selectedArtistTracks.isNotEmpty()) {
+                                                item(key = "sec_selected_artist_songs", contentType = "selected_artist_songs") {
+                                                    val artistChips = remember(followedArtists, state.selectedArtistTracks) {
+                                                        val fromTracks = state.selectedArtistTracks
+                                                            .map { EchoRecommendationEngine.primaryArtistOf(it.artistName) }
+                                                            .filter { it.isNotBlank() }
+                                                        (followedArtists.toList() + fromTracks)
+                                                            .distinctBy { it.lowercase() }
+                                                            .filter { chipName ->
+                                                                state.selectedArtistTracks.any { tr ->
+                                                                    EchoRecommendationEngine.matchesSelectedArtist(tr, setOf(chipName))
+                                                                }
+                                                            }
+                                                            .take(8)
+                                                    }
+                                                    val validFilter = activeHomeArtistFilter?.takeIf { filter ->
+                                                        artistChips.any { it.equals(filter, ignoreCase = true) }
+                                                    }
+                                                    val visibleTracks = remember(state.selectedArtistTracks, validFilter) {
+                                                        if (validFilter == null) state.selectedArtistTracks
+                                                        else state.selectedArtistTracks.filter {
+                                                            EchoRecommendationEngine.matchesSelectedArtist(it, setOf(validFilter))
+                                                        }
+                                                    }
+                                                    Column(
+                                                        Modifier.animateItem().echoStaggeredEntrance(5),
+                                                        verticalArrangement = Arrangement.spacedBy(s.sectionHeaderGap),
+                                                    ) {
+                                                        EchoShelfHeader(title = "From your artists")
+                                                        if (artistChips.size > 1) {
+                                                            Row(
+                                                                Modifier
+                                                                    .fillMaxWidth()
+                                                                    .horizontalScroll(rememberScrollState())
+                                                                    .padding(horizontal = s.screenMargin),
+                                                                horizontalArrangement = Arrangement.spacedBy(s.s2),
+                                                            ) {
+                                                                EchoChip(
+                                                                    text = "All",
+                                                                    selected = validFilter == null,
+                                                                    onClick = { activeHomeArtistFilter = null },
+                                                                )
+                                                                artistChips.forEach { chipArtist ->
+                                                                    EchoChip(
+                                                                        text = chipArtist,
+                                                                        selected = validFilter.equals(chipArtist, ignoreCase = true),
+                                                                        onClick = {
+                                                                            activeHomeArtistFilter = if (validFilter.equals(chipArtist, ignoreCase = true)) null else chipArtist
+                                                                        },
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        ShelfRow {
+                                                            items(visibleTracks, key = { "art_song_${it.id}" }) { track ->
+                                                                EchoShelfCard(
+                                                                    title = track.title,
+                                                                    subtitle = track.artistName,
+                                                                    artworkUrl = track.coverArtUrl,
+                                                                    onClick = { viewModel.dispatch(HomeEvent.PlayTrack(track, visibleTracks)) },
+                                                                    onLongClick = { selectedTrackForOptions = track },
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }

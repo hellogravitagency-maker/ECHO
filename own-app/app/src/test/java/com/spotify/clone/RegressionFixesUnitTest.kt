@@ -12,6 +12,7 @@ import com.spotify.clone.core.recommendation.TimeOfDayBucket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -385,5 +386,34 @@ class RegressionFixesUnitTest {
         sm.resetDefaults()
         assertEquals(0, sm.crossfadeSeconds.value)
         assertTrue(sm.audioNormalization.value)
+    }
+
+    @Test
+    fun mmrRerank_handlesNaNScoresWithoutCrashing() {
+        val scores = doubleArrayOf(Double.NaN, 0.8, 0.4)
+        val groups = intArrayOf(1, 2, 3)
+        val vecs = arrayOf<FloatArray?>(null, null, null)
+        val ranked = com.spotify.clone.core.recommendation.model.Mmr.rerank(
+            scores = scores,
+            groups = groups,
+            vecs = vecs,
+            k = 3,
+            lambda = 0.7
+        )
+        assertEquals(3, ranked.size)
+        assertEquals(setOf(0, 1, 2), ranked.toSet())
+    }
+
+    @Test
+    fun lrcParser_stripsUtf8BomAndParsesTimestamp() {
+        val parsed = com.spotify.clone.core.lyrics.LrcParser.parse("\uFEFF[00:01.50]Hello World")
+        assertEquals(1, parsed.lines.size)
+        assertEquals(1500L, parsed.lines[0].timestampMs)
+        assertEquals("Hello World", parsed.lines[0].words)
+    }
+
+    @Test
+    fun networkSecurity_blocksUntrustedHttpUrl() {
+        assertNull(com.spotify.clone.core.data.NetworkSecurity.enforceHttpsOrUpgradeKnownCdn("http://untrusted.example.com/test"))
     }
 }

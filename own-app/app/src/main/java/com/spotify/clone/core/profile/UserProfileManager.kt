@@ -34,6 +34,7 @@ object UserProfileManager {
     private const val KEY_ONBOARDING_DONE = "onboarding_completed"
     private const val KEY_LANGUAGES = "preferred_languages"
     private const val KEY_GENRES = "preferred_genres"
+    private const val KEY_MOODS = "preferred_moods"
     private const val KEY_ARTISTS = "favorite_artists"
     private const val KEY_SONGS = "favorite_songs"
     private const val DEFAULT_FALLBACK = "Listener"
@@ -56,6 +57,9 @@ object UserProfileManager {
     private val _preferredGenres = MutableStateFlow<Set<String>>(emptySet())
     val preferredGenres: StateFlow<Set<String>> = _preferredGenres.asStateFlow()
 
+    private val _preferredMoods = MutableStateFlow<Set<String>>(emptySet())
+    val preferredMoods: StateFlow<Set<String>> = _preferredMoods.asStateFlow()
+
     private val _favoriteArtists = MutableStateFlow<Set<String>>(emptySet())
     val favoriteArtists: StateFlow<Set<String>> = _favoriteArtists.asStateFlow()
 
@@ -71,7 +75,10 @@ object UserProfileManager {
     }
 
     @Synchronized
-    fun reload() {
+    fun reload(context: Context? = null) {
+        if (prefs == null && context != null) {
+            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
         loadFromPrefs()
     }
 
@@ -83,6 +90,7 @@ object UserProfileManager {
         _hasCompletedOnboarding.value = p.getBoolean(KEY_ONBOARDING_DONE, false)
         _preferredLanguages.value = p.getStringSet(KEY_LANGUAGES, emptySet())?.toSet() ?: emptySet()
         _preferredGenres.value = p.getStringSet(KEY_GENRES, emptySet())?.toSet() ?: emptySet()
+        _preferredMoods.value = p.getStringSet(KEY_MOODS, emptySet())?.toSet() ?: emptySet()
         _favoriteArtists.value = p.getStringSet(KEY_ARTISTS, emptySet())?.toSet() ?: emptySet()
         _favoriteSongIds.value = p.getStringSet(KEY_SONGS, emptySet())?.toSet() ?: emptySet()
     }
@@ -94,6 +102,7 @@ object UserProfileManager {
         _hasCompletedOnboarding.value = false
         _preferredLanguages.value = emptySet()
         _preferredGenres.value = emptySet()
+        _preferredMoods.value = emptySet()
         _favoriteArtists.value = emptySet()
         _favoriteSongIds.value = emptySet()
         prefs?.edit()?.clear()?.apply()
@@ -111,17 +120,20 @@ object UserProfileManager {
         prefs?.edit()?.putString(KEY_AVATAR_ID, id)?.apply()
     }
 
+    @JvmOverloads
     fun completeOnboarding(
         name: String,
         avatarId: String,
         languages: Set<String>,
         genreIds: Set<String>,
         artists: Set<String>,
-        songs: Set<String> = emptySet()
+        songs: Set<String> = emptySet(),
+        moodIds: Set<String> = emptySet()
     ) {
         val finalName = name.trim().ifBlank { DEFAULT_FALLBACK }
         val cleanLangs = languages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val cleanGenres = genreIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val cleanMoods = moodIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val cleanArtists = artists.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val cleanSongs = songs.map { it.trim() }.filter { it.isNotBlank() }.toSet()
 
@@ -129,6 +141,7 @@ object UserProfileManager {
         _avatarId.value = avatarId
         _preferredLanguages.value = cleanLangs
         _preferredGenres.value = cleanGenres
+        _preferredMoods.value = cleanMoods
         _favoriteArtists.value = cleanArtists
         _favoriteSongIds.value = cleanSongs
         _hasCompletedOnboarding.value = true
@@ -139,10 +152,17 @@ object UserProfileManager {
             ?.putBoolean(KEY_ONBOARDING_DONE, true)
             ?.putStringSet(KEY_LANGUAGES, cleanLangs)
             ?.putStringSet(KEY_GENRES, cleanGenres)
+            ?.putStringSet(KEY_MOODS, cleanMoods)
             ?.putStringSet(KEY_ARTISTS, cleanArtists)
             ?.putStringSet(KEY_SONGS, cleanSongs)
             ?.apply()
         EchoTelemetryManager.getInstanceIfInitialized()?.onProfileUpdated()
+    }
+
+    fun setPreferredMoods(moodIds: Set<String>) {
+        val clean = moodIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        _preferredMoods.value = clean
+        prefs?.edit()?.putStringSet(KEY_MOODS, clean)?.apply()
     }
 
     fun resetOnboarding() {

@@ -91,11 +91,24 @@ class ClarityProcessor : BaseAudioProcessor() {
     private val _wetDry = MutableStateFlow(DspPreferences.clarityWetDry.value)
     val wetDry: StateFlow<Float> = _wetDry.asStateFlow()
 
-    @Volatile
-    private var filterChain: Array<BiquadCoefficients> = emptyArray()
+    private data class ChainSnapshot(
+        val filterChain: Array<BiquadCoefficients>,
+        val crossfeedMix: Double,
+        val crossfeedLpAlpha: Double,
+        val limiterAttackCoeff: Double,
+        val limiterReleaseCoeff: Double,
+        val vocalBassLpAlpha: Double
+    )
 
     @Volatile
-    private var crossfeedMix: Double = 0.12
+    private var chainSnapshot: ChainSnapshot = ChainSnapshot(
+        filterChain = emptyArray(),
+        crossfeedMix = 0.12,
+        crossfeedLpAlpha = 0.15,
+        limiterAttackCoeff = 0.0,
+        limiterReleaseCoeff = 0.0,
+        vocalBassLpAlpha = 0.02
+    )
 
     private var sampleRate: Int = 48_000
     private var channelCount: Int = 2
@@ -106,7 +119,6 @@ class ClarityProcessor : BaseAudioProcessor() {
 
     // Crossfeed low-pass state (1-pole) per channel
     private var crossfeedLpState: DoubleArray = DoubleArray(2)
-    private var crossfeedLpAlpha: Double = 0.15
 
     // DC Blocker state per channel
     private var dcPrevIn: DoubleArray = DoubleArray(2)
@@ -114,12 +126,9 @@ class ClarityProcessor : BaseAudioProcessor() {
 
     // Peak limiter envelope
     private var limiterGain: Double = 1.0
-    private var limiterAttackCoeff: Double = 0.0
-    private var limiterReleaseCoeff: Double = 0.0
 
     // Karaoke mid-side vocal cancellation (~160 Hz bass retention LP state)
     private var vocalBassLpMid: Double = 0.0
-    private var vocalBassLpAlpha: Double = 0.02
 
     // Preallocated scratch buffers to avoid allocations on the audio thread
     private var dryScratch: DoubleArray = DoubleArray(2)
@@ -176,7 +185,7 @@ class ClarityProcessor : BaseAudioProcessor() {
     private fun rebuildChain() {
         val sr = sampleRate.coerceAtLeast(8000)
         val p = _preset.value
-        filterChain = arrayOf(
+        val chain = arrayOf(
             // 1. Sub-bass High-Pass
             BiquadCoefficients.fromBand(
                 ParametricBand("c_hp", FilterType.HIGH_PASS, p.subBassHpHz, 0f, 0.707f), sr
@@ -202,18 +211,18 @@ class ClarityProcessor : BaseAudioProcessor() {
                 ParametricBand("c_air", FilterType.HIGH_SHELF, 12_000f, p.airShelfDb, 0.707f), sr
             )
         )
-        crossfeedMix = p.crossfeedAmount.toDouble()
         // ~700 Hz 1-pole LP for natural ITD/ILD crossfeed
         val dt = 1.0 / sr
         val rc = 1.0 / (2.0 * PI * 700.0)
-        crossfeedLpAlpha = dt / (rc + dt)
-
-        // Peak limiter time constants (0.5ms attack, 60ms release)
-        limiterAttackCoeff = exp(-1.0 / (0.0005 * sr))
-        limiterReleaseCoeff = exp(-1.0 / (0.060 * sr))
-
         val bassRc = 1.0 / (2.0 * PI * 165.0)
-        vocalBassLpAlpha = dt / (bassRc + dt)
+        chainSnapshot = ChainSnapshot(
+            filterChain = chain,
+            crossfeedMix = p.crossfeedAmount.toDouble(),
+            crossfeedLpAlpha = dt / (rc + dt),
+            limiterAttackCoeff = exp(-1.0 / (0.0005 * sr)),
+            limiterReleaseCoeff = exp(-1.0 / (0.060 * sr)),
+            vocalBassLpAlpha = dt / (bassRc + dt)
+        )
     }
 
     @Synchronized
@@ -259,7 +268,13 @@ class ClarityProcessor : BaseAudioProcessor() {
 
         val wet = if (clarityOn) _wetDry.value.toDouble() else 0.0
         val dry = 1.0 - wet
-        val chain = filterChain
+        val snap = chainSnapshot
+        val chain = snap.filterChain
+        val cMix = snap.crossfeedMix
+        val cLpAlpha = snap.crossfeedLpAlpha
+        val lAttack = snap.limiterAttackCoeff
+        val lRelease = snap.limiterReleaseCoeff
+        val vBassAlpha = snap.vocalBassLpAlpha
         val chCount = channelCount.coerceAtLeast(1)
         val isStereo = chCount == 2
         val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
@@ -295,13 +310,13 @@ class ClarityProcessor : BaseAudioProcessor() {
             }
 
             // 7. Crossfeed (stereo)
-            if (clarityOn && isStereo && crossfeedMix > 0.0) {
+            if (clarityOn && isStereo && cMix > 0.0) {
                 val l = wetSamples[0]
                 val r = wetSamples[1]
-                crossfeedLpState[0] += crossfeedLpAlpha * (r - crossfeedLpState[0])
-                crossfeedLpState[1] += crossfeedLpAlpha * (l - crossfeedLpState[1])
-                wetSamples[0] = l * (1.0 - crossfeedMix * 0.5) + crossfeedLpState[0] * crossfeedMix
-                wetSamples[1] = r * (1.0 - crossfeedMix * 0.5) + crossfeedLpState[1] * crossfeedMix
+                crossfeedLpState[0] += cLpAlpha * (r - crossfeedLpState[0])
+                crossfeedLpState[1] += cLpAlpha * (l - crossfeedLpState[1])
+                wetSamples[0] = l * (1.0 - cMix * 0.5) + crossfeedLpState[0] * cMix
+                wetSamples[1] = r * (1.0 - cMix * 0.5) + crossfeedLpState[1] * cMix
             }
 
             // 8. DC Blocker + Wet/Dry blend
@@ -326,7 +341,7 @@ class ClarityProcessor : BaseAudioProcessor() {
                 val r = wetSamples[1]
                 val mid = (l + r) * 0.5
                 val side = (l - r) * 0.5
-                vocalBassLpMid += vocalBassLpAlpha * (mid - vocalBassLpMid)
+                vocalBassLpMid += vBassAlpha * (mid - vocalBassLpMid)
                 val midHigh = mid - vocalBassLpMid
                 val attenuatedMid = vocalBassLpMid + midHigh * vocalVolume
                 val outL = attenuatedMid + side
@@ -339,9 +354,9 @@ class ClarityProcessor : BaseAudioProcessor() {
             // 9. Peak Limiter
             val desiredGain = if (framePeak > ceiling) ceiling / framePeak else 1.0
             limiterGain = if (desiredGain < limiterGain) {
-                limiterAttackCoeff * limiterGain + (1.0 - limiterAttackCoeff) * desiredGain
+                lAttack * limiterGain + (1.0 - lAttack) * desiredGain
             } else {
-                limiterReleaseCoeff * limiterGain + (1.0 - limiterReleaseCoeff) * desiredGain
+                lRelease * limiterGain + (1.0 - lRelease) * desiredGain
             }
 
             for (ch in 0 until chCount) {

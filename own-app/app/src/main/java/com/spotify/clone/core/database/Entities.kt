@@ -36,6 +36,10 @@ data class TrackEntity(
      * [likedAt] and any genre/year/language the caller did not have at hand).
      */
     fun mergedWith(existing: TrackEntity?, nowMs: Long = System.currentTimeMillis()): TrackEntity = copy(
+        albumName = albumName.ifBlank { existing?.albumName.orEmpty() },
+        coverArtUrl = coverArtUrl.ifBlank { existing?.coverArtUrl.orEmpty() },
+        durationMs = if (durationMs > 0L) durationMs else (existing?.durationMs ?: 0L),
+        mediaUri = mediaUri.ifBlank { existing?.mediaUri.orEmpty() },
         likedAt = when {
             !isFavorite -> 0L
             likedAt > 0L -> likedAt

@@ -172,7 +172,7 @@ object LyricsRepository {
     /** Plain lyrics: one line per text row, section headers like `[Chorus]` dropped, timestamp -1. */
     fun parsePlainLyrics(plainLyrics: String): List<LyricLine> =
         plainLyrics.split("\r\n", "\n", "\r")
-            .map { it.trim().trimStart('﻿') }
+            .map { it.trim().trimStart('\uFEFF') }
             .filter { it.isNotBlank() && !it.startsWith("[") }
             .map { LyricLine(-1L, it) }
 
@@ -308,7 +308,7 @@ object LyricsRepository {
                 conn = openGet(url, 5000, 6000)
                 when (conn.responseCode) {
                     200 -> {
-                        val item = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
+                        val item = JSONObject(conn.inputStream.use { NetworkSecurity.readBoundedText(it) })
                         toFound(track, durationMs, listOf(item))?.let { return it }
                     }
                     404 -> Unit
@@ -334,7 +334,7 @@ object LyricsRepository {
                     c = openGet("https://lrclib.net/api/search?$q", 6000, 7000)
                     when (c.responseCode) {
                         200 -> {
-                            val array = JSONArray(NetworkSecurity.readBoundedText(c.inputStream))
+                            val array = JSONArray(c.inputStream.use { NetworkSecurity.readBoundedText(it) })
                             val items = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
                             toFound(track, durationMs, items)?.let { return it }
                         }
@@ -403,7 +403,7 @@ object LyricsRepository {
                     setRequestProperty("User-Agent", SAAVN_USER_AGENT)
                 }
                 if (conn.responseCode != 200) return ProviderOutcome.Failed("HTTP ${conn.responseCode}")
-                val json = JSONObject(NetworkSecurity.readBoundedText(conn.inputStream))
+                val json = JSONObject(conn.inputStream.use { NetworkSecurity.readBoundedText(it) })
                 val raw = json.safeOptString("lyrics")
                 if (raw.isBlank()) return ProviderOutcome.NotFound
                 val lines = parsePlainLyrics(Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString())

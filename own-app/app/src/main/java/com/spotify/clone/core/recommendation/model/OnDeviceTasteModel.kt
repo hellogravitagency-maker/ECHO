@@ -1,6 +1,8 @@
 package com.spotify.clone.core.recommendation.model
 
+import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -312,6 +314,12 @@ class OnDeviceTasteModel(
         val explore = req.explore
         val seed = if (c.seed != 0L) c.seed else DEFAULT_SEED
         val armBonus = HashMap<String, Float>()
+        val prefArtistKeys = c.preferredArtists.mapTo(HashSet()) { TrackKey.artist(it) }.filterTo(HashSet()) { it.isNotBlank() }
+        val prefGenres = c.preferredGenres.filterTo(HashSet()) { it != MusicGenre.ALL }
+        val prefMoods = c.preferredMoods
+        val moodGenres = prefMoods.flatMapTo(HashSet()) { it.relatedGenres }
+        val hasLangPrefs = c.preferredLanguages.isNotEmpty()
+        val hasGlobalLang = c.preferredLanguages.any { it.equals("Global", ignoreCase = true) }
 
         val feats = arrayOfNulls<FloatArray>(n)
         val probs = FloatArray(n)
@@ -332,7 +340,34 @@ class OnDeviceTasteModel(
                 }
             }
             bonus[i] = b
-            scores[i] = p + b + (if (infos[i].key in recentKeys) RECENT_PENALTY else 0.0)
+            var prefAdj = 0.0
+            val artistMatched = prefArtistKeys.isNotEmpty() && (
+                infos[i].artistKey in prefArtistKeys ||
+                    WorldOnboardingCatalog.extractArtistTokens(tracks[i].artistName)
+                        .any { TrackKey.artist(it) in prefArtistKeys }
+                )
+            if (artistMatched) prefAdj += 0.36
+            if (prefGenres.isNotEmpty()) {
+                val exactGenre = infos[i].genre in prefGenres || prefGenres.any { it.matchesTrack(tracks[i]) }
+                val neighborGenre = !exactGenre && infos[i].genre.neighborGenres().any { it in prefGenres }
+                prefAdj += when {
+                    exactGenre -> 0.28
+                    neighborGenre -> 0.06
+                    artistMatched -> 0.0
+                    else -> -0.32
+                }
+            }
+            if (prefMoods.isNotEmpty()) {
+                val bestMood = prefMoods.maxOfOrNull { it.matchScore(tracks[i]) } ?: 0f
+                val moodGenreMatch = infos[i].genre in moodGenres || moodGenres.any { it.matchesTrack(tracks[i]) }
+                prefAdj += (bestMood - 0.35) * 0.35 + (if (moodGenreMatch) 0.08 else 0.0)
+            }
+            if (hasLangPrefs && !hasGlobalLang) {
+                val langMatched = WorldOnboardingCatalog.matchesPreferredLanguages(tracks[i], c.preferredLanguages)
+                if (langMatched) prefAdj += 0.30
+                else if (!artistMatched) prefAdj -= 0.48
+            }
+            scores[i] = p + b + prefAdj + (if (infos[i].key in recentKeys) RECENT_PENALTY else 0.0)
         }
 
         // diversity
@@ -346,7 +381,22 @@ class OnDeviceTasteModel(
         val explored = HashSet<Int>()
         if (explore.enabled && explore.epsilon > 0f && n > limit && limit in 5..60) {
             val slots = max(1, (limit * explore.epsilon).roundToInt())
-            insertExplorationSlots(chosen, explored, slots, n, infos, feats, probs, scores, seed, limit)
+            insertExplorationSlots(
+                chosen = chosen,
+                explored = explored,
+                slots = slots,
+                n = n,
+                tracks = tracks,
+                infos = infos,
+                feats = feats,
+                probs = probs,
+                scores = scores,
+                seed = seed,
+                limit = limit,
+                preferredLanguages = c.preferredLanguages,
+                preferredGenres = c.preferredGenres,
+                preferredMoods = c.preferredMoods
+            )
         }
 
         val favByArtist = HashMap<String, Track>()
@@ -387,17 +437,40 @@ class OnDeviceTasteModel(
         explored: MutableSet<Int>,
         slots: Int,
         n: Int,
+        tracks: List<Track>,
         infos: List<TrackInfo>,
         feats: Array<FloatArray?>,
         probs: FloatArray,
         scores: DoubleArray,
         seed: Long,
-        limit: Int
+        limit: Int,
+        preferredLanguages: Set<String>,
+        preferredGenres: Set<MusicGenre>,
+        preferredMoods: Set<MusicMood>
     ) {
         val inResult = HashSet<Int>(chosen)
         val sortedProbs = chosen.map { probs[it] }.sorted()
         val medianP = sortedProbs[sortedProbs.size / 2]
-        val pool = (0 until n).filter { it !in inResult && feats[it]!![RankFeatures.NOVELTY] >= 0.6f && probs[it] >= medianP * 0.8f }
+        val langRestricted = preferredLanguages.isNotEmpty() &&
+            preferredLanguages.none { it.equals("Global", ignoreCase = true) }
+        val activeGenres = preferredGenres.filterTo(HashSet()) { it != MusicGenre.ALL }
+        val rawPool = (0 until n).filter { it !in inResult && feats[it]!![RankFeatures.NOVELTY] >= 0.6f && probs[it] >= medianP * 0.8f }
+        val langPool = if (langRestricted) {
+            rawPool.filter { WorldOnboardingCatalog.matchesPreferredLanguages(tracks[it], preferredLanguages) }
+        } else {
+            rawPool
+        }
+        val pool = when {
+            activeGenres.isNotEmpty() -> langPool.filter { idx ->
+                val g = infos[idx].genre
+                g in activeGenres || activeGenres.any { it.matchesTrack(tracks[idx]) }
+            }
+            preferredMoods.isNotEmpty() -> langPool.filter { idx ->
+                preferredMoods.any { it.matchesTrack(tracks[idx]) }
+            }
+            langRestricted -> langPool.ifEmpty { rawPool }
+            else -> langPool
+        }
         if (pool.isEmpty()) return
         val rng = Random(seed xor 0x5DEECE66DL)
         val avail = pool.toMutableList()
@@ -486,12 +559,14 @@ class OnDeviceTasteModel(
 
     fun genreAffinity(genre: MusicGenre, nowMs: Long): Float = TasteDecay.squash(profile.genreRaw(genre.id, nowMs))
 
-    /** Genres ordered by decayed model preference + history + onboarding priors. */
+    /** Genres ordered by decayed model preference + history + onboarding priors + active moods. */
+    @JvmOverloads
     fun rankedGenres(
         favorites: List<Track>,
         recentlyPlayed: List<Track>,
         onboarded: Set<MusicGenre>,
-        nowMs: Long
+        nowMs: Long,
+        preferredMoods: Set<MusicMood> = emptySet()
     ): List<MusicGenre> {
         val history = HashMap<MusicGenre, Float>()
         for (t in favorites) { val g = TrackFeatures.info(t).genre; history[g] = (history[g] ?: 0f) + 2.0f }
@@ -499,8 +574,11 @@ class OnDeviceTasteModel(
             val g = TrackFeatures.info(t).genre
             history[g] = (history[g] ?: 0f) + 1.5f / (1f + idx * 0.15f)
         }
+        val moodGenres = preferredMoods.flatMapTo(HashSet()) { it.relatedGenres }
+        val onboardBoost = if (history.isEmpty()) 6.0f else 3.2f
         val scored = MusicGenre.selectableGenres.map { g ->
-            g to (profile.genreRaw(g.id, nowMs) + (history[g] ?: 0f) + (if (g in onboarded) 2.2f else 0f))
+            val moodBonus = if (g in moodGenres) 1.5f else 0f
+            g to (profile.genreRaw(g.id, nowMs) + (history[g] ?: 0f) + (if (g in onboarded) onboardBoost else 0f) + moodBonus)
         }
         return scored.sortedByDescending { it.second }.map { it.first }
     }
@@ -510,24 +588,52 @@ class OnDeviceTasteModel(
     // =================================================================================================
 
     /** Onboarding priors: they decay like likes (half-life 120 d) instead of staying forever. */
+    @JvmOverloads
     fun seed(
         artistKeys: Collection<String>,
         genreIds: Collection<String>,
         languageGenreIds: Collection<String>,
         seedTracks: List<Pair<Track, Float>>,
         selectedSongs: List<Track>,
-        nowMs: Long
+        nowMs: Long,
+        resetPriorSeeds: Boolean = false
     ) {
         synchronized(writeLock) {
+            if (resetPriorSeeds) {
+                val keepArtists = artistKeys.mapTo(HashSet()) { it }
+                val keepGenres = genreIds.toSet()
+                if (profile.events == 0) {
+                    profile.artists.clear()
+                    profile.genres.clear()
+                    profile.tracks.clear()
+                } else {
+                    profile.artists.keys.filter { it !in keepArtists }.forEach { k ->
+                        profile.artists[k]?.let { aff ->
+                            if (aff.play <= 0f) profile.artists.remove(k)
+                            else profile.artists[k] = Affinity(aff.play, 0f, aff.atMs)
+                        }
+                    }
+                    profile.genres.keys.filter { it !in keepGenres }.forEach { k ->
+                        profile.genres[k]?.let { aff ->
+                            if (aff.play <= 0f) profile.genres.remove(k)
+                            else profile.genres[k] = Affinity(aff.play, 0f, aff.atMs)
+                        }
+                    }
+                }
+                profile.centroids = emptyList()
+                mixCentroids = emptyList()
+                syncedLiked.clear()
+            }
             for ((t, w) in seedTracks) {
                 val info = TrackFeatures.info(t)
                 profile.updateCentroids(info.vec, w * 4f, nowMs)
                 profile.bumpTrack(info.key, w * 3f, true, false, nowMs)
             }
-            for (a in artistKeys) profile.seedArtist(a, 3.5f, nowMs)
-            for (t in selectedSongs) profile.seedArtist(TrackFeatures.info(t).artistKey, 3.5f, nowMs)
-            for (g in genreIds) if (g.isNotBlank()) profile.seedGenre(g, 3.5f, nowMs)
-            for (g in languageGenreIds) if (g.isNotBlank()) profile.seedGenre(g, 2.5f, nowMs)
+            for (a in artistKeys) profile.seedArtist(a, 4.0f, nowMs)
+            for (t in selectedSongs) profile.seedArtist(TrackFeatures.info(t).artistKey, 4.0f, nowMs)
+            for (g in genreIds) if (g.isNotBlank()) profile.seedGenre(g, 4.0f, nowMs)
+            val langWeight = if (genreIds.isEmpty()) 2.5f else 0.6f
+            for (g in languageGenreIds) if (g.isNotBlank() && g !in genreIds) profile.seedGenre(g, langWeight, nowMs)
             if (selectedSongs.size >= 2) syncLikedLocked(selectedSongs)
         }
         schedulePersist()
@@ -790,13 +896,21 @@ class OnDeviceTasteModel(
             val idxs = members[c]
             if (idxs.size < 3) continue
             val ranked = idxs.sortedByDescending { VecMath.dot(infos[it].vec, cents[c]) }
-            val familiar = ranked.filter { isFamiliar(infos[it], nowMs) }
-            val unheard = ranked.filter { !isFamiliar(infos[it], nowMs) }
+            val dominant = idxs.groupingBy { infos[it].genre }.eachCount().maxByOrNull { it.value }?.key ?: MusicGenre.GLOBAL_POP
+            val sameGenreRanked = ranked.filter { infos[it].genre == dominant || dominant.matchesTrack(tracks[it]) }
+            val cohesiveRanked = if (sameGenreRanked.size >= 3) {
+                sameGenreRanked
+            } else {
+                val neighbors = dominant.neighborGenres().toSet()
+                val neighborRanked = ranked.filter { it !in sameGenreRanked && infos[it].genre in neighbors }
+                (sameGenreRanked + neighborRanked).ifEmpty { ranked }
+            }
+            val familiar = cohesiveRanked.filter { isFamiliar(infos[it], nowMs) }
+            val unheard = cohesiveRanked.filter { !isFamiliar(infos[it], nowMs) }
             val picked = LinkedHashSet<Int>()
             familiar.take(MIX_SIZE * 7 / 10).forEach { picked.add(it) }
             unheard.take(MIX_SIZE - picked.size).forEach { picked.add(it) }
-            for (i in ranked) { if (picked.size >= MIX_SIZE) break; picked.add(i) }
-            val dominant = idxs.groupingBy { infos[it].genre }.eachCount().maxByOrNull { it.value }?.key ?: MusicGenre.GLOBAL_POP
+            for (i in cohesiveRanked) { if (picked.size >= MIX_SIZE) break; picked.add(i) }
             val artistIds = HashMap<String, Int>()
             val spread = ArtistSpread.spread(picked.toList()) { artistIds.getOrPut(infos[it].artistKey) { artistIds.size } }
             out.add(MixCluster(pos + 1, dominant, cents[c], spread.map { tracks[it] }))

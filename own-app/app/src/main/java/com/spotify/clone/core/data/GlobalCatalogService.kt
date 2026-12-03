@@ -134,6 +134,7 @@ class GlobalCatalogService {
                             coverArtUrl = highResCover,
                             durationMs = durationMs,
                             mediaUri = mediaUri,
+                            genre = saavnGenreFromItem(item, moreInfo),
                             isExplicit = item.safeOptString("explicit_content", "0") == "1",
                             releaseYear = year,
                             playCountHint = playCount,
@@ -588,6 +589,8 @@ class GlobalCatalogService {
                             coverArtUrl = songCover,
                             durationMs = duration,
                             mediaUri = if (encUrl.isNotBlank()) "saavn_enc:$encUrl" else "",
+                            genre = saavnGenreFromItem(item, moreInfo).takeUnless { it == "All" }
+                                ?: saavnGenreFromItem(json, json.optJSONObject("more_info")),
                             isExplicit = item.safeOptString("explicit_content", "0") == "1"
                         )
                     )
@@ -917,6 +920,8 @@ class GlobalCatalogService {
                             coverArtUrl = songCover,
                             durationMs = duration,
                             mediaUri = if (encUrl.isNotBlank()) "saavn_enc:$encUrl" else "",
+                            genre = saavnGenreFromItem(item, moreInfo).takeUnless { it == "All" }
+                                ?: saavnGenreFromItem(json, json.optJSONObject("more_info")),
                             isExplicit = item.safeOptString("explicit_content", "0") == "1"
                         )
                     )
@@ -957,6 +962,12 @@ class GlobalCatalogService {
     /**
      * Reads a JSON string while guarding against JSONObject.optString returning literal "null".
      */
+    private fun saavnGenreFromItem(item: JSONObject, moreInfo: JSONObject?): String {
+        val raw = item.safeOptString("language").ifBlank { moreInfo?.safeOptString("language").orEmpty() }
+        if (raw.isBlank()) return "All"
+        return raw.lowercase().replaceFirstChar { it.uppercaseChar() }
+    }
+
     private fun JSONObject.safeOptString(key: String, fallback: String = ""): String {
         if (isNull(key)) return fallback
         val value = optString(key, fallback).trim()

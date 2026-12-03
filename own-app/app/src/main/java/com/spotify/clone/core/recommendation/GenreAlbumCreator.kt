@@ -37,7 +37,7 @@ object GenreAlbumCreator {
         currentTrack: Track? = null,
         recentlyPlayed: List<Track> = emptyList(),
         favorites: List<Track> = emptyList(),
-        fallbackGenre: MusicGenre = MusicGenre.GLOBAL_POP
+        fallbackGenre: MusicGenre = EchoRecommendationEngine.getOnboardedGenres().firstOrNull() ?: MusicGenre.GLOBAL_POP
     ): MusicGenre {
         if (currentTrack != null) {
             val currentInferred = MusicGenre.inferGenre(currentTrack)
@@ -167,40 +167,36 @@ object GenreAlbumCreator {
         // 1. Strict same-genre fill up to targetCap
         val strictTracks = scoreAndDedup { tr ->
             effectiveGenre == MusicGenre.ALL ||
-                effectiveGenre.matchesTrack(tr) ||
-                MusicGenre.inferGenre(tr) == effectiveGenre
+                MusicGenre.inferGenre(tr) == effectiveGenre ||
+                (MusicGenre.resolveDeclaredGenre(tr.genre) == null && effectiveGenre.matchesTrack(tr))
         }
 
-        val combined = if (strictTracks.size >= targetCap || effectiveGenre == MusicGenre.ALL) {
-            strictTracks.take(targetCap)
-        } else {
-            // 2. Extend remaining capacity with neighbor genres (PlaylistExtender widening)
-            val strictKeys = strictTracks.mapTo(HashSet()) {
-                SmartRadioQueue.normalizedSongKey(it.title, it.artistName)
+        val strictHead = strictTracks.take(targetCap).map { tr ->
+            val declared = MusicGenre.resolveDeclaredGenre(tr.genre)
+            when {
+                effectiveGenre == MusicGenre.ALL -> tr
+                declared != null && declared != effectiveGenre -> tr
+                tr.genre.equals(effectiveGenre.shortLabel, ignoreCase = true) -> tr
+                else -> tr.copy(genre = effectiveGenre.shortLabel)
             }
-            val neighborTracks = candidatePool
-                .asSequence()
-                .filter { tr ->
-                    val key = SmartRadioQueue.normalizedSongKey(tr.title, tr.artistName)
-                    key !in strictKeys && key !in skipSongKeys &&
-                        !EchoRecommendationEngine.isDismissed(tr) &&
-                        !EchoRecommendationEngine.isJunkTitle(tr.title) &&
-                        MusicGenre.inferGenre(tr) in neighbors
-                }
-                .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
-                .take(targetCap - strictTracks.size)
-                .toList()
-            strictTracks + neighborTracks
         }
-
-        val stamped = combined.map { tr ->
-            if (tr.genre.equals(effectiveGenre.shortLabel, ignoreCase = true)) tr
-            else tr.copy(genre = effectiveGenre.shortLabel)
-        }
-
-        // score order, with no artist twice in a row when avoidable (BPM/key "harmonize" is not audio based)
         val groups = HashMap<String, Int>()
-        return ArtistSpread.spread(stamped) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
+        val spreadStrict = ArtistSpread.spread(strictHead) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
+
+        if (spreadStrict.size >= targetCap || effectiveGenre == MusicGenre.ALL) {
+            return spreadStrict
+        }
+
+        // 2. Extend remaining capacity with neighbor genres (PlaylistExtender widening), keeping strict tracks first
+        val strictKeys = strictHead.mapTo(HashSet()) {
+            SmartRadioQueue.normalizedSongKey(it.title, it.artistName)
+        }
+        val neighborRaw = scoreAndDedup { tr ->
+            val key = SmartRadioQueue.normalizedSongKey(tr.title, tr.artistName)
+            key !in strictKeys && MusicGenre.inferGenre(tr) in neighbors
+        }.take(targetCap - spreadStrict.size)
+        val spreadNeighbors = ArtistSpread.spread(neighborRaw) { groups.getOrPut(TrackKey.artist(it.artistName)) { groups.size } }
+        return spreadStrict + spreadNeighbors
     }
 
     /**

@@ -38,7 +38,8 @@ object Mmr {
     ): IntArray {
         val n = scores.size
         if (k <= 0 || n == 0) return IntArray(0)
-        val order = (0 until n).sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
+        val safeScores = DoubleArray(n) { i -> scores[i].let { if (it.isFinite()) it else 0.0 } }
+        val order = (0 until n).sortedWith(compareByDescending<Int> { safeScores[it] }.thenBy { it })
         val m = minOf(n, maxPool.coerceAtLeast(1))
         val pool = IntArray(m) { order[it] }
         val want = minOf(k, n)
@@ -46,9 +47,9 @@ object Mmr {
 
         var lo = Double.POSITIVE_INFINITY
         var hi = Double.NEGATIVE_INFINITY
-        for (i in pool) { lo = minOf(lo, scores[i]); hi = maxOf(hi, scores[i]) }
+        for (i in pool) { lo = minOf(lo, safeScores[i]); hi = maxOf(hi, safeScores[i]) }
         val span = hi - lo
-        val norm = DoubleArray(m) { if (span < 1e-12) 1.0 else (scores[pool[it]] - lo) / span }
+        val norm = DoubleArray(m) { if (span < 1e-12) 1.0 else (safeScores[pool[it]] - lo) / span }
 
         val maxSim = DoubleArray(m)
         val taken = BooleanArray(m)
@@ -63,8 +64,9 @@ object Mmr {
                 if (taken[p]) continue
                 val pen = artistPenalty(groupCount[groups[pool[p]]] ?: 0)
                 val v = lam * norm[p] - (1.0 - lam) * maxSim[p] - pen
-                if (v > bestVal) { bestVal = v; best = p }
+                if (v.isFinite() && (best < 0 || v > bestVal)) { bestVal = v; best = p }
             }
+            if (best < 0) break
             taken[best] = true
             val chosen = pool[best]
             out[step] = chosen

@@ -37,13 +37,29 @@ object FeedBuilders {
     private fun usable(pool: List<Track>): List<Track> =
         pool.filter { !EchoRecommendationEngine.isJunkTitle(it.title) && !EchoRecommendationEngine.isDismissed(it) }
 
+    private fun preferredUsable(pool: List<Track>, minResults: Int = 6): List<Track> {
+        val clean = usable(pool)
+        if (clean.isEmpty()) return emptyList()
+        return EchoRecommendationEngine.filterByUserPreferences(clean, minResults = minResults)
+    }
+
     private fun ctx(
         favorites: List<Track>,
         recents: List<Track>,
         seed: Long,
         part: DayPart = DayPart.now(),
         nowMs: Long = System.currentTimeMillis()
-    ) = RankContext(favorites, recents, part, nowMs, seed)
+    ) = RankContext(
+        favorites = favorites,
+        recentlyPlayed = recents,
+        daypart = part,
+        nowMs = nowMs,
+        seed = seed,
+        preferredLanguages = EchoRecommendationEngine.getOnboardedLanguages(),
+        preferredGenres = EchoRecommendationEngine.getOnboardedGenres(),
+        preferredArtists = EchoRecommendationEngine.getOnboardedArtists(),
+        preferredMoods = EchoRecommendationEngine.getOnboardedMoods()
+    )
 
     /** "Recommended for you": one ranked, diversified list with real reason tags. */
     suspend fun home(
@@ -55,7 +71,7 @@ object FeedBuilders {
         seed: Long,
         bucket: TimeOfDayBucket
     ): List<ScoredTrack> {
-        val candidates = usable(pool)
+        val candidates = preferredUsable(pool, minResults = minOf(4, limit).coerceAtLeast(1))
         if (candidates.isEmpty()) return emptyList()
         return model.rank(
             RankRequest(candidates, ctx(favorites, recents, seed, DayPart.valueOf(bucket.name)), limit, shelfId = HOME)
@@ -74,19 +90,22 @@ object FeedBuilders {
         pool: List<Track>,
         seed: Long
     ): List<Playlist> {
-        val candidates = usable(pool)
+        val candidates = preferredUsable(pool, minResults = 6)
         if (candidates.isEmpty()) return emptyList()
         val artists = (candidates + favorites + recents).mapTo(HashSet()) { TrackKey.artist(it.artistName) }.size
         val k = sqrt(artists / 2.0).roundToInt().coerceIn(3, 6)
         val hasHistory = (favorites + recents).distinctBy { TrackKey.of(it) }.size >= 3
         val clusters = if (!hasHistory) emptyList() else EchoTasteMlModel.clusterTracksForDailyMixes(candidates, favorites, recents, k)
             .map { Triple(it.dominantGenre, it.tracks, 0) }
-        // thin history: no clusters, so one mix per preferred genre (seeded onboarding genres rank first)
+        // thin history: build mixes strictly from user's selected genres & moods first
         val groups = clusters.ifEmpty {
-            val genres = (listOf(EchoRecommendationEngine.getTopPreferredGenre(recents, favorites)) +
-                EchoTasteMlModel.getRankedPreferredGenres(favorites, recents)).distinct()
+            val explicit = EchoRecommendationEngine.getOnboardedGenres().toList()
+            val moodGenres = EchoRecommendationEngine.getOnboardedMoods().flatMap { it.relatedGenres }.distinct()
+            val ranked = EchoTasteMlModel.getRankedPreferredGenres(favorites, recents)
+            val genres = (explicit + moodGenres + ranked).distinct()
+            val maxMixes = if (explicit.isNotEmpty()) maxOf(explicit.size, 2).coerceAtMost(4) else 3
             genres.map { g -> g to candidates.filter { g.matchesTrack(it) || MusicGenre.inferGenre(it) == g } }
-                .filter { it.second.size >= 3 }.take(3).map { Triple(it.first, it.second, 0) }
+                .filter { it.second.size >= 3 }.take(maxMixes).map { Triple(it.first, it.second, 0) }
                 .ifEmpty { listOf(Triple(MusicGenre.inferGenre(candidates.first()), candidates, 0)) }
         }
         val mixes = groups.mapIndexedNotNull { i, (genre, tracks, _) ->
@@ -177,7 +196,7 @@ object FeedBuilders {
                 }
             }
         }
-        val candidates = usable(pool)
+        val candidates = preferredUsable(pool, minResults = 10)
         DailyFeedCoordinator.storedWeekly("dw", week)?.let { ids ->
             val byId = candidates.associateBy { it.id }
             val kept = ids.mapNotNull { byId[it] }
@@ -235,8 +254,12 @@ object FeedBuilders {
             EchoRecommendationEngine.getTopLearnedArtists(recents, favorites, 20))
             .mapTo(HashSet()) { TrackKey.artist(it) }
         val year = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.YEAR)
-        val fresh = usable(pool).filter {
-            TrackKey.artist(it.artistName) in artists && (it.releaseYear.toIntOrNull() ?: 0) >= year - 1
+        val fresh = usable(pool).filter { t ->
+            val tokens = com.spotify.clone.core.data.WorldOnboardingCatalog.extractArtistTokens(t.artistName)
+            val artistHit = TrackKey.artist(t.artistName) in artists ||
+                tokens.any { TrackKey.artist(it) in artists }
+            val y = t.releaseYear.toIntOrNull() ?: 0
+            artistHit && (y == 0 || y >= year - 2)
         }
         if (fresh.size < 3) return null
         val week = DailyFeedCoordinator.weekKey(nowMs)
@@ -268,7 +291,7 @@ object FeedBuilders {
         bucket: TimeOfDayBucket,
         seed: Long
     ): Playlist? {
-        val candidates = usable(pool)
+        val candidates = preferredUsable(pool, minResults = 6)
         if (candidates.isEmpty()) return null
         val ranked = model.rank(
             RankRequest(

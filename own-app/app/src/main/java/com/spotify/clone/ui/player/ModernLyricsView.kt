@@ -247,7 +247,7 @@ fun ModernLyricsView(
             ) { _, row ->
                 val gap = row.gap
                 if (gap != null) {
-                    val current by remember(gap) { derivedStateOf { activeGap.value?.afterIndex == gap.afterIndex } }
+                    val current by remember(gap, playhead) { derivedStateOf { activeGap.value?.afterIndex == gap.afterIndex } }
                     InstrumentalBreakIndicator(
                         progress = { if (current) { tick.value; playhead.gapProgress() ?: 0f } else 0f },
                         breathing = current && isPlaying,
@@ -263,7 +263,7 @@ fun ModernLyricsView(
                         text = lyricsDoc.text[i],
                         roman = if (useRoman) lyricsDoc.roman[i] else null,
                         translation = translated[i],
-                        isActive = remember(i) { derivedStateOf { synced && activeLine.value == i } },
+                        isActive = remember(i, playhead, synced) { derivedStateOf { synced && activeLine.value == i } },
                         synced = synced,
                         fill = hasWordTimes,
                         rtl = lyricsDoc.isRtl,

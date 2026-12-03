@@ -163,6 +163,22 @@ fun PlaylistDetailScreen(
         }
     }
 
+    LaunchedEffect(playlistId) {
+        if (playlistId.startsWith("pl_custom_")) {
+            repository.getUserPlaylists().collect { all ->
+                all.firstOrNull { it.id == playlistId }?.let { updated ->
+                    playlist = updated
+                }
+            }
+        } else if (playlistId.startsWith("album_custom_")) {
+            repository.getCustomAlbumsFlow().collect { all ->
+                all.firstOrNull { it.id == playlistId }?.let { updated ->
+                    playlist = updated
+                }
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
     val progress = rememberHeroProgress(listState)
 

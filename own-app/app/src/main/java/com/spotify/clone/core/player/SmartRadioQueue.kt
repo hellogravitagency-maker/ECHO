@@ -3,7 +3,10 @@ package com.spotify.clone.core.player
 import android.util.Log
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.SampleCatalog
+import com.spotify.clone.core.data.WorldOnboardingCatalog
+import com.spotify.clone.core.data.runCatchingCancellable
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
@@ -56,6 +59,13 @@ object SmartRadioQueue {
         recentlyPlayedKeys.toHashSet()
     }
 
+    fun clearSessionHistoryForTests() {
+        synchronized(recentlyPlayedKeys) {
+            recentlyPlayedKeys.clear()
+            previousRecommendedKeys.clear()
+        }
+    }
+
     fun filterDuplicates(
         candidates: List<Track>,
         currentQueue: List<Track>,
@@ -85,16 +95,20 @@ object SmartRadioQueue {
      * Generates a strict same-genre continuation batch modeled after Spotify's
      * PlaylistExtender (previousRecUris exclusion) & RadioFormatListService multi-query seeding.
      */
+    @JvmOverloads
     suspend fun generateRadioContinuationAsync(
         seedTrack: Track,
         currentQueue: List<Track>,
         repository: AudioRepository? = null,
         lockedGenre: MusicGenre = MusicGenre.ALL,
         autoMatchGenre: Boolean = true,
-        lastPlays: List<Track> = emptyList()
+        lastPlays: List<Track> = emptyList(),
+        lockedMood: MusicMood? = null,
+        favorites: List<Track> = emptyList()
     ): List<Track> = withContext(Dispatchers.IO) {
         val effectiveGenre = when {
             lockedGenre != MusicGenre.ALL -> lockedGenre
+            lockedMood != null -> MusicGenre.ALL
             autoMatchGenre -> GenreAlbumCreator.detectPlayedSongsGenre(
                 currentTrack = seedTrack,
                 recentlyPlayed = currentQueue.take(6)
@@ -103,25 +117,34 @@ object SmartRadioQueue {
         }
 
         val primaryArtist = EchoRecommendationEngine.primaryArtistOf(seedTrack.artistName)
+        val onboardedLangs = EchoRecommendationEngine.getOnboardedLanguages()
+        val onboardedArtists = EchoRecommendationEngine.getOnboardedArtists()
         val onlineMatches = mutableListOf<Track>()
 
         if (repository != null) {
             val queriesToFetch = buildList {
                 val seedArtist = primaryArtist.ifBlank {
-                    EchoRecommendationEngine.getOnboardedArtists().firstOrNull().orEmpty()
+                    onboardedArtists.firstOrNull().orEmpty()
                 }
                 if (seedArtist.isNotBlank()) add(seedArtist)
-                if (effectiveGenre != MusicGenre.ALL) {
+                if (lockedMood != null) {
+                    addAll(lockedMood.searchTerms.take(2))
+                    onboardedLangs.firstOrNull { !it.equals("Global", ignoreCase = true) }?.let { lang ->
+                        add("$lang ${lockedMood.titleLower} songs")
+                    }
+                } else if (effectiveGenre != MusicGenre.ALL) {
                     addAll(effectiveGenre.searchQueries.take(3))
                 } else {
-                    add("top hits 2026")
+                    onboardedLangs.firstOrNull { !it.equals("Global", ignoreCase = true) }?.let { lang ->
+                        addAll(WorldOnboardingCatalog.searchQueriesForLanguage(lang).take(2))
+                    } ?: add("top hits 2026")
                 }
             }.distinct()
 
             val batches = coroutineScope {
                 queriesToFetch.map { query ->
                     async {
-                        runCatching { repository.search(query) }
+                        runCatchingCancellable { repository.search(query) }
                             .onFailure { Log.w(TAG, "Radio continuation miss ($query): ${it.message}") }
                             .getOrDefault(emptyList())
                     }
@@ -130,42 +153,76 @@ object SmartRadioQueue {
             batches.forEach { onlineMatches.addAll(it) }
         }
 
-        val persisted = repository?.let { runCatching { it.getAllPersistedTracks() }.getOrDefault(emptyList()) }.orEmpty()
-        val combinedPool = (onlineMatches + persisted + SampleCatalog.sampleTracks)
+        val persisted = repository?.let { runCatchingCancellable { it.getAllPersistedTracks() }.getOrDefault(emptyList()) }.orEmpty()
+        val combinedPool = (onlineMatches + persisted + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
         val deduped = filterDuplicates(combinedPool, currentQueue, seedTrack.id)
         if (deduped.isEmpty()) return@withContext emptyList()
 
-        // Step 1: Strict same-genre candidates first
-        val strictGenrePool = if (effectiveGenre == MusicGenre.ALL) {
-            deduped
-        } else {
-            deduped.filter { effectiveGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == effectiveGenre }
-        }
-
-        // Step 2: Neighbor-genre fallback only if strict pool has fewer than 6 tracks
-        val poolToOrder = if (strictGenrePool.size >= 6 || effectiveGenre == MusicGenre.ALL) {
-            strictGenrePool
-        } else {
-            val neighbors = effectiveGenre.neighborGenres().toSet()
-            val neighborMatches = deduped.filter {
-                it !in strictGenrePool && MusicGenre.inferGenre(it) in neighbors
+        // Step 1: Strict same-mood or same-genre candidates first (respecting user's language prefs when available)
+        val strictPool = when {
+            lockedMood != null -> {
+                val moodStrict = deduped.filter { lockedMood.matchesTrack(it) }
+                if (moodStrict.size >= 4) moodStrict
+                else (moodStrict + deduped.filter { MusicGenre.inferGenre(it) in lockedMood.relatedGenres }).distinctBy { it.id }
             }
-            (strictGenrePool + neighborMatches).ifEmpty { deduped }
+            effectiveGenre != MusicGenre.ALL -> {
+                deduped.filter { effectiveGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == effectiveGenre }
+            }
+            else -> EchoRecommendationEngine.filterByUserPreferences(deduped, minResults = 8)
         }
 
-        // Autoplay: session-based ranking from the last plays (WB2 SessionNextTrack); old ordering as fallback.
-        val ordered = SessionNextTrack.next(
+        // Step 2: Neighbor-genre fallback only if strict pool has fewer than 4 tracks
+        val neighborPool = if (strictPool.size < 4 && effectiveGenre != MusicGenre.ALL) {
+            val neighbors = effectiveGenre.neighborGenres().toSet()
+            deduped.filter { it !in strictPool && MusicGenre.inferGenre(it) in neighbors }
+        } else {
+            emptyList()
+        }
+
+        val targetGenres = buildSet {
+            if (effectiveGenre != MusicGenre.ALL) add(effectiveGenre)
+            if (lockedMood != null) addAll(lockedMood.relatedGenres)
+        }
+        val targetMoods = setOfNotNull(lockedMood)
+        val anchorPlays = (listOf(seedTrack) + lastPlays).distinctBy { it.id }
+
+        // Keep strict same-genre/same-mood tracks strictly ahead of neighbor fallback tracks
+        val primaryPool = strictPool.ifEmpty { neighborPool }.ifEmpty { deduped }
+        val rankedPrimary = SessionNextTrack.next(
             model = EchoTasteMlModel,
-            lastPlays = (listOf(seedTrack) + lastPlays).distinctBy { it.id },
-            pool = poolToOrder,
-            count = 12
+            lastPlays = anchorPlays,
+            pool = primaryPool,
+            favorites = favorites,
+            count = 12,
+            preferredLanguages = onboardedLangs,
+            preferredGenres = targetGenres,
+            preferredArtists = onboardedArtists,
+            preferredMoods = targetMoods
         ).ifEmpty {
             EchoRecommendationEngine.buildSameGenreOrderedQueue(
                 seedTrack = seedTrack,
-                candidates = poolToOrder,
+                candidates = primaryPool,
                 targetGenre = effectiveGenre,
                 limit = 13
             ).drop(1).take(12)
+        }
+
+        val ordered = if (rankedPrimary.size < 12 && neighborPool.isNotEmpty() && strictPool.isNotEmpty()) {
+            val remaining = 12 - rankedPrimary.size
+            val neighborRanked = SessionNextTrack.next(
+                model = EchoTasteMlModel,
+                lastPlays = anchorPlays,
+                pool = neighborPool,
+                favorites = favorites,
+                count = remaining,
+                preferredLanguages = onboardedLangs,
+                preferredGenres = targetGenres,
+                preferredArtists = onboardedArtists,
+                preferredMoods = targetMoods
+            )
+            (rankedPrimary + neighborRanked).distinctBy { it.id }
+        } else {
+            rankedPrimary
         }
 
         synchronized(recentlyPlayedKeys) {

@@ -91,12 +91,11 @@ class CsvPlaylistImporter(
             }
 
             val finalPlaylist = if (saveToLibrary) {
-                val created = audioRepository.createPlaylist(
+                audioRepository.createPlaylistWithTracks(
                     name = resolvedName,
-                    description = "Imported (${format.name})"
+                    description = "Imported (${format.name})",
+                    tracks = tracks
                 )
-                tracks.forEach { audioRepository.addTrackToPlaylist(it, created.id) }
-                created.copy(tracks = tracks)
             } else {
                 Playlist(
                     id = "import_${UUID.randomUUID()}",
@@ -186,7 +185,8 @@ class CsvPlaylistImporter(
                 val artist = if (hasHeader && artistIdx >= 0) cols.getOrNull(artistIdx)?.trim().orEmpty() else cols.getOrNull(1)?.trim().orEmpty()
                 val album = if (hasHeader && albumIdx >= 0) cols.getOrNull(albumIdx)?.trim().orEmpty() else cols.getOrNull(2)?.trim().orEmpty()
                 val rawDuration = if (hasHeader && durationIdx >= 0) cols.getOrNull(durationIdx)?.trim()?.toLongOrNull() ?: 0L else 0L
-                val durationMs = if (rawDuration in 1L..3600L) rawDuration * 1000L else rawDuration
+                val safeDuration = rawDuration.coerceAtLeast(0L)
+                val durationMs = if (safeDuration in 1L..3600L) safeDuration * 1000L else safeDuration
                 val mediaUri = if (hasHeader && uriIdx >= 0) cols.getOrNull(uriIdx)?.trim().orEmpty() else ""
 
                 val stableId = "csv_${(title + "_" + artist).hashCode().toUInt()}"

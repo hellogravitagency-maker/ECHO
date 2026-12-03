@@ -139,8 +139,12 @@ class JamHostServer(
                     val clientSocket = socket.accept()
                     executor?.submit { handleClient(clientSocket) }
                 } catch (e: Exception) {
-                    if (running.get()) {
-                        logger("JamHostServer accept error: ${e.message}")
+                    if (!running.get() || socket.isClosed) break
+                    logger("JamHostServer accept error: ${e.message}")
+                    try {
+                        Thread.sleep(50L)
+                    } catch (_: InterruptedException) {
+                        break
                     }
                 }
             }

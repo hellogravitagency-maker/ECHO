@@ -1446,7 +1446,11 @@ private fun JamAddSongSheet(
                                 )
                             },
                             title = track.title,
-                            subtitle = track.artistName,
+                            subtitle = if (track.genre.isNotBlank() && !track.genre.equals("All", ignoreCase = true)) {
+                                "${track.artistName} · ${track.genre}"
+                            } else {
+                                track.artistName
+                            },
                             onClick = { onAddToQueue(track, false) },
                             trailing = {
                                 EchoIconButton(

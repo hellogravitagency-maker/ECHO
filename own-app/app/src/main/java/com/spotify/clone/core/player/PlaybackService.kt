@@ -159,6 +159,7 @@ class PlaybackService : MediaSessionService() {
         applyDspSettings()
     }
 
+    @OptIn(UnstableApi::class)
     private fun applyDspSettings() {
         val prefs = getSharedPreferences("spotify_eq_prefs", Context.MODE_PRIVATE)
         val userEqEnabled = prefs.getBoolean("eq_enabled", true)

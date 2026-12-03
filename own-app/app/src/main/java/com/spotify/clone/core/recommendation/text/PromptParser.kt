@@ -44,14 +44,15 @@ object PromptParser {
 
     private val LANGUAGES = mapOf(
         "telugu" to "te", "hindi" to "hi", "tamil" to "ta", "kannada" to "kn", "malayalam" to "ml",
-        "bengali" to "bn", "punjabi" to "pa", "gujarati" to "gu", "korean" to "ko", "japanese" to "ja",
-        "chinese" to "zh", "arabic" to "ar", "russian" to "ru", "english" to "en"
+        "bengali" to "bn", "punjabi" to "pa", "gujarati" to "gu", "marathi" to "mr", "urdu" to "ur",
+        "bhojpuri" to "bho", "korean" to "ko", "japanese" to "ja", "spanish" to "es", "french" to "fr",
+        "portuguese" to "pt", "chinese" to "zh", "arabic" to "ar", "russian" to "ru", "english" to "en"
     )
 
-    private val CALM = setOf("chill", "lofi", "calm", "sleep", "midnight", "soft", "study", "acoustic", "mellow")
-    private val HIGH = setOf("workout", "gym", "run", "hype", "party", "mass", "energetic", "upbeat", "fast", "dance", "energy")
-    private val STEADY = setOf("drive", "focus", "evening", "flow", "balanced")
-    private val ROMANTIC = setOf("romantic", "love", "melody", "melodies", "soulful", "rainy")
+    private val CALM = setOf("chill", "lofi", "calm", "sleep", "midnight", "soft", "study", "acoustic", "mellow", "melancholy", "sad", "rainy", "peaceful")
+    private val HIGH = setOf("workout", "gym", "run", "hype", "party", "mass", "energetic", "upbeat", "fast", "dance", "energy", "boost", "feel", "happy", "uplift")
+    private val STEADY = setOf("drive", "road", "trip", "focus", "evening", "morning", "flow", "balanced")
+    private val ROMANTIC = setOf("romantic", "love", "melody", "melodies", "soulful")
 
     private val NEGATORS = setOf("without", "no", "exclude", "avoid", "skip", "not")
     private val CLAUSE_END = setOf("but", "with", "plus", "then", "also")
@@ -101,20 +102,27 @@ object PromptParser {
         val languages = LinkedHashSet<String>()
         var era: IntRange? = null
         val include = LinkedHashSet<String>()
+        var calmHits = 0
+        var highHits = 0
+        var steadyHits = 0
         for (tok in wanted) {
             GENRE_WORDS.forEach { (genre, words) -> if (tok in words) genres += genre }
             LANGUAGES[tok]?.let { languages += it }
-            if (tok in CALM) moods += "calm"
-            if (tok in HIGH) moods += "energetic"
-            if (tok in STEADY) moods += "steady"
+            if (tok in CALM) { moods += "calm"; calmHits++ }
+            if (tok in HIGH) { moods += "energetic"; highHits++ }
+            if (tok in STEADY) { moods += "steady"; steadyHits++ }
             if (tok in ROMANTIC) moods += "romantic"
             if (era == null) era = eraOf(tok)
             if (tok.length >= 2 && tok !in STOP && !YEAR.matches(tok)) include += tok
         }
         val energy = when {
+            highHits > calmHits && highHits >= steadyHits -> 0.65f..1.0f
+            calmHits > highHits && calmHits >= steadyHits -> 0.15f..0.55f
+            steadyHits > 0 -> 0.42f..0.78f
             "calm" in moods -> 0.15f..0.55f
             "energetic" in moods -> 0.65f..1.0f
             "steady" in moods -> 0.42f..0.78f
+            "romantic" in moods -> 0.25f..0.65f
             else -> null
         }
         val excludedGenres = excluded.flatMapTo(LinkedHashSet()) { tok ->

@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -153,6 +154,7 @@ class EchoAutoService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    @OptIn(UnstableApi::class)
     private inner class AutoLibraryCallback : MediaLibrarySession.Callback {
 
         override fun onGetLibraryRoot(
@@ -178,15 +180,16 @@ class EchoAutoService : MediaLibraryService() {
                 try {
                     val items = mediaLibrary.getChildren(parentId)
                     future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
-                } catch (_: CancellationException) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (ce: CancellationException) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
+                    throw ce
                 } catch (_: Exception) {
                     future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
                 }
             }
             job.invokeOnCompletion { cause ->
                 if (cause != null && !future.isDone) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
                 }
             }
             return future
@@ -204,17 +207,18 @@ class EchoAutoService : MediaLibraryService() {
                     if (item != null) {
                         future.set(LibraryResult.ofItem(item, null))
                     } else {
-                        future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                        future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
                     }
-                } catch (_: CancellationException) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (ce: CancellationException) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
+                    throw ce
                 } catch (_: Exception) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                    future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
                 }
             }
             job.invokeOnCompletion { cause ->
                 if (cause != null && !future.isDone) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
                 }
             }
             return future
@@ -232,15 +236,16 @@ class EchoAutoService : MediaLibraryService() {
                     val results = mediaLibrary.search(query)
                     session.notifySearchResultChanged(browser, query, results.size, params)
                     future.set(LibraryResult.ofVoid())
-                } catch (_: CancellationException) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (ce: CancellationException) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
+                    throw ce
                 } catch (_: Exception) {
                     future.set(LibraryResult.ofVoid())
                 }
             }
             job.invokeOnCompletion { cause ->
                 if (cause != null && !future.isDone) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
                 }
             }
             return future
@@ -259,15 +264,16 @@ class EchoAutoService : MediaLibraryService() {
                 try {
                     val results = mediaLibrary.search(query)
                     future.set(LibraryResult.ofItemList(ImmutableList.copyOf(results), params))
-                } catch (_: CancellationException) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                } catch (ce: CancellationException) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
+                    throw ce
                 } catch (_: Exception) {
                     future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
                 }
             }
             job.invokeOnCompletion { cause ->
                 if (cause != null && !future.isDone) {
-                    future.set(LibraryResult.ofError(LibraryResult.RESULT_ERROR_SESSION_DISCONNECTED))
+                    future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_DISCONNECTED))
                 }
             }
             return future

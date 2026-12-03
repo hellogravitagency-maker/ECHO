@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -64,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -75,13 +77,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spotify.clone.core.data.ArtistImageResolver
+import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.GlobalCatalogService
 import com.spotify.clone.core.data.OnboardingArtist
+import com.spotify.clone.core.data.OnboardingSong
 import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.data.WorldRegion
 import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoAccent
 import com.spotify.clone.core.designsystem.EchoArtistAvatar
+import com.spotify.clone.core.designsystem.EchoArtworkImage
 import com.spotify.clone.core.designsystem.EchoAvatar
 import com.spotify.clone.core.designsystem.EchoButton
 import com.spotify.clone.core.designsystem.EchoButtonSize
@@ -92,6 +97,7 @@ import com.spotify.clone.core.designsystem.EchoHapticType
 import com.spotify.clone.core.designsystem.EchoIconButton
 import com.spotify.clone.core.designsystem.EchoIconButtonStyle
 import com.spotify.clone.core.designsystem.EchoMotion
+import com.spotify.clone.core.designsystem.EchoRow
 import com.spotify.clone.core.designsystem.EchoSearchField
 import com.spotify.clone.core.designsystem.EchoSegmented
 import com.spotify.clone.core.designsystem.LocalReducedMotion
@@ -105,11 +111,15 @@ import com.spotify.clone.core.designsystem.tabular
 import com.spotify.clone.core.legal.GravitLegalCatalog
 import com.spotify.clone.core.legal.LegalDocumentTab
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
+import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.profile.PrismAvatarOption
 import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.ui.components.EchoTextField
 import com.spotify.clone.ui.components.LegalDocumentSheet
+import kotlinx.coroutines.launch
+import com.spotify.clone.ui.home.HomeFeedDiskCache
 import com.spotify.clone.ui.splash.EchoAcousticLogoMark
 import kotlinx.coroutines.delay
 
@@ -119,9 +129,10 @@ private enum class LanguageFilter(val label: String) {
     WORLD("Global")
 }
 
-private const val STEP_COUNT = 4
+private const val STEP_COUNT = 5
 private const val STEP_TASTE = 2
 private const val STEP_ARTISTS = 3
+private const val STEP_SONGS = 4
 
 private val DotSize = 6.dp
 private val RingWidth = 2.dp
@@ -129,8 +140,8 @@ private val LogoSize = 96.dp
 private val ContentMaxWidth = 480.dp
 
 /**
- * Four one-decision steps: Welcome, Profile, Taste, Artists. A single Filled button is pinned above
- * the bottom inset; steps cross-fade (no slide).
+ * Five one-decision steps: Welcome, Profile, Taste (Languages, Genres & Moods), Artists, and Songs.
+ * A single Filled button is pinned above the bottom inset.
  */
 @Composable
 fun OnboardingScreen(
@@ -138,6 +149,7 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier
 ) {
     val c = Echo.colors
+    val context = LocalContext.current
     val isDarkMode by ThemeManager.isDarkMode.collectAsState()
     val focusManager = LocalFocusManager.current
     val catalogService = remember { GlobalCatalogService() }
@@ -146,7 +158,9 @@ fun OnboardingScreen(
     val existingAvatar by UserProfileManager.avatarId.collectAsState()
     val existingLangs by UserProfileManager.preferredLanguages.collectAsState()
     val existingGenres by UserProfileManager.preferredGenres.collectAsState()
+    val existingMoods by UserProfileManager.preferredMoods.collectAsState()
     val existingArtists by UserProfileManager.favoriteArtists.collectAsState()
+    val existingSongs by UserProfileManager.favoriteSongIds.collectAsState()
 
     var currentStep by remember { mutableIntStateOf(0) }
     var nameInput by remember { mutableStateOf(if (existingName == "Listener") "" else existingName) }
@@ -155,11 +169,18 @@ fun OnboardingScreen(
     var selectedGenreIds by remember {
         mutableStateOf(existingGenres.ifEmpty { setOf(MusicGenre.MELODIES.id, MusicGenre.GLOBAL_POP.id) })
     }
+    var selectedMoodIds by remember { mutableStateOf(existingMoods) }
 
     var selectedArtists by remember { mutableStateOf(existingArtists) }
     var artistQuery by remember { mutableStateOf("") }
     var artistRegionFilter by remember { mutableStateOf(WorldRegion.ALL) }
     var liveArtistResults by remember { mutableStateOf<List<OnboardingArtist>>(emptyList()) }
+
+    var selectedSongIds by remember { mutableStateOf(existingSongs) }
+    var songQuery by remember { mutableStateOf("") }
+    var songRegionFilter by remember { mutableStateOf(WorldRegion.ALL) }
+    var liveSongResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var liveSongCache by remember { mutableStateOf<Map<String, Track>>(emptyMap()) }
     var activeLegalTab by remember { mutableStateOf<LegalDocumentTab?>(null) }
 
     // Debounced live catalog search for the Artists step (surfaces any artist worldwide).
@@ -188,6 +209,22 @@ fun OnboardingScreen(
             .distinctBy { it.name.lowercase() }
     }
 
+    // Debounced live catalog search for the Songs step.
+    LaunchedEffect(songQuery, currentStep) {
+        if (currentStep != STEP_SONGS) return@LaunchedEffect
+        val q = songQuery.trim()
+        if (q.length < 2) {
+            liveSongResults = emptyList()
+            return@LaunchedEffect
+        }
+        delay(280L)
+        val tracks = runCatching { catalogService.searchTracks(q, limit = 20) }.getOrDefault(emptyList())
+        liveSongResults = tracks
+        if (tracks.isNotEmpty()) {
+            liveSongCache = liveSongCache + tracks.associateBy { it.id }
+        }
+    }
+
     BackHandler(enabled = currentStep > 0) {
         focusManager.clearFocus()
         currentStep--
@@ -195,21 +232,36 @@ fun OnboardingScreen(
 
     fun saveAndFinish() {
         focusManager.clearFocus()
+        EchoRecommendationEngine.init(context)
+        val resolvedSongTracks = selectedSongIds.mapNotNull { id ->
+            WorldOnboardingCatalog.findSongById(id)?.toTrack() ?: liveSongCache[id]
+        }
         UserProfileManager.completeOnboarding(
             name = nameInput.trim().ifBlank { "Listener" },
             avatarId = selectedAvatarId,
             languages = selectedLanguages,
             genreIds = selectedGenreIds,
             artists = selectedArtists,
-            songs = emptySet()
+            songs = selectedSongIds,
+            moodIds = selectedMoodIds
         )
         EchoRecommendationEngine.seedOnboardingPreferences(
             languages = selectedLanguages,
             genreIds = selectedGenreIds,
             artists = selectedArtists,
-            songIds = emptySet(),
-            songTracks = emptyList()
+            songIds = selectedSongIds,
+            songTracks = resolvedSongTracks,
+            moodIds = selectedMoodIds,
+            resetPreviousSeeds = true
         )
+        AudioRepository.forceInvalidateHomeCache()
+        HomeFeedDiskCache.clear(context)
+        if (resolvedSongTracks.isNotEmpty()) {
+            val appCtx = context.applicationContext
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { AudioRepository(appCtx).saveTracksAsFavorites(resolvedSongTracks) }
+            }
+        }
         onFinished()
     }
 
@@ -293,18 +345,38 @@ fun OnboardingScreen(
                     onToggleGenre = { gid ->
                         selectedGenreIds = if (gid in selectedGenreIds && selectedGenreIds.size > 1) selectedGenreIds - gid else selectedGenreIds + gid
                     },
+                    selectedMoodIds = selectedMoodIds,
+                    onToggleMood = { mid ->
+                        selectedMoodIds = if (mid in selectedMoodIds) selectedMoodIds - mid else selectedMoodIds + mid
+                    },
                 )
-                else -> ArtistsStep(
+                STEP_ARTISTS -> ArtistsStep(
                     artistQuery = artistQuery,
                     onQueryChange = { artistQuery = it },
                     regionFilter = artistRegionFilter,
                     onRegionFilterChange = { artistRegionFilter = it },
                     selectedLanguages = selectedLanguages,
                     selectedGenreIds = selectedGenreIds,
+                    selectedMoodIds = selectedMoodIds,
                     selectedArtists = selectedArtists,
                     liveExtraArtists = liveArtistResults,
                     onToggleArtist = { name ->
                         selectedArtists = if (name in selectedArtists) selectedArtists - name else selectedArtists + name
+                    },
+                )
+                else -> SongsStep(
+                    songQuery = songQuery,
+                    onQueryChange = { songQuery = it },
+                    regionFilter = songRegionFilter,
+                    onRegionFilterChange = { songRegionFilter = it },
+                    selectedLanguages = selectedLanguages,
+                    selectedGenreIds = selectedGenreIds,
+                    selectedMoodIds = selectedMoodIds,
+                    selectedArtists = selectedArtists,
+                    selectedSongIds = selectedSongIds,
+                    liveExtraTracks = liveSongResults,
+                    onToggleSong = { id ->
+                        selectedSongIds = if (id in selectedSongIds) selectedSongIds - id else selectedSongIds + id
                     },
                 )
             }
@@ -313,14 +385,14 @@ fun OnboardingScreen(
         val canProceed = currentStep != STEP_TASTE || selectedLanguages.isNotEmpty() || selectedGenreIds.isNotEmpty()
         val ctaText = when (currentStep) {
             0 -> "Get Started"
-            STEP_ARTISTS -> if (selectedArtists.isEmpty()) "Finish" else "Start Listening (${selectedArtists.size})"
+            STEP_SONGS -> if (selectedSongIds.isEmpty()) "Finish" else "Start Listening (${selectedSongIds.size})"
             else -> "Continue"
         }
         EchoButton(
             ctaText,
             {
                 focusManager.clearFocus()
-                if (currentStep < STEP_ARTISTS) currentStep++ else saveAndFinish()
+                if (currentStep < STEP_SONGS) currentStep++ else saveAndFinish()
             },
             enabled = canProceed,
             modifier = Modifier
@@ -733,6 +805,8 @@ private fun TasteStep(
     onToggleLanguage: (String) -> Unit,
     selectedGenreIds: Set<String>,
     onToggleGenre: (String) -> Unit,
+    selectedMoodIds: Set<String>,
+    onToggleMood: (String) -> Unit,
 ) {
     var langFilter by remember { mutableStateOf(LanguageFilter.ALL) }
     val visibleLanguages = remember(langFilter) {
@@ -747,7 +821,7 @@ private fun TasteStep(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)
     ) {
-        StepHeading("What do you listen to?", "Choose your languages and genres so we can recommend the right artists.")
+        StepHeading("What do you listen to?", "Choose your languages, genres, and moods so every mix stays in sync.")
         EchoSegmented(
             options = LanguageFilter.entries,
             selected = langFilter,
@@ -763,6 +837,10 @@ private fun TasteStep(
         FlowRow(Modifier.padding(horizontal = Echo.spacing.screenMargin), horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
             MusicGenre.selectableGenres.forEach { genre -> EchoChip(genre.shortLabel, genre.id in selectedGenreIds, { onToggleGenre(genre.id) }) }
         }
+        SectionLabel("Moods", if (selectedMoodIds.isEmpty()) "Optional" else "${selectedMoodIds.size} selected")
+        FlowRow(Modifier.padding(horizontal = Echo.spacing.screenMargin), horizontalArrangement = Arrangement.spacedBy(Echo.spacing.s2)) {
+            MusicMood.entries.forEach { mood -> EchoChip(mood.title, mood.id in selectedMoodIds, { onToggleMood(mood.id) }) }
+        }
         Spacer(Modifier.height(Echo.spacing.s2))
     }
 }
@@ -775,13 +853,14 @@ private fun ArtistsStep(
     onRegionFilterChange: (WorldRegion) -> Unit,
     selectedLanguages: Set<String>,
     selectedGenreIds: Set<String>,
+    selectedMoodIds: Set<String>,
     selectedArtists: Set<String>,
     liveExtraArtists: List<OnboardingArtist>,
     onToggleArtist: (String) -> Unit,
 ) {
     val c = Echo.colors
 
-    val filtered = remember(artistQuery, regionFilter, selectedLanguages, selectedGenreIds, liveExtraArtists) {
+    val filtered = remember(artistQuery, regionFilter, selectedLanguages, selectedGenreIds, selectedMoodIds, liveExtraArtists) {
         WorldOnboardingCatalog.optimizeArtistsForUser(
             selectedLanguages = selectedLanguages,
             selectedGenreIds = selectedGenreIds,
@@ -790,11 +869,12 @@ private fun ArtistsStep(
             extraArtists = liveExtraArtists,
             query = artistQuery,
             regionFilter = regionFilter,
-            prioritizeSelectedInList = false
+            prioritizeSelectedInList = false,
+            selectedMoodIds = selectedMoodIds
         )
     }
 
-    val similarStrip = remember(selectedLanguages, selectedGenreIds, selectedArtists) {
+    val similarStrip = remember(selectedLanguages, selectedGenreIds, selectedMoodIds, selectedArtists) {
         if (selectedArtists.isEmpty()) emptyList() else WorldOnboardingCatalog.getSimilarArtistsStrip(
             selectedLanguages = selectedLanguages,
             selectedGenreIds = selectedGenreIds,
@@ -894,6 +974,97 @@ private fun ArtistsStep(
                         textAlign = TextAlign.Center
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongsStep(
+    songQuery: String,
+    onQueryChange: (String) -> Unit,
+    regionFilter: WorldRegion,
+    onRegionFilterChange: (WorldRegion) -> Unit,
+    selectedLanguages: Set<String>,
+    selectedGenreIds: Set<String>,
+    selectedMoodIds: Set<String>,
+    selectedArtists: Set<String>,
+    selectedSongIds: Set<String>,
+    liveExtraTracks: List<Track>,
+    onToggleSong: (String) -> Unit,
+) {
+    val c = Echo.colors
+    val songs = remember(
+        songQuery, regionFilter, selectedLanguages, selectedGenreIds,
+        selectedMoodIds, selectedArtists, liveExtraTracks
+    ) {
+        WorldOnboardingCatalog.optimizeSongsForUser(
+            selectedLanguages = selectedLanguages,
+            selectedGenreIds = selectedGenreIds,
+            query = songQuery,
+            regionFilter = regionFilter,
+            extraTracks = liveExtraTracks,
+            selectedArtists = selectedArtists,
+            selectedMoodIds = selectedMoodIds
+        )
+    }
+
+    val helper = when (selectedSongIds.size) {
+        0 -> "Pick a few songs you love, or tap Finish to skip."
+        1 -> "1 song selected"
+        else -> "${selectedSongIds.size} songs selected"
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Echo.spacing.s3)) {
+        StepHeading("Pick favorite songs", helper)
+        EchoSearchField(
+            value = songQuery,
+            onValueChange = onQueryChange,
+            placeholder = "Search songs",
+            modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+        )
+        EchoSegmented(
+            options = WorldRegion.entries,
+            selected = regionFilter,
+            label = { if (it == WorldRegion.ALL) "For You" else it.label },
+            onSelect = onRegionFilterChange,
+            modifier = Modifier.padding(horizontal = Echo.spacing.screenMargin),
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = Echo.spacing.s4),
+        ) {
+            items(songs.size, key = { idx -> "onb_song_${songs[idx].id}" }) { index ->
+                val song = songs[index]
+                val isSelected = song.id in selectedSongIds
+                EchoRow(
+                    leading = {
+                        EchoArtworkImage(
+                            imageUrl = song.coverArtUrl,
+                            contentDescription = null,
+                            seedKey = song.title,
+                            modifier = Modifier.size(Echo.spacing.artRow).clip(Echo.shapes.thumb),
+                        )
+                    },
+                    title = song.title,
+                    subtitle = "${song.artistName} · ${MusicGenre.fromId(song.genreId).shortLabel}",
+                    trailing = {
+                        Box(
+                            Modifier
+                                .size(Echo.spacing.iconDefault)
+                                .clip(CircleShape)
+                                .background(if (isSelected) c.accent else Color.Transparent)
+                                .then(if (!isSelected) Modifier.border(1.5.dp, c.separator, CircleShape) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = c.onAccent, modifier = Modifier.size(Echo.spacing.s3))
+                            }
+                        }
+                    },
+                    onClick = { onToggleSong(song.id) },
+                    showSeparator = index < songs.lastIndex,
+                )
             }
         }
     }

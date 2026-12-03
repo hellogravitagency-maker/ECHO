@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,7 +106,7 @@ internal fun NpScrubber(
 
     var scrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
-    var lastDetent by remember { mutableStateOf(-1) }
+    var lastDetent by remember { mutableIntStateOf(-1) }
     val latestDuration by rememberUpdatedState(duration)
     val progress: () -> Float = {
         tick.value

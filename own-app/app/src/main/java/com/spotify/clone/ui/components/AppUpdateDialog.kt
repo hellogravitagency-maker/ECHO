@@ -83,11 +83,13 @@ fun AppUpdateDialog(
                 downloadUrl = update.downloadUrl,
                 expectedSha256 = update.sha256
             ) { p -> progress = p }
-            isDownloading = false
             if (apkFile != null && apkFile.exists() && apkFile.length() > 1_000_000L) {
+                runCatching { com.spotify.clone.core.data.backup.BackupRepository(context).saveRollingSnapshot() }
+                isDownloading = false
                 onDismiss()
                 AppUpdateManager.installApk(context, apkFile)
             } else {
+                isDownloading = false
                 downloadError = "Couldn't finish download. Check connection or download directly."
             }
         }

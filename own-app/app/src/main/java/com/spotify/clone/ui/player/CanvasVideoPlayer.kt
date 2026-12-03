@@ -144,7 +144,11 @@ fun CanvasVideoPlayer(
         if (!canvasUrl.isNullOrBlank() && shouldPlayVideo) {
             AndroidView(
                 factory = { ctx ->
-                    (android.view.LayoutInflater.from(ctx).inflate(com.spotify.clone.R.layout.view_splash_player, null, false) as PlayerView).apply {
+                    (android.view.LayoutInflater.from(ctx).inflate(
+                        com.spotify.clone.R.layout.view_splash_player,
+                        android.widget.FrameLayout(ctx),
+                        false
+                    ) as PlayerView).apply {
                         useController = false
                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)

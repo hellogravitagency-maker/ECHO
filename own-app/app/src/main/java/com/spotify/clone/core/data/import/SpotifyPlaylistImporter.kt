@@ -65,14 +65,12 @@ class SpotifyPlaylistImporter(
             }
 
             val finalPlaylist = if (saveToLibrary) {
-                val created = audioRepository.createPlaylist(
+                audioRepository.createPlaylistWithTracks(
                     name = name.ifBlank { "Imported Spotify Playlist" },
-                    description = description.ifBlank { "Imported from Spotify" }
+                    description = description.ifBlank { "Imported from Spotify" },
+                    tracks = resolvedTracks,
+                    coverArtUrl = coverUrl
                 )
-                resolvedTracks.forEach { track ->
-                    audioRepository.addTrackToPlaylist(track, created.id)
-                }
-                created.copy(coverArtUrl = coverUrl, tracks = resolvedTracks)
             } else {
                 Playlist(
                     id = "spotify_import_$playlistId",

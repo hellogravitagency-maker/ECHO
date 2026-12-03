@@ -23,6 +23,17 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Heal MainActivity component if a prior version disabled it while changing launcher icons.
+        runCatching {
+            val mainComp = android.content.ComponentName(packageName, "com.spotify.clone.MainActivity")
+            if (packageManager.getComponentEnabledSetting(mainComp) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                packageManager.setComponentEnabledSetting(
+                    mainComp,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP
+                )
+            }
+        }
         // Register all notification channels (idempotent, O+)
         EchoNotificationChannels.registerAll(this)
         SettingsManager.init(this)
@@ -44,6 +55,17 @@ class SpotifyCloneApp : Application(), ImageLoaderFactory {
         })
         // Open the signal DB off Main so the first play event does not pay for it, and backfill legacy history once.
         CoroutineScope(Dispatchers.IO).launch {
+            val restored = runCatching {
+                com.spotify.clone.core.data.backup.BackupRepository(this@SpotifyCloneApp)
+                    .restoreRollingSnapshotIfEmpty()
+            }.getOrDefault(false)
+            if (restored) {
+                com.spotify.clone.core.profile.UserProfileManager.reload(this@SpotifyCloneApp)
+                com.spotify.clone.core.data.PinnedLibraryStore.reload(this@SpotifyCloneApp)
+                runCatching {
+                    com.spotify.clone.core.recommendation.EchoRecommendationEngine.reloadSignalsFromPrefs(this@SpotifyCloneApp)
+                }
+            }
             SignalStoreProvider.get(this@SpotifyCloneApp)
             telemetry.backfillLocalHistoryIfNeeded(AppDatabase.getDatabase(this@SpotifyCloneApp))
         }

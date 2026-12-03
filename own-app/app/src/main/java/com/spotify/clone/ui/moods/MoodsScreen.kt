@@ -24,38 +24,30 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import com.spotify.clone.core.data.AudioRepository
+import com.spotify.clone.core.data.SampleCatalog
+import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.designsystem.Echo
 import com.spotify.clone.core.designsystem.EchoNavBar
 import com.spotify.clone.core.designsystem.EchoTints
+import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.player.MusicController
+import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.recommendation.EchoRecommendationEngine
+import com.spotify.clone.core.recommendation.EchoTasteMlModel
 import com.spotify.clone.ui.common.GlassHeaderLayout
 import com.spotify.clone.ui.common.safeDrawingBottomPadding
 import com.spotify.clone.ui.components.CategoryCard
 import com.spotify.clone.ui.components.CategoryItem
 import com.spotify.clone.ui.player.LocalMiniPlayerScrollClearance
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-private data class MoodTile(
-    val title: String,
-    val subtitle: String,
-    val query: String,
-)
-
-private val moodTiles = listOf(
-    MoodTile("Focus", "Deep concentration", "lofi chill instrumental"),
-    MoodTile("Workout", "High energy beats", "workout gym hits"),
-    MoodTile("Chill", "Laid-back grooves", "chill acoustic vibes"),
-    MoodTile("Late Night", "After hours", "late night r&b"),
-    MoodTile("Party", "Turn it up", "dance party anthems"),
-    MoodTile("Melancholy", "Rainy day feels", "sad acoustic melodies"),
-    MoodTile("Morning Boost", "Start bright", "feel good morning pop"),
-    MoodTile("Road Trip", "Open highway", "road trip classic hits"),
-    MoodTile("Study", "Calm & steady", "ambient piano study"),
-    MoodTile("Sleep", "Drift off softly", "ambient sleep sounds"),
-    MoodTile("Acoustic", "Stripped back", "acoustic unplugged"),
-    MoodTile("Feel Good", "Instant uplift", "upbeat happy hits")
-)
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MoodsScreen(
@@ -95,16 +87,69 @@ fun MoodsScreen(
                     modifier = Modifier.padding(bottom = s.s2).semantics { heading() },
                 )
             }
-            items(moodTiles, key = { it.title }) { mood ->
+            items(MusicMood.entries, key = { it.id }) { mood ->
                 CategoryCard(
-                    category = CategoryItem(mood.title, mood.title, EchoTints.forKey(mood.title)),
+                    category = CategoryItem(mood.id, mood.title, EchoTints.forKey(mood.title)),
                     subtitle = mood.subtitle,
                     onClick = {
                         pendingMoodJob?.cancel()
                         pendingMoodJob = scope.launch {
-                            val tracks = runCatching { repository.search(mood.query) }.getOrDefault(emptyList())
-                            if (tracks.isNotEmpty()) {
-                                musicController.playTrack(tracks.first(), tracks)
+                            Toast.makeText(context, "Building ${mood.title} mix...", Toast.LENGTH_SHORT).show()
+                            val ordered = withContext(Dispatchers.IO) {
+                                EchoRecommendationEngine.setActiveMood(mood)
+                                val langs = EchoRecommendationEngine.getOnboardedLanguages()
+                                val artists = EchoRecommendationEngine.getOnboardedArtists()
+                                val favorites = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
+                                val recent = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                                val persisted = runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
+
+                                val queries = buildList {
+                                    langs.firstOrNull { !it.equals("Global", ignoreCase = true) }?.let { lang ->
+                                        add("$lang ${mood.titleLower} songs")
+                                    }
+                                    artists.firstOrNull()?.let { art ->
+                                        add("$art ${mood.titleLower}")
+                                    }
+                                    addAll(mood.searchTerms.take(2))
+                                }.distinct().take(3)
+
+                                val online = coroutineScope {
+                                    queries.map { q ->
+                                        async { runCatching { repository.search(q) }.getOrDefault(emptyList()) }
+                                    }.awaitAll().flatten()
+                                }
+                                val pool = (online + persisted + favorites + recent +
+                                    WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
+                                    .filter { !EchoRecommendationEngine.isDismissed(it) && !EchoRecommendationEngine.isJunkTitle(it.title) }
+                                    .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+
+                                val moodMatches = pool.filter { mood.matchesTrack(it) }
+                                val genreMatches = if (moodMatches.size >= 8) moodMatches else {
+                                    (moodMatches + pool.filter { MusicGenre.inferGenre(it) in mood.relatedGenres })
+                                        .distinctBy { it.id }
+                                }
+                                val langFiltered = if (langs.isNotEmpty() && langs.none { it.equals("Global", ignoreCase = true) }) {
+                                    val inLang = genreMatches.filter { WorldOnboardingCatalog.matchesPreferredLanguages(it, langs) }
+                                    if (inLang.size >= 6) inLang else genreMatches
+                                } else {
+                                    genreMatches
+                                }
+                                val candidates = langFiltered.ifEmpty { pool }
+                                val ranked = EchoTasteMlModel.rankCandidatesWithMl(
+                                    candidates = candidates,
+                                    favorites = favorites,
+                                    recentlyPlayed = recent,
+                                    limit = 30
+                                ).map { it.track }.ifEmpty { candidates }
+                                val scoredByMood = ranked.sortedByDescending { tr ->
+                                    val langBonus = if (langs.isEmpty() || WorldOnboardingCatalog.matchesPreferredLanguages(tr, langs)) 0.35f else 0f
+                                    val artistBonus = if (EchoRecommendationEngine.primaryArtistOf(tr.artistName).lowercase() in artists) 0.45f else 0f
+                                    mood.matchScore(tr) + langBonus + artistBonus
+                                }
+                                EchoRecommendationEngine.spotifyArtistInterleave(scoredByMood).take(30)
+                            }
+                            if (ordered.isNotEmpty()) {
+                                musicController.playMoodMix(mood, ordered)
                             } else {
                                 Toast.makeText(context, "No tracks found for ${mood.title}", Toast.LENGTH_SHORT).show()
                             }

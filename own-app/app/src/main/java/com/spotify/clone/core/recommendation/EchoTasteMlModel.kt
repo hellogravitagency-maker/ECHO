@@ -1,7 +1,9 @@
 package com.spotify.clone.core.recommendation
 
 import android.content.Context
+import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.model.DayPart
 import com.spotify.clone.core.recommendation.model.ExploreConfig
@@ -139,25 +141,61 @@ object EchoTasteMlModel : TasteModel {
 
     fun cosineSimilarity(a: FloatArray, b: FloatArray): Float = VecMath.cosineSafe(a, b)
 
+    @JvmOverloads
     fun seedFromPreferences(
         artists: Set<String>,
         genreIds: Set<String>,
         languages: Set<String>,
         catalogSeedTracks: List<Track>,
         selectedSongTracks: List<Track> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        moodIds: Set<String> = emptySet(),
+        resetPreviousSeeds: Boolean = false
     ) {
         val artistKeys = artists.map { TrackKey.artist(it) }.filter { it.isNotBlank() }.toSet()
         val selectedKeys = selectedSongTracks.map { TrackFeatures.info(it).key }.toSet()
-        val matched = (selectedSongTracks + catalogSeedTracks.filter { t ->
+        val moodGenres = MusicMood.fromIds(moodIds).flatMapTo(HashSet()) { m -> m.relatedGenres.map { it.id } }
+        val effectiveGenreIds = (genreIds + moodGenres).filter { it.isNotBlank() }.toSet()
+
+        // Strictly prioritize selected songs, then selected artists, then tracks matching BOTH language & genre
+        val artistMatched = catalogSeedTracks.filter { t ->
             val info = TrackFeatures.info(t)
-            info.artistKey in artistKeys || info.genre.id in genreIds
-        }).distinctBy { TrackFeatures.info(it).key }
-        val seedTracks = matched.take(16).map { it to (if (TrackFeatures.info(it).key in selectedKeys) 0.40f else 0.25f) }
-        val languageGenres = languages.flatMap { lang ->
-            runCatching { com.spotify.clone.core.data.WorldOnboardingCatalog.genresForLanguage(lang).toList() }.getOrDefault(emptyList())
+            info.artistKey in artistKeys ||
+                WorldOnboardingCatalog.extractArtistTokens(t.artistName).any { TrackKey.artist(it) in artistKeys }
         }
-        engine.seed(artistKeys, genreIds, languageGenres, seedTracks, selectedSongTracks, nowMs)
+        val langAndGenreMatched = catalogSeedTracks.filter { t ->
+            val info = TrackFeatures.info(t)
+            val langOk = languages.isEmpty() || WorldOnboardingCatalog.matchesPreferredLanguages(t, languages)
+            val genreOk = effectiveGenreIds.isEmpty() || info.genre.id in effectiveGenreIds
+            langOk && genreOk
+        }
+        val genreFallback = if (langAndGenreMatched.isEmpty()) {
+            catalogSeedTracks.filter { TrackFeatures.info(it).genre.id in effectiveGenreIds }
+        } else emptyList()
+
+        val matched = (selectedSongTracks + artistMatched + langAndGenreMatched + genreFallback)
+            .distinctBy { TrackFeatures.info(it).key }
+        val seedTracks = matched.take(18).map { t ->
+            val info = TrackFeatures.info(t)
+            val w = when {
+                info.key in selectedKeys -> 0.50f
+                info.artistKey in artistKeys -> 0.40f
+                else -> 0.25f
+            }
+            t to w
+        }
+        val languageGenres = languages.flatMap { lang ->
+            runCatching { WorldOnboardingCatalog.genresForLanguage(lang).toList() }.getOrDefault(emptyList())
+        }
+        engine.seed(
+            artistKeys = artistKeys,
+            genreIds = effectiveGenreIds,
+            languageGenreIds = languageGenres,
+            seedTracks = seedTracks,
+            selectedSongs = selectedSongTracks,
+            nowMs = nowMs,
+            resetPriorSeeds = resetPreviousSeeds
+        )
     }
 
     fun recordInteraction(
@@ -185,7 +223,13 @@ object EchoTasteMlModel : TasteModel {
         recentlyPlayed: List<Track>,
         nowMs: Long = System.currentTimeMillis()
     ): List<MusicGenre> =
-        engine.rankedGenres(favorites, recentlyPlayed, EchoRecommendationEngine.getOnboardedGenres(), nowMs)
+        engine.rankedGenres(
+            favorites = favorites,
+            recentlyPlayed = recentlyPlayed,
+            onboarded = EchoRecommendationEngine.getOnboardedGenres(),
+            nowMs = nowMs,
+            preferredMoods = EchoRecommendationEngine.getOnboardedMoods()
+        )
 
     fun rankCandidatesWithMl(
         candidates: List<Track>,
@@ -203,7 +247,17 @@ object EchoTasteMlModel : TasteModel {
         if (clean.isEmpty()) return emptyList()
         val request = RankRequest(
             candidates = clean,
-            context = RankContext(favorites, recentlyPlayed, DayPart.valueOf(timeBucket.name), nowMs, dailySeed),
+            context = RankContext(
+                favorites = favorites,
+                recentlyPlayed = recentlyPlayed,
+                daypart = DayPart.valueOf(timeBucket.name),
+                nowMs = nowMs,
+                seed = dailySeed,
+                preferredLanguages = EchoRecommendationEngine.getOnboardedLanguages(),
+                preferredGenres = EchoRecommendationEngine.getOnboardedGenres(),
+                preferredArtists = EchoRecommendationEngine.getOnboardedArtists(),
+                preferredMoods = EchoRecommendationEngine.getOnboardedMoods()
+            ),
             limit = limit,
             explore = ExploreConfig(enabled = explorationAlpha > 0f, strength = explorationAlpha),
             diversity = lambdaMmr

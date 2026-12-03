@@ -9,7 +9,9 @@ import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.PinnedLibraryStore
+import com.spotify.clone.core.data.SampleCatalog
 import com.spotify.clone.core.data.SearchHistoryRepository
+import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.data.recognition.PendingTagStore
 import com.spotify.clone.core.data.recognition.RecognitionHistoryStore
 import com.spotify.clone.core.database.AppDatabase
@@ -29,8 +31,13 @@ import com.spotify.clone.core.signals.SignalStore
 import com.spotify.clone.core.signals.SignalStoreProvider
 import com.spotify.clone.core.telemetry.EchoTelemetryManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -132,6 +139,9 @@ class BackupRepository(
                 EchoTasteMlModel.exportState()?.let { put("tasteModelState", Base64.getEncoder().encodeToString(it)) }
                 put("tasteSignals", serializeSharedPrefs(PREFS_TASTE_SIGNALS))
                 put("dailyFeed", serializeSharedPrefs(PREFS_DAILY_FEED))
+                put("userProfile", serializeSharedPrefs(PREFS_USER_PROFILE))
+                put("pinnedLibrary", serializeSharedPrefs(PREFS_PINNED_LIBRARY))
+                put("homeSections", serializeSharedPrefs(PREFS_HOME_SECTIONS))
             }
 
             Result.success(root.toString(2))
@@ -265,19 +275,42 @@ class BackupRepository(
             }
 
             val signals = root.optJSONObject("signals")?.let { BackupSignalsCodec.decode(it) }
-            val decodedTasteBytes = root.safeOptString("tasteModelState").takeIf { it.isNotEmpty() }?.let {
-                Base64.getDecoder().decode(it)
+            val decodedTasteBytes = root.safeOptString("tasteModelState").takeIf { it.isNotEmpty() }?.let { encoded ->
+                runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
             }
+
+            // Ensure any catalog/onboarding track referenced by a playlist row exists in `tracks` so SQL INNER JOIN never drops it.
+            val trackIdsInPayload = tracks.mapTo(HashSet()) { it.id }
+            val recoveredTracks = ArrayList<TrackEntity>()
+            refs.forEach { ref ->
+                if (ref.trackId !in trackIdsInPayload) {
+                    val fallback = SampleCatalog.sampleTracksById[ref.trackId]
+                        ?: WorldOnboardingCatalog.findSongById(ref.trackId)?.toTrack()
+                    if (fallback != null && trackIdsInPayload.add(fallback.id)) {
+                        recoveredTracks.add(TrackEntity.fromDomainModel(fallback))
+                    }
+                }
+            }
+            val allRestoreTracks = (tracks + recoveredTracks).distinctBy { it.id }
+            val refsByPlaylist = refs.groupBy { it.playlistId }
 
             database.withTransaction {
                 val trackDao = database.trackDao()
                 val playlistDao = database.playlistDao()
-                if (tracks.isNotEmpty()) trackDao.insertTracks(tracks)
+                if (allRestoreTracks.isNotEmpty()) trackDao.insertTracksPreservingFavorites(allRestoreTracks)
                 playlists.forEach { playlist ->
                     playlistDao.insertPlaylist(playlist)
-                    playlistDao.clearPlaylistTracks(playlist.id)
+                    val incomingRefs = refsByPlaylist[playlist.id].orEmpty()
+                    if (incomingRefs.isNotEmpty() || playlistDao.countTracksInPlaylist(playlist.id) == 0) {
+                        playlistDao.clearPlaylistTracks(playlist.id)
+                    }
                 }
-                refs.forEach { playlistDao.addTrackToPlaylist(it) }
+                val validTrackIds = allRestoreTracks.mapTo(HashSet()) { it.id }
+                refs.forEach { ref ->
+                    if (ref.trackId in validTrackIds || trackDao.getTrackById(ref.trackId) != null) {
+                        playlistDao.addTrackToPlaylist(ref)
+                    }
+                }
 
                 if (signals != null) {
                     // Signals are aggregates of one listening history: replace, never merge two histories.
@@ -297,6 +330,17 @@ class BackupRepository(
                 SettingsManager.reload()
             }
             root.optJSONObject("downloadSettings")?.let { restoreSharedPrefs(PREFS_DOWNLOADS, it) }
+            root.optJSONObject("userProfile")?.let {
+                restoreSharedPrefs(PREFS_USER_PROFILE, it)
+                runCatching { UserProfileManager.reload(appContext) }
+            }
+            root.optJSONObject("pinnedLibrary")?.let {
+                restoreSharedPrefs(PREFS_PINNED_LIBRARY, it)
+                runCatching { PinnedLibraryStore.reload(appContext) }
+            }
+            root.optJSONObject("homeSections")?.let {
+                restoreSharedPrefs(PREFS_HOME_SECTIONS, it)
+            }
             root.optJSONObject("tasteSignals")?.let {
                 restoreSharedPrefs(PREFS_TASTE_SIGNALS, it)
                 runCatching { EchoRecommendationEngine.reloadSignalsFromPrefs(appContext) }
@@ -339,6 +383,9 @@ class BackupRepository(
             runCatching { RecognitionHistoryStore(appContext).clear() }
             runCatching { PendingTagStore(appContext).clear() }
             runCatching { EchoTelemetryManager.getInstanceIfInitialized()?.resetIdentity() }
+            runCatching {
+                com.spotify.clone.core.social.scrobble.OfflineScrobbleQueue(appContext).clear()
+            }
             AudioRepository.clearAllCaches()
 
             listOf(
@@ -349,12 +396,16 @@ class BackupRepository(
                 "echo_scrobble_prefs",
                 "echo_jam_prefs",
                 "echo_discord_prefs",
-                "echo_telemetry_prefs"
+                "echo_telemetry_prefs",
+                "echo_theme_prefs",
+                "echo_dsp_prefs",
+                "echo_automix_prefs"
             ).forEach { name ->
                 appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
             }
 
             clearDerivedFiles()
+            clearRollingSnapshot()
 
             if (clearDownloads) {
                 appContext.getSharedPreferences(PREFS_DOWNLOADS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -442,7 +493,10 @@ class BackupRepository(
                 "boolean" -> editor.putBoolean(key, entry.optBoolean("value"))
                 "int" -> editor.putInt(key, entry.optInt("value"))
                 "long" -> editor.putLong(key, entry.optLong("value"))
-                "float" -> editor.putFloat(key, entry.optDouble("value").toFloat())
+                "float" -> {
+                    val f = entry.optDouble("value", 0.0).toFloat()
+                    if (f.isFinite()) editor.putFloat(key, f)
+                }
                 "string" -> if (!entry.isNull("value")) editor.putString(key, entry.optString("value"))
                 "string_set" -> {
                     val arr = entry.optJSONArray("value") ?: JSONArray()
@@ -457,14 +511,90 @@ class BackupRepository(
         editor.apply()
     }
 
+    /** Saves a rolling on-device snapshot of all playlists, saved songs, and preferences for update recovery. */
+    suspend fun saveRollingSnapshot(): Result<Unit> = snapshotMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                val trackCount = database.trackDao().countTracks()
+                val playlistCount = database.playlistDao().countPlaylists()
+                if (trackCount == 0 && playlistCount == 0) return@withContext Result.success(Unit)
+                val jsonStr = createBackupJson().getOrElse { return@withContext Result.failure(it) }
+                snapshotTargets().forEach { target ->
+                    runCatching {
+                        target.parentFile?.mkdirs()
+                        val tmp = File(target.parentFile, "${target.name}.tmp")
+                        tmp.writeText(jsonStr, StandardCharsets.UTF_8)
+                        if (!tmp.renameTo(target)) {
+                            target.writeText(jsonStr, StandardCharsets.UTF_8)
+                            tmp.delete()
+                        }
+                    }
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    /** Restores saved playlists and songs automatically if Room is unexpectedly empty after an update. */
+    suspend fun restoreRollingSnapshotIfEmpty(): Boolean = snapshotMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                val hasTracks = database.trackDao().countTracks() > 0
+                val hasPlaylists = database.playlistDao().countPlaylists() > 0
+                if (hasTracks || hasPlaylists) return@withContext false
+                val source = snapshotTargets().firstOrNull { it.exists() && it.length() > 16L }
+                    ?: return@withContext false
+                val payload = source.readText(StandardCharsets.UTF_8)
+                restoreFromJson(payload).isSuccess
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Auto-restore snapshot skipped: ${e.message}")
+                false
+            }
+        }
+    }
+
+    fun clearRollingSnapshot() {
+        snapshotTargets().forEach { runCatching { it.delete() } }
+    }
+
+    private fun snapshotTargets(): List<File> = buildList {
+        add(File(appContext.filesDir, ROLLING_SNAPSHOT_NAME))
+        appContext.getExternalFilesDir(null)?.let { add(File(it, ROLLING_SNAPSHOT_NAME)) }
+    }
+
     companion object {
         private const val TAG = "BackupRepository"
         const val SCHEMA_VERSION = 2
+        private const val ROLLING_SNAPSHOT_NAME = "echo_library_snapshot_v1.json"
         private const val PREFS_APP_SETTINGS = "echo_app_settings"
         private const val PREFS_DOWNLOADS = "echo_offline_downloads"
         private const val PREFS_TASTE_MODEL = "echo_ml_taste_model_v1"
         private const val PREFS_TASTE_SIGNALS = "echo_taste_signals"
         private const val PREFS_DAILY_FEED = "echo_daily_feed_prefs"
+        private const val PREFS_USER_PROFILE = "echo_user_profile"
+        private const val PREFS_PINNED_LIBRARY = "echo_pinned_library"
+        private const val PREFS_HOME_SECTIONS = "echo_home_sections"
+
+        private val snapshotMutex = Mutex()
+        private val snapshotScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        @Volatile
+        private var lastSnapshotScheduledMs = 0L
+
+        fun scheduleRollingSnapshot(context: Context) {
+            val now = System.currentTimeMillis()
+            if (now - lastSnapshotScheduledMs < 1_500L) return
+            lastSnapshotScheduledMs = now
+            val appCtx = context.applicationContext
+            snapshotScope.launch {
+                runCatching { BackupRepository(appCtx).saveRollingSnapshot() }
+            }
+        }
 
         /** Newest raw events kept in a backup; aggregates carry the long-term history. */
         const val BACKUP_MAX_EVENTS = 5_000

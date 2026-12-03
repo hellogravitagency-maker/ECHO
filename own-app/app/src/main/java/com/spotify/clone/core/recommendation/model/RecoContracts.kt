@@ -1,5 +1,7 @@
 package com.spotify.clone.core.recommendation.model
 
+import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Track
 import java.util.Calendar
 import java.util.Locale
@@ -74,7 +76,11 @@ data class RankContext(
     val recentlyPlayed: List<Track> = emptyList(),
     val daypart: DayPart = DayPart.now(),
     val nowMs: Long = System.currentTimeMillis(),
-    val seed: Long = 0L
+    val seed: Long = 0L,
+    val preferredLanguages: Set<String> = emptySet(),
+    val preferredGenres: Set<MusicGenre> = emptySet(),
+    val preferredArtists: Set<String> = emptySet(),
+    val preferredMoods: Set<MusicMood> = emptySet()
 )
 
 /**

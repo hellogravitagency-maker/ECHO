@@ -75,7 +75,8 @@ data class HomeState(
     val newAlbums: List<Playlist> = emptyList(),
     val aiDjState: AiDjState = AiDjState(),
     val trendingTracks: List<Track> = emptyList(),
-    val artists: List<Artist> = emptyList()
+    val artists: List<Artist> = emptyList(),
+    val selectedArtistTracks: List<Track> = emptyList()
 ) : UiState
 
 sealed interface HomeEvent : UiEvent {
@@ -140,6 +141,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val playlists: List<Playlist>,
         val artists: List<Artist>,
         val rawNewSongs: List<Track>,
+        val selectedArtistSongs: List<Track>,
         val topTracks: List<Track>,
         val newAlbums: List<Playlist>
     )
@@ -154,8 +156,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         @Volatile
         private var prewarmCatalogDeferred: Deferred<NetworkCatalogBundle>? = null
 
+        fun clearSessionCache() {
+            cachedHomeState = null
+            cachedDateKey = null
+            prewarmCatalogDeferred = null
+        }
+
         fun prewarm(application: Application) {
             if (!prewarmStarted.compareAndSet(false, true)) return
+            UserProfileManager.init(application)
+            if (!UserProfileManager.hasCompletedOnboarding.value) {
+                EchoRecommendationEngine.init(application)
+                return
+            }
             prewarmCatalogDeferred = prewarmScope.async {
                 val todayKey = DailyFeedCoordinator.formatDateKey()
                 HomeSectionsManager.init(application)
@@ -187,17 +200,38 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             preferredLangs: Set<String>,
             rankedGenres: List<MusicGenre>
         ): NetworkCatalogBundle = kotlinx.coroutines.coroutineScope {
+            val preferredArtists = EchoRecommendationEngine.getOnboardedArtists()
+            val preferredMoods = EchoRecommendationEngine.getOnboardedMoods()
+            val explicitGenres = EchoRecommendationEngine.getOnboardedGenres().toList()
+            val activeGenres = (explicitGenres + rankedGenres).distinct()
             val playlistsDeferred = async {
-                withTimeoutOrNull(3_000L) { repository.getHomePlaylists() }
-                    ?: SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" }
+                withTimeoutOrNull(4_200L) {
+                    repository.getHomePlaylists(
+                        preferredLanguages = preferredLangs,
+                        preferredGenres = activeGenres,
+                        preferredArtists = preferredArtists,
+                        preferredMoods = preferredMoods
+                    )
+                } ?: SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" }
             }
             val artistsDeferred = async {
                 withTimeoutOrNull(2_600L) { repository.getHomeArtists() }
                     ?: SampleCatalog.sampleArtists
             }
+            val selectedArtistSongsDeferred = async {
+                withTimeoutOrNull(3_600L) {
+                    repository.getTracksForArtists(preferredArtists.take(8), perArtistLimit = 8)
+                } ?: emptyList()
+            }
             val newSongsDeferred = async {
-                withTimeoutOrNull(3_200L) { repository.getDailyNewSongsFeed(preferredLangs, rankedGenres) }
-                    ?: emptyList()
+                withTimeoutOrNull(4_800L) {
+                    repository.getDailyNewSongsFeed(
+                        preferredLanguages = preferredLangs,
+                        preferredGenres = activeGenres,
+                        preferredArtists = preferredArtists,
+                        preferredMoods = preferredMoods
+                    )
+                } ?: emptyList()
             }
             val topTracksDeferred = async {
                 withTimeoutOrNull(2_800L) { repository.getDailyTop100() } ?: emptyList()
@@ -209,6 +243,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 playlists = playlistsDeferred.await(),
                 artists = artistsDeferred.await(),
                 rawNewSongs = newSongsDeferred.await(),
+                selectedArtistSongs = selectedArtistSongsDeferred.await(),
                 topTracks = topTracksDeferred.await().ifEmpty { SampleCatalog.sampleTracks },
                 newAlbums = newAlbumsDeferred.await()
             )
@@ -299,6 +334,60 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     rebuildFeedFromTaste(recent, favorites)
                 }
         }
+        viewModelScope.launch {
+            combine(
+                UserProfileManager.favoriteArtists,
+                UserProfileManager.preferredGenres,
+                UserProfileManager.preferredMoods,
+                UserProfileManager.preferredLanguages
+            ) { artists, genres, moods, langs -> listOf(artists, genres, moods, langs) }
+                .debounce(400L)
+                .collect {
+                    if (!UserProfileManager.hasCompletedOnboarding.value) return@collect
+                    val profileArtists = UserProfileManager.favoriteArtists.value
+                    EchoRecommendationEngine.syncSelectedArtists(profileArtists)
+                    AudioRepository.forceInvalidateHomeCache()
+
+                    if (lastCatalogPool.isEmpty() && _uiState.value.featuredPlaylists.isEmpty()) return@collect
+
+                    val missingArtists = profileArtists.filter { art ->
+                        val targetSet = setOf(art)
+                        val countInPool = (lastCatalogPool + _uiState.value.selectedArtistTracks)
+                            .count { tr -> EchoRecommendationEngine.matchesSelectedArtist(tr, targetSet) }
+                        countInPool < 3
+                    }
+                    if (missingArtists.isNotEmpty()) {
+                        val fetched = withContext(Dispatchers.IO) {
+                            runCatching {
+                                withTimeoutOrNull(3_400L) {
+                                    repository.getTracksForArtists(missingArtists, perArtistLimit = 8)
+                                }
+                            }.getOrNull().orEmpty()
+                        }
+                        if (fetched.isNotEmpty()) {
+                            lastCatalogPool = (fetched + lastCatalogPool).distinctBy { homeSongKey(it) }
+                        }
+                    }
+
+                    val recent = runCatching { repository.getRecentlyPlayedTracks().first() }.getOrDefault(emptyList())
+                    val favorites = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
+                    rebuildFeedFromTaste(recent, favorites)
+                }
+        }
+    }
+
+    /** Clears stale pre-onboarding UI state and reloads Home from the user's current selections. */
+    fun resetAndRefresh() {
+        loadJob?.cancel()
+        clearSessionCache()
+        AudioRepository.forceInvalidateHomeCache()
+        FeedBuilders.resetCaches()
+        lastCatalogPool = emptyList()
+        lastRawPlaylists = emptyList()
+        feedFavoriteIds = emptySet()
+        feedRecentIds = emptySet()
+        _uiState.value = HomeState(isLoading = true)
+        loadHomeData(backgroundRefresh = false, forceRefresh = true)
     }
 
     private suspend fun rebuildFeedFromTaste(recent: List<Track>, favorites: List<Track>) {
@@ -312,23 +401,45 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val isFav = t.id in favIds
                 if (t.isFavorite == isFav) t else t.copy(isFavorite = isFav)
             }
-            val pool = (lastCatalogPool + snapshot.newSongsToday + snapshot.trendingTracks +
-                snapshot.featuredPlaylists.flatMap { it.tracks }).distinctBy { it.id }.map(syncFav)
+            val pool = (EchoRecommendationEngine.getOnboardedSongTracks() +
+                lastCatalogPool +
+                snapshot.selectedArtistTracks +
+                snapshot.newSongsToday +
+                snapshot.trendingTracks +
+                snapshot.featuredPlaylists.flatMap { it.tracks }).distinctBy { homeSongKey(it) }.map(syncFav)
+            val selectedArtistTracks = EchoRecommendationEngine.extractSelectedArtistTracks(
+                pool = pool,
+                limit = 20
+            ).map(syncFav)
+            val artistSeededPool = (selectedArtistTracks + EchoRecommendationEngine.filterByUserPreferences(pool, minResults = 8))
+                .distinctBy { homeSongKey(it) }
             val feed = computeFeed(
                 recent = upgradedRecent,
                 favorites = upgradedFavs,
-                pool = pool,
-                newSongs = snapshot.newSongsToday.map(syncFav),
+                pool = artistSeededPool.ifEmpty { pool },
+                newSongs = (selectedArtistTracks + snapshot.newSongsToday.map(syncFav)).distinctBy { homeSongKey(it) },
                 trending = snapshot.trendingTracks.map(syncFav),
             )
-            val optimizedArtists = (EchoRecommendationEngine.getOptimizedHomeArtists(
+            val optimizedRaw = EchoRecommendationEngine.getOptimizedHomeArtists(
                 recentlyPlayed = upgradedRecent,
                 favorites = upgradedFavs,
                 limit = 16
-            ) + snapshot.artists).distinctBy { it.name.lowercase(Locale.ROOT).trim() }.take(18)
-            Triple(feed, upgradedFavs, optimizedArtists)
+            )
+            val optimizedArtists = if (optimizedRaw.size >= 8 || EchoRecommendationEngine.getOnboardedArtists().isNotEmpty()) {
+                optimizedRaw.take(18)
+            } else {
+                (optimizedRaw + snapshot.artists).distinctBy { it.name.lowercase(Locale.ROOT).trim() }.take(18)
+            }
+            listOf(feed, upgradedFavs, optimizedArtists, selectedArtistTracks)
         }
-        val (feed, upgradedFavs, optimizedArtists) = result
+        @Suppress("UNCHECKED_CAST")
+        val feed = result[0] as Feed
+        @Suppress("UNCHECKED_CAST")
+        val upgradedFavs = result[1] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val optimizedArtists = result[2] as List<Artist>
+        @Suppress("UNCHECKED_CAST")
+        val selectedArtistTracks = result[3] as List<Track>
         markFeedInputs(recent, upgradedFavs)
         _uiState.update { current ->
             current.copy(
@@ -344,7 +455,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 featuredPlaylists = (feed.madeForYou + lastRawPlaylists).distinctBy { it.id },
                 madeForYouPlaylists = feed.madeForYou,
                 shelfOrder = feed.shelfOrder,
-                artists = optimizedArtists.ifEmpty { current.artists }
+                artists = optimizedArtists.ifEmpty { current.artists },
+                selectedArtistTracks = selectedArtistTracks
             )
         }
     }
@@ -516,7 +628,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Stage 0: Fast disk cache hydrate (<20 ms) so cold start never stalls on a skeleton.
-            if (!backgroundRefresh && _uiState.value.featuredPlaylists.isEmpty()) {
+            if (!forceRefresh && !backgroundRefresh && _uiState.value.featuredPlaylists.isEmpty()) {
                 val disk = withContext(Dispatchers.IO) { HomeFeedDiskCache.load(getApplication()) }
                 if (disk != null) {
                     val (_, diskState) = disk
@@ -528,6 +640,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     _uiState.update { it.copy(isLoading = true, errorMessage = null) }
                 }
+            } else if (!backgroundRefresh && _uiState.value.featuredPlaylists.isEmpty()) {
+                _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             } else if (!backgroundRefresh) {
                 _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
             }
@@ -538,34 +652,49 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val favorites = runCatching { repository.getFavoriteTracks().first() }.getOrDefault(emptyList())
                 val customAlbums = runCatching { repository.getCustomAlbumsFlow().first() }.getOrDefault(emptyList())
 
-                // Stage 1: First-launch local seed paint (<80 ms) if no disk cache existed.
-                if (_uiState.value.featuredPlaylists.isEmpty()) {
+                // Stage 1: First-launch / post-onboarding local seed paint (<80 ms).
+                if (forceRefresh || _uiState.value.featuredPlaylists.isEmpty()) {
                     val persisted = runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
                     val localPlaylists = SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" }
-                    val localSeedTracks = withContext(Dispatchers.Default) {
-                        SongUpgradeEngine.upgradeCatalogFast(
-                            (persisted + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
+                    val stage1Data = withContext(Dispatchers.Default) {
+                        val rawAll = SongUpgradeEngine.upgradeCatalogFast(
+                            (EchoRecommendationEngine.getOnboardedSongTracks() +
+                                persisted +
+                                WorldOnboardingCatalog.allOnboardingTracks() +
+                                SampleCatalog.sampleTracks)
                         ).distinctBy { homeSongKey(it) }
+                        val localSelectedArtistTracks = EchoRecommendationEngine.extractSelectedArtistTracks(rawAll, limit = 18)
+                        val filteredLocal = (localSelectedArtistTracks + EchoRecommendationEngine.filterByUserPreferences(rawAll, minResults = 12))
+                            .distinctBy { homeSongKey(it) }
+                        localSelectedArtistTracks to filteredLocal
                     }
+                    val localSelectedArtistTracks = stage1Data.first
+                    val localSeedTracks = stage1Data.second
                     lastRawPlaylists = localPlaylists
                     val localFeed = computeFeed(
                         recent = recent,
                         favorites = favorites,
                         pool = localSeedTracks,
-                        newSongs = localSeedTracks.take(24),
-                        trending = SampleCatalog.sampleTracks,
+                        newSongs = (localSelectedArtistTracks + localSeedTracks).distinctBy { homeSongKey(it) }.take(24),
+                        trending = localSeedTracks.take(15),
                     )
                     val localArtists = withContext(Dispatchers.Default) {
-                        (EchoRecommendationEngine.getOptimizedHomeArtists(recent, favorites, 16) +
-                            SampleCatalog.sampleArtists)
-                            .distinctBy { it.name.lowercase(Locale.ROOT).trim() }
-                            .take(18)
+                        val optimized = EchoRecommendationEngine.getOptimizedHomeArtists(recent, favorites, 18)
+                        if (optimized.size >= 8 || EchoRecommendationEngine.getOnboardedLanguages().isNotEmpty() ||
+                            EchoRecommendationEngine.getOnboardedArtists().isNotEmpty()
+                        ) {
+                            optimized.take(18)
+                        } else {
+                            (optimized + SampleCatalog.sampleArtists)
+                                .distinctBy { it.name.lowercase(Locale.ROOT).trim() }
+                                .take(18)
+                        }
                     }
                     lastCatalogPool = localSeedTracks
                     _uiState.update { current ->
                         current.copy(
                             isLoading = false,
-                            isRefreshing = false,
+                            isRefreshing = forceRefresh,
                             errorMessage = null,
                             dailyDateLabel = DailyFeedCoordinator.friendlyDateLabel(),
                             lastUpdatedDateKey = todayKey,
@@ -583,6 +712,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             trendingTracks = localFeed.deduped.trending,
                             newAlbums = customAlbums.ifEmpty { localPlaylists.drop(1) },
                             artists = localArtists,
+                            selectedArtistTracks = localSelectedArtistTracks
                         )
                     }
                 }
@@ -603,6 +733,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val playlists = networkBundle.playlists
                 val artists = networkBundle.artists
                 val rawNewSongs = networkBundle.rawNewSongs
+                val selectedArtistSongs = networkBundle.selectedArtistSongs
                 val topTracks = networkBundle.topTracks
                 val newAlbums = networkBundle.newAlbums
 
@@ -614,21 +745,43 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     if (t.isFavorite == fav) t else t.copy(isFavorite = fav)
                 }
                 val prepared = withContext(Dispatchers.Default) {
+                    val onboardTracks = EchoRecommendationEngine.filterByUserPreferences(
+                        WorldOnboardingCatalog.allOnboardingTracks(),
+                        minResults = 8
+                    )
                     val combinedPool = SongUpgradeEngine.upgradeCatalogFast(
-                        rawNewSongs + topTracks + playlists.flatMap { it.tracks } + newAlbums.flatMap { it.tracks } + SampleCatalog.sampleTracks
+                        selectedArtistSongs +
+                            EchoRecommendationEngine.getOnboardedSongTracks() +
+                            rawNewSongs +
+                            playlists.flatMap { it.tracks } +
+                            onboardTracks +
+                            newAlbums.flatMap { it.tracks } +
+                            topTracks +
+                            SampleCatalog.sampleTracks
                     ).distinctBy { homeSongKey(it) }.map(syncFav)
-                    val mlNewSongs = EchoTasteMlModel.rankCandidatesWithMl(
-                        candidates = rawNewSongs.ifEmpty { topTracks },
+                    val selectedArtistTracks = EchoRecommendationEngine.extractSelectedArtistTracks(
+                        pool = (selectedArtistSongs + combinedPool).distinctBy { homeSongKey(it) },
+                        limit = 20
+                    ).map(syncFav)
+                    val preferredNewCandidates = (selectedArtistTracks + EchoRecommendationEngine.filterByUserPreferences(
+                        (selectedArtistSongs + rawNewSongs + onboardTracks).ifEmpty { topTracks },
+                        minResults = 10
+                    )).distinctBy { homeSongKey(it) }
+                    val mlNewSongs = (selectedArtistTracks.take(10) + EchoTasteMlModel.rankCandidatesWithMl(
+                        candidates = preferredNewCandidates,
                         favorites = favorites,
                         recentlyPlayed = recent,
                         limit = 34,
                         dailySeed = todaySeed
-                    ).map { syncFav(it.track) }
-                    val syncedTrending = SongUpgradeEngine.upgradeCatalogFast(topTracks).map(syncFav)
+                    ).map { syncFav(it.track) }).distinctBy { homeSongKey(it) }
+                    val syncedTrending = EchoRecommendationEngine.filterByUserPreferences(
+                        SongUpgradeEngine.upgradeCatalogFast(topTracks + onboardTracks),
+                        minResults = 10
+                    ).map(syncFav)
                     val alignedNewAlbums = (customAlbums + newAlbums)
                         .map { EchoRecommendationEngine.alignAlbumWithSongsGenreAndSync(it) }
                         .distinctBy { it.name.lowercase().trim() }
-                    listOf(combinedPool, mlNewSongs, syncedTrending, alignedNewAlbums)
+                    listOf(combinedPool, mlNewSongs, syncedTrending, alignedNewAlbums, selectedArtistTracks)
                 }
                 @Suppress("UNCHECKED_CAST")
                 val combinedPool = prepared[0] as List<Track>
@@ -638,6 +791,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val syncedTrending = prepared[2] as List<Track>
                 @Suppress("UNCHECKED_CAST")
                 val alignedNewAlbums = prepared[3] as List<Playlist>
+                @Suppress("UNCHECKED_CAST")
+                val selectedArtistTracks = prepared[4] as List<Track>
 
                 val feed = computeFeed(
                     recent = recent,
@@ -670,7 +825,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         shelfOrder = feed.shelfOrder,
                         trendingTracks = feed.deduped.trending,
                         newAlbums = alignedNewAlbums.ifEmpty { playlists.drop(2) },
-                        artists = artists
+                        artists = artists,
+                        selectedArtistTracks = selectedArtistTracks
                     )
                 }
 
@@ -770,7 +926,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             is HomeEvent.StartArtistRadio -> {
                 viewModelScope.launch {
-                    val tracks = runCatching { repository.search(event.artist.name) }.getOrDefault(emptyList())
+                    val tracks = runCatching { repository.getArtistTracks(event.artist.name, limit = 15) }
+                        .getOrDefault(emptyList())
                     if (tracks.isNotEmpty()) {
                         musicController.playSameGenreRadio(tracks.first())
                     }

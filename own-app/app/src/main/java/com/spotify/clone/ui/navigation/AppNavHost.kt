@@ -80,15 +80,14 @@ import com.spotify.clone.ui.podcast.PodcastShowScreen
 import com.spotify.clone.ui.podcast.PodcastsScreen
 import com.spotify.clone.ui.recognition.IdentifiedSongInAppBanner
 import com.spotify.clone.ui.recognition.RecognitionScreen
+import com.spotify.clone.ui.search.SearchEvent
 import com.spotify.clone.ui.search.SearchScreen
 import com.spotify.clone.ui.search.SearchViewModel
 import com.spotify.clone.ui.settings.SettingsScreen
 import com.spotify.clone.ui.shell.MainShell
 import com.spotify.clone.ui.social.JamScreen
 import com.spotify.clone.ui.stats.ListeningStatsScreen
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private var lastPopTimeMs = 0L
@@ -210,6 +209,22 @@ fun AppNavHost(
                 }
             }
 
+            if (intent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
+                val query = intent.getStringExtra(android.app.SearchManager.QUERY)?.trim().orEmpty()
+                if (query.isNotBlank()) {
+                    val results = repository.search(query)
+                    if (results.isNotEmpty()) {
+                        musicController.playTrack(results.first(), results)
+                        isPlayerExpanded = true
+                    } else {
+                        searchViewModel.dispatch(SearchEvent.ExecuteSearch(query))
+                        returnToMainShellTab(1)
+                    }
+                } else {
+                    returnToMainShellTab(1)
+                }
+            }
+
             intent.getStringExtra(EchoNotificationManager.EXTRA_DEEP_LINK)?.let { rawLink ->
                 val link = rawLink.trim()
                 val path = link.substringBefore("?").lowercase()
@@ -237,7 +252,16 @@ fun AppNavHost(
                         isPlayerExpanded = false
                         navController.navigate(Screen.Recognition.route) { launchSingleTop = true }
                     }
-                    "library" -> returnToMainShellTab(2)
+                    "library" -> {
+                        val tab = query.split("&")
+                            .firstOrNull { it.startsWith("tab=") }
+                            ?.substringAfter("tab=")
+                            ?.lowercase()
+                        if (tab == "downloads" || tab == "downloaded") {
+                            libraryViewModel.dispatch(LibraryEvent.SelectFilter("Downloaded"))
+                        }
+                        returnToMainShellTab(2)
+                    }
                     "discover" -> {
                         isPlayerExpanded = false
                         navController.navigate(Screen.Discover.route) { launchSingleTop = true }
@@ -315,7 +339,13 @@ fun AppNavHost(
                     }
                     "home" -> returnToMainShellTab(0)
                     "search" -> returnToMainShellTab(1)
-                    "library" -> returnToMainShellTab(2)
+                    "library" -> {
+                        val tab = dataUri.getQueryParameter("tab")?.lowercase()
+                        if (tab == "downloads" || tab == "downloaded") {
+                            libraryViewModel.dispatch(LibraryEvent.SelectFilter("Downloaded"))
+                        }
+                        returnToMainShellTab(2)
+                    }
                     "stats" -> {
                         isPlayerExpanded = false
                         navController.navigate(Screen.Stats.route) { launchSingleTop = true }
@@ -543,7 +573,7 @@ private fun RootNavHost(
         composable(Screen.Onboarding.route) {
             OnboardingScreen(
                 onFinished = {
-                    homeViewModel.dispatch(HomeEvent.Refresh)
+                    homeViewModel.resetAndRefresh()
                     navController.navigate(Screen.MainShell.route) {
                         popUpTo(navController.graph.id) { inclusive = true }
                         launchSingleTop = true
@@ -701,9 +731,8 @@ private fun RootNavHost(
         }
 
         composable(Screen.Jam.route) { backStackEntry ->
-            val currentTrack by remember {
-                musicController.playbackState.map { it.currentTrack }.distinctUntilChanged()
-            }.collectAsState(initial = musicController.playbackState.value.currentTrack)
+            val playbackState by musicController.playbackState.collectAsState()
+            val currentTrack = playbackState.currentTrack
             PredictiveBackScreen(onBack = { navController.safePopBackStack(backStackEntry) }) {
                 JamScreen(
                     musicController = musicController,

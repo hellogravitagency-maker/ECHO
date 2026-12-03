@@ -242,6 +242,13 @@ class TrackDownloadManager private constructor(context: Context) {
             val invalidTrackIds = tracksSet.filter { trackId ->
                 findTrackFileOnDisk(trackId) == null && findSafUriForTrack(trackId) == null
             }.toSet()
+            val playlistTrackIds = if (persistedStandalone == null) {
+                _downloadedPlaylistIds.value.flatMap { pid ->
+                    getDownloadedPlaylist(pid)?.tracks?.map { it.id }.orEmpty()
+                }.toSet()
+            } else {
+                emptySet()
+            }
 
             synchronized(stateLock) {
                 val current = _downloadedTrackIds.value
@@ -254,9 +261,6 @@ class TrackDownloadManager private constructor(context: Context) {
                 if (persistedStandalone != null) {
                     _standaloneTrackIds.value = _standaloneTrackIds.value.intersect(validTrackIds)
                 } else {
-                    val playlistTrackIds = _downloadedPlaylistIds.value.flatMap { pid ->
-                        getDownloadedPlaylist(pid)?.tracks?.map { it.id }.orEmpty()
-                    }.toSet()
                     val inferredStandalone = validTrackIds - playlistTrackIds
                     _standaloneTrackIds.value = inferredStandalone
                     prefs.edit().putStringSet(KEY_STANDALONE_TRACK_IDS, inferredStandalone).apply()
@@ -439,14 +443,35 @@ class TrackDownloadManager private constructor(context: Context) {
                     val encUrl = track.mediaUri.removePrefix("saavn_enc:")
                     FullTrackStreamResolver.resolveAuthToken(encUrl, bitrate = "320")
                         ?: FullTrackStreamResolver.resolveAuthToken(encUrl, bitrate = "160")
-                        ?: FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName)
+                        ?: FullTrackStreamResolver.resolveStreamUrl(
+                            title = track.title,
+                            artistName = track.artistName,
+                            albumName = track.albumName,
+                            durationMs = track.durationMs.takeIf { it > 0L },
+                            languageHint = track.genre,
+                            trackIdHint = track.id
+                        )
                 } else {
-                    FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName)
+                    FullTrackStreamResolver.resolveStreamUrl(
+                        title = track.title,
+                        artistName = track.artistName,
+                        albumName = track.albumName,
+                        durationMs = track.durationMs.takeIf { it > 0L },
+                        languageHint = track.genre,
+                        trackIdHint = track.id
+                    )
                 }
             }
 
             if (streamUrl.isNullOrBlank() || streamUrl == "false" || streamUrl.startsWith("saavn_enc:") || streamUrl.startsWith("spotify:")) {
-                streamUrl = FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName)
+                streamUrl = FullTrackStreamResolver.resolveStreamUrl(
+                    title = track.title,
+                    artistName = track.artistName,
+                    albumName = track.albumName,
+                    durationMs = track.durationMs.takeIf { it > 0L },
+                    languageHint = track.genre,
+                    trackIdHint = track.id
+                )
             }
 
             if (streamUrl.isNullOrBlank() || streamUrl == "false") {
@@ -704,6 +729,8 @@ class TrackDownloadManager private constructor(context: Context) {
             val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
             lrcFile.writeText(lrcText, StandardCharsets.UTF_8)
             lrcText
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w(TAG, "Failed to generate .lrc for ${track.title}: ${e.message}")
             null

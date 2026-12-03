@@ -15,8 +15,8 @@ android {
         applicationId = "com.echo.musicplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "2.6.6"
+        versionCode = 19
+        versionName = "2.6.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

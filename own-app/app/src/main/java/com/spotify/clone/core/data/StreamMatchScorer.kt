@@ -7,7 +7,8 @@ internal data class StreamRequest(
     val title: String,
     val artist: String,
     val album: String = "",
-    val durationMs: Long? = null
+    val durationMs: Long? = null,
+    val language: String = ""
 )
 
 /** One search hit from a stream provider, already reduced to plain text fields. */
@@ -18,7 +19,8 @@ internal data class StreamCandidate(
     val album: String = "",
     val durationSec: Long? = null,
     /** Position in the provider result list; last tie-break so ordering is deterministic. */
-    val index: Int = 0
+    val index: Int = 0,
+    val language: String = ""
 )
 
 internal data class StreamMatch(
@@ -71,6 +73,45 @@ internal object StreamMatchScorer {
     )
     private val UNKNOWN_ARTISTS = setOf("", "unknown", "unknown artist", "various", "various artists", "va")
     private val UNKNOWN_ALBUMS = setOf("", "single", "unknown", "unknown album")
+
+    private val LANGUAGE_ALIASES: Map<String, String> = mapOf(
+        "te" to "telugu", "telugu" to "telugu", "tollywood" to "telugu",
+        "hi" to "hindi", "hindi" to "hindi", "bollywood" to "hindi",
+        "ta" to "tamil", "tamil" to "tamil", "kollywood" to "tamil",
+        "ml" to "malayalam", "malayalam" to "malayalam",
+        "kn" to "kannada", "kannada" to "kannada",
+        "pa" to "punjabi", "punjabi" to "punjabi",
+        "mr" to "marathi", "marathi" to "marathi",
+        "bn" to "bengali", "bengali" to "bengali",
+        "gu" to "gujarati", "gujarati" to "gujarati",
+        "ur" to "urdu", "urdu" to "urdu",
+        "en" to "english", "english" to "english",
+        "ko" to "korean", "korean" to "korean", "k-pop" to "korean", "kpop" to "korean",
+        "es" to "spanish", "spanish" to "spanish", "latin" to "spanish",
+        "ja" to "japanese", "japanese" to "japanese", "j-pop" to "japanese", "jpop" to "japanese",
+        "bhojpuri" to "bhojpuri"
+    )
+    private val EXPLICIT_TEXT_LANGUAGES = listOf(
+        "telugu", "hindi", "tamil", "malayalam", "kannada", "punjabi",
+        "marathi", "bengali", "bhojpuri", "english", "korean", "spanish", "japanese"
+    )
+
+    fun canonicalLanguage(raw: String): String {
+        val cleaned = MatchText.fold(raw)
+        if (cleaned.isEmpty()) return ""
+        LANGUAGE_ALIASES[cleaned]?.let { return it }
+        return LANGUAGE_ALIASES.entries.firstOrNull { (k, _) ->
+            cleaned.split(' ').any { it == k }
+        }?.value.orEmpty()
+    }
+
+    fun inferLanguageFromMetadata(languageHint: String, title: String, album: String): String {
+        canonicalLanguage(languageHint).takeIf { it.isNotEmpty() }?.let { return it }
+        val folded = MatchText.fold("$title $album")
+        if (folded.isEmpty()) return ""
+        val tokens = folded.split(' ')
+        return EXPLICIT_TEXT_LANGUAGES.firstOrNull { lang -> tokens.any { it == lang } }.orEmpty()
+    }
 
     private val ARTIST_SPLIT_REGEX = Regex(
         "\\s*(?:[,&/;\u2022]|\\band\\b|\\bx\\b|\\bwith\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b)\\s*",
@@ -188,6 +229,13 @@ internal object StreamMatchScorer {
         val candAlbum = MatchText.fold(MatchText.coreAlbum(candidate.album))
         if (reqAlbum !in UNKNOWN_ALBUMS && candAlbum.isNotEmpty() && MatchText.similarity(reqAlbum, candAlbum) >= 0.8) {
             total += 5.0
+        }
+
+        // 6. Language guard: prevent dubbed different-language versions from overriding the original track language.
+        val reqLang = canonicalLanguage(request.language)
+        val candLang = inferLanguageFromMetadata(candidate.language, candidate.title, candidate.album)
+        if (reqLang.isNotEmpty() && candLang.isNotEmpty()) {
+            total += if (reqLang == candLang) 22.0 else -45.0
         }
 
         return StreamMatch(total, title, artist, diffSec, compilation)

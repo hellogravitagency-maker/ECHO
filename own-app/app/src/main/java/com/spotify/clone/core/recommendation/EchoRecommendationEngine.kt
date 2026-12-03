@@ -7,9 +7,11 @@ import com.spotify.clone.core.data.WorldOnboardingCatalog
 import com.spotify.clone.core.model.Artist
 import com.spotify.clone.core.model.EditorialBanner
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.player.SmartRadioQueue
+import com.spotify.clone.core.profile.UserProfileManager
 import com.spotify.clone.core.recommendation.feed.FeedBuilders
 import com.spotify.clone.core.recommendation.feed.ShelfBandit
 import com.spotify.clone.core.recommendation.model.ScoredTrack
@@ -73,6 +75,7 @@ object EchoRecommendationEngine {
     private const val KEY_SEED_GENRES = "onboarded_genres"
     private const val KEY_SEED_LANGUAGES = "onboarded_languages"
     private const val KEY_SEED_SONGS = "onboarded_songs"
+    private const val KEY_SEED_MOODS = "onboarded_moods"
     private const val KEY_DISMISSED_PREFIX = "dismissed_snooze_"
     private const val SNOOZE_DURATION_MS = 30L * 24L * 60L * 60L * 1000L
 
@@ -82,6 +85,7 @@ object EchoRecommendationEngine {
     @Volatile private var inMemorySeedGenres: Set<String> = emptySet()
     @Volatile private var inMemorySeedLanguages: Set<String> = emptySet()
     @Volatile private var inMemorySeedSongs: Set<String> = emptySet()
+    @Volatile private var inMemorySeedMoods: Set<String> = emptySet()
     @Volatile private var inMemorySeedSongTracks: List<Track> = emptyList()
 
     private const val PLAY_WEIGHT = 2.0f
@@ -108,10 +112,26 @@ object EchoRecommendationEngine {
     fun init(context: Context) {
         EchoTasteMlModel.init(context)
         DailyFeedCoordinator.init(context)
+        UserProfileManager.init(context)
         if (prefs == null) {
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
             loadSignalsFromPrefsLocked(p)
+            if (UserProfileManager.hasCompletedOnboarding.value &&
+                inMemorySeedGenres.isEmpty() &&
+                inMemorySeedLanguages.isEmpty() &&
+                inMemorySeedArtists.isEmpty()
+            ) {
+                val profSongs = UserProfileManager.favoriteSongIds.value
+                seedOnboardingPreferences(
+                    languages = UserProfileManager.preferredLanguages.value,
+                    genreIds = UserProfileManager.preferredGenres.value,
+                    artists = UserProfileManager.favoriteArtists.value,
+                    songIds = profSongs,
+                    moodIds = UserProfileManager.preferredMoods.value,
+                    resetPreviousSeeds = false
+                )
+            }
         }
     }
 
@@ -130,6 +150,7 @@ object EchoRecommendationEngine {
         inMemorySeedGenres = p.getStringSet(KEY_SEED_GENRES, emptySet())?.toSet() ?: emptySet()
         inMemorySeedLanguages = p.getStringSet(KEY_SEED_LANGUAGES, emptySet())?.toSet() ?: emptySet()
         inMemorySeedSongs = p.getStringSet(KEY_SEED_SONGS, emptySet())?.toSet() ?: emptySet()
+        inMemorySeedMoods = p.getStringSet(KEY_SEED_MOODS, emptySet())?.toSet() ?: emptySet()
         inMemorySeedSongTracks = inMemorySeedSongs.mapNotNull { WorldOnboardingCatalog.findSongById(it)?.toTrack() }
         inMemoryDismissedUntil.clear()
         val now = System.currentTimeMillis()
@@ -146,7 +167,9 @@ object EchoRecommendationEngine {
         genreIds: Set<String>,
         artists: Set<String>,
         songIds: Set<String> = emptySet(),
-        songTracks: List<Track> = emptyList()
+        songTracks: List<Track> = emptyList(),
+        moodIds: Set<String> = emptySet(),
+        resetPreviousSeeds: Boolean = true
     ) {
         val resolvedTracks = (songTracks + songIds.mapNotNull { WorldOnboardingCatalog.findSongById(it)?.toTrack() })
             .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
@@ -158,46 +181,73 @@ object EchoRecommendationEngine {
         val cleanGenres = genreIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val cleanLangs = languages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val cleanSongIds = (songIds + resolvedTracks.map { it.id }).map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val cleanMoods = moodIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val moodGenres = MusicMood.fromIds(cleanMoods).flatMapTo(HashSet()) { m -> m.relatedGenres.map { it.id } }
 
         inMemorySeedArtists = cleanArtists
         inMemorySeedGenres = cleanGenres
         inMemorySeedLanguages = cleanLangs
         inMemorySeedSongs = cleanSongIds
+        inMemorySeedMoods = cleanMoods
         inMemorySeedSongTracks = resolvedTracks
+        FeedBuilders.resetCaches()
+
         EchoTasteMlModel.seedFromPreferences(
             artists = cleanArtists,
             genreIds = cleanGenres,
             languages = cleanLangs,
             catalogSeedTracks = (resolvedTracks + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
                 .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) },
-            selectedSongTracks = resolvedTracks
+            selectedSongTracks = resolvedTracks,
+            moodIds = cleanMoods,
+            resetPreviousSeeds = resetPreviousSeeds
         )
 
         val p = prefs ?: return
         val editor = p.edit()
+        if (resetPreviousSeeds) {
+            p.all.keys.filter { it.startsWith(KEY_ARTIST_PREFIX) || it.startsWith(KEY_GENRE_PREFIX) }
+                .forEach { editor.remove(it) }
+        }
+        editor
             .putStringSet(KEY_SEED_ARTISTS, cleanArtists)
             .putStringSet(KEY_SEED_GENRES, cleanGenres)
             .putStringSet(KEY_SEED_LANGUAGES, cleanLangs)
             .putStringSet(KEY_SEED_SONGS, cleanSongIds)
+            .putStringSet(KEY_SEED_MOODS, cleanMoods)
 
         cleanArtists.forEach { ak ->
-            val current = p.getInt("$KEY_ARTIST_PREFIX$ak", 0)
-            if (current < 4) editor.putInt("$KEY_ARTIST_PREFIX$ak", 4)
+            val current = if (resetPreviousSeeds) 0 else p.getInt("$KEY_ARTIST_PREFIX$ak", 0)
+            if (current < 5) editor.putInt("$KEY_ARTIST_PREFIX$ak", 5)
         }
         cleanGenres.forEach { gid ->
-            val current = p.getInt("$KEY_GENRE_PREFIX$gid", 0)
-            if (current < 4) editor.putInt("$KEY_GENRE_PREFIX$gid", 4)
+            val current = if (resetPreviousSeeds) 0 else p.getInt("$KEY_GENRE_PREFIX$gid", 0)
+            if (current < 6) editor.putInt("$KEY_GENRE_PREFIX$gid", 6)
         }
-        cleanLangs.forEach { lang ->
-            WorldOnboardingCatalog.genresForLanguage(lang).forEach { gid ->
-                if (p.getInt("$KEY_GENRE_PREFIX$gid", 0) < 3) editor.putInt("$KEY_GENRE_PREFIX$gid", 3)
+        moodGenres.forEach { gid ->
+            if (gid !in cleanGenres) {
+                val current = if (resetPreviousSeeds) 0 else p.getInt("$KEY_GENRE_PREFIX$gid", 0)
+                if (current < 3) editor.putInt("$KEY_GENRE_PREFIX$gid", 3)
+            }
+        }
+        if (cleanGenres.isEmpty()) {
+            cleanLangs.forEach { lang ->
+                WorldOnboardingCatalog.genresForLanguage(lang).forEach { gid ->
+                    val current = if (resetPreviousSeeds) 0 else p.getInt("$KEY_GENRE_PREFIX$gid", 0)
+                    if (current < 3) editor.putInt("$KEY_GENRE_PREFIX$gid", 3)
+                }
             }
         }
         resolvedTracks.forEach { tr ->
             val sk = SmartRadioQueue.normalizedSongKey(tr.title, tr.artistName)
-            if (p.getInt("$KEY_PLAY_PREFIX$sk", 0) < 2) editor.putInt("$KEY_PLAY_PREFIX$sk", 2)
+            if ((if (resetPreviousSeeds) 0 else p.getInt("$KEY_PLAY_PREFIX$sk", 0)) < 2) {
+                editor.putInt("$KEY_PLAY_PREFIX$sk", 2)
+            }
             val gk = MusicGenre.inferGenre(tr).id
-            if (p.getInt("$KEY_GENRE_PREFIX$gk", 0) < 3) editor.putInt("$KEY_GENRE_PREFIX$gk", 3)
+            if (gk in cleanGenres || cleanGenres.isEmpty()) {
+                val curG = if (resetPreviousSeeds) 0 else p.getInt("$KEY_GENRE_PREFIX$gk", 0)
+                if (curG < 4) editor.putInt("$KEY_GENRE_PREFIX$gk", 4)
+            }
         }
         editor.apply()
     }
@@ -212,6 +262,137 @@ object EchoRecommendationEngine {
         inMemorySeedGenres.map { MusicGenre.fromId(it) }.filter { it != MusicGenre.ALL }.toSet()
 
     fun getOnboardedLanguages(): Set<String> = inMemorySeedLanguages
+
+    fun getOnboardedMoodIds(): Set<String> = inMemorySeedMoods
+
+    fun getOnboardedMoods(): Set<MusicMood> = MusicMood.fromIds(inMemorySeedMoods)
+
+    fun setActiveMood(mood: MusicMood?) {
+        val next = if (mood == null) emptySet() else setOf(mood.id)
+        inMemorySeedMoods = next
+        UserProfileManager.setPreferredMoods(next)
+        prefs?.edit()?.putStringSet(KEY_SEED_MOODS, next)?.apply()
+    }
+
+    fun matchesSelectedArtist(track: Track, selectedArtists: Set<String> = inMemorySeedArtists): Boolean {
+        if (selectedArtists.isEmpty()) return false
+        val normalized = selectedArtists.mapTo(HashSet()) { primaryArtistOf(it).lowercase(Locale.ROOT) }
+        val primary = primaryArtistOf(track.artistName).lowercase(Locale.ROOT)
+        if (primary.isNotBlank() && primary in normalized) return true
+        return WorldOnboardingCatalog.extractArtistTokens(track.artistName)
+            .any { it.lowercase(Locale.ROOT) in normalized }
+    }
+
+    /**
+     * Collects songs from [pool] belonging to the user's selected/followed artists, round-robin
+     * interleaved across every selected artist so no single artist crowds out the others.
+     */
+    fun extractSelectedArtistTracks(
+        pool: List<Track>,
+        selectedArtists: Set<String> = inMemorySeedArtists,
+        limit: Int = 20
+    ): List<Track> {
+        val cleanKeys = selectedArtists
+            .map { primaryArtistOf(it).lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (cleanKeys.isEmpty()) return emptyList()
+
+        val langs = inMemorySeedLanguages
+        val genres = getOnboardedGenres()
+        val combined = (inMemorySeedSongTracks + pool)
+            .filter { !isDismissed(it) && !isJunkTitle(it.title) }
+            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+
+        val keySet = cleanKeys.toSet()
+        val buckets = LinkedHashMap<String, MutableList<Track>>(cleanKeys.size)
+        cleanKeys.forEach { buckets[it] = mutableListOf() }
+
+        for (tr in combined) {
+            val matchedKey = WorldOnboardingCatalog.extractArtistTokens(tr.artistName)
+                .map { primaryArtistOf(it).lowercase(Locale.ROOT) }
+                .firstOrNull { it in keySet }
+                ?: primaryArtistOf(tr.artistName).lowercase(Locale.ROOT).takeIf { it in keySet }
+                ?: continue
+            buckets[matchedKey]?.add(tr)
+        }
+
+        val sortedBuckets = buckets.values
+            .filter { it.isNotEmpty() }
+            .map { bucket ->
+                bucket.sortedByDescending { tr ->
+                    var s = 0
+                    if (tr.isFavorite) s += 30
+                    if (langs.isNotEmpty() && WorldOnboardingCatalog.matchesPreferredLanguages(tr, langs)) s += 20
+                    if (genres.isNotEmpty() && (MusicGenre.inferGenre(tr) in genres || genres.any { it.matchesTrack(tr) })) s += 15
+                    if (tr.coverArtUrl.isNotBlank()) s += 5
+                    s
+                }
+            }
+
+        if (sortedBuckets.isEmpty()) return emptyList()
+        val interleaved = ArrayList<Track>(limit)
+        val seenKeys = HashSet<String>()
+        val maxLen = sortedBuckets.maxOf { it.size }
+        for (i in 0 until maxLen) {
+            for (bucket in sortedBuckets) {
+                val track = bucket.getOrNull(i) ?: continue
+                val sk = SmartRadioQueue.normalizedSongKey(track.title, track.artistName)
+                if (seenKeys.add(sk)) {
+                    interleaved.add(track)
+                    if (interleaved.size >= limit) return interleaved
+                }
+            }
+        }
+        return interleaved
+    }
+
+    /**
+     * Filters [tracks] to follow the user's selected languages, genres, moods, and artists,
+     * falling back gracefully to neighbor genres or language matches only when strict matches
+     * cannot reach [minResults].
+     */
+    fun filterByUserPreferences(
+        tracks: List<Track>,
+        minResults: Int = 6,
+        allowNeighbors: Boolean = true
+    ): List<Track> {
+        val clean = tracks.filter { !isDismissed(it) && !isJunkTitle(it.title) }
+        if (clean.isEmpty()) return emptyList()
+        val langs = inMemorySeedLanguages
+        val genres = getOnboardedGenres()
+        val moods = getOnboardedMoods()
+        val artists = inMemorySeedArtists
+        if (langs.isEmpty() && genres.isEmpty() && moods.isEmpty() && artists.isEmpty()) return clean
+
+        val moodGenres = moods.flatMapTo(HashSet()) { it.relatedGenres }
+        val activeGenres = if (genres.isNotEmpty()) genres else moodGenres
+
+        fun artistMatch(t: Track): Boolean = matchesSelectedArtist(t, artists)
+
+        fun langMatch(t: Track): Boolean =
+            langs.isEmpty() || WorldOnboardingCatalog.matchesPreferredLanguages(t, langs)
+
+        fun genreMatch(t: Track): Boolean =
+            activeGenres.isEmpty() || MusicGenre.inferGenre(t) in activeGenres || activeGenres.any { it.matchesTrack(t) }
+
+        val strict = clean.filter { t ->
+            artistMatch(t) || (langMatch(t) && genreMatch(t))
+        }
+        if (strict.size >= minResults || (langs.isEmpty() && activeGenres.isEmpty())) {
+            return strict.ifEmpty { clean }
+        }
+
+        val langOnly = if (langs.isNotEmpty()) clean.filter { artistMatch(it) || langMatch(it) } else clean
+        if (allowNeighbors && activeGenres.isNotEmpty()) {
+            val neighbors = activeGenres.flatMapTo(HashSet()) { it.neighborGenres() }
+            val withNeighbors = (strict + langOnly.filter { MusicGenre.inferGenre(it) in neighbors })
+                .distinctBy { it.id }
+            if (withNeighbors.size >= minResults) return withNeighbors
+        }
+        if (langOnly.size >= minResults) return (strict + langOnly).distinctBy { it.id }
+        return (strict + langOnly + clean).distinctBy { it.id }
+    }
 
     fun getTimeOfDayBucket(hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): TimeOfDayBucket {
         return when (hourOfDay) {
@@ -272,11 +453,13 @@ object EchoRecommendationEngine {
         inMemorySeedGenres = emptySet()
         inMemorySeedLanguages = emptySet()
         inMemorySeedSongs = emptySet()
+        inMemorySeedMoods = emptySet()
         inMemorySeedSongTracks = emptyList()
         inMemoryDismissedUntil.clear()
         EchoTasteMlModel.resetForTests()
         FeedBuilders.resetCaches()
         DailyFeedCoordinator.resetForTests()
+        SmartRadioQueue.clearSessionHistoryForTests()
         prefs?.edit()?.clear()?.apply()
     }
 
@@ -447,12 +630,16 @@ object EchoRecommendationEngine {
     )
 
     fun getTopPreferredGenre(recentlyPlayed: List<Track>, favorites: List<Track>): MusicGenre {
+        val onboarded = getOnboardedGenres()
+        if (recentlyPlayed.isEmpty() && favorites.isEmpty() && onboarded.isNotEmpty()) {
+            return onboarded.first()
+        }
         val p = prefs
         if (p != null) {
             var bestGenre: MusicGenre? = null
             var bestPlays = 0
             for (g in MusicGenre.selectableGenres) {
-                val count = p.getInt("$KEY_GENRE_PREFIX${g.id}", 0)
+                val count = p.getInt("$KEY_GENRE_PREFIX${g.id}", 0) + (if (g in onboarded) 2 else 0)
                 if (count > bestPlays) {
                     bestPlays = count
                     bestGenre = g
@@ -460,7 +647,7 @@ object EchoRecommendationEngine {
             }
             if (bestGenre != null && bestPlays > 0) return bestGenre
         }
-        val firstSeededGenre = getOnboardedGenres().firstOrNull()
+        val firstSeededGenre = onboarded.firstOrNull()
         if (firstSeededGenre != null) return firstSeededGenre
         val combined = favorites + recentlyPlayed
         if (combined.isNotEmpty()) {
@@ -1088,9 +1275,51 @@ object EchoRecommendationEngine {
         } else {
             inMemorySeedArtists - ak
         }
+        FeedBuilders.resetCaches()
+        if (nowFollowed) {
+            EchoTasteMlModel.seedFromPreferences(
+                artists = setOf(ak),
+                genreIds = emptySet(),
+                languages = emptySet(),
+                catalogSeedTracks = (inMemorySeedSongTracks + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
+                    .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) },
+                moodIds = inMemorySeedMoods,
+                resetPreviousSeeds = false
+            )
+        }
         val p = prefs ?: return
         val editor = p.edit().putStringSet(KEY_SEED_ARTISTS, inMemorySeedArtists)
         if (nowFollowed) {
+            val current = p.getInt("$KEY_ARTIST_PREFIX$ak", 0)
+            if (current < 5) editor.putInt("$KEY_ARTIST_PREFIX$ak", 5)
+        } else {
+            editor.remove("$KEY_ARTIST_PREFIX$ak")
+        }
+        editor.apply()
+    }
+
+    fun syncSelectedArtists(artists: Set<String>) {
+        val clean = artists.map { primaryArtistOf(it).lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        if (clean == inMemorySeedArtists) return
+        val added = clean - inMemorySeedArtists
+        inMemorySeedArtists = clean
+        FeedBuilders.resetCaches()
+        if (added.isNotEmpty()) {
+            EchoTasteMlModel.seedFromPreferences(
+                artists = added,
+                genreIds = emptySet(),
+                languages = emptySet(),
+                catalogSeedTracks = (inMemorySeedSongTracks + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
+                    .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) },
+                moodIds = inMemorySeedMoods,
+                resetPreviousSeeds = false
+            )
+        }
+        val p = prefs ?: return
+        val editor = p.edit().putStringSet(KEY_SEED_ARTISTS, clean)
+        added.forEach { ak ->
             val current = p.getInt("$KEY_ARTIST_PREFIX$ak", 0)
             if (current < 5) editor.putInt("$KEY_ARTIST_PREFIX$ak", 5)
         }
@@ -1103,12 +1332,14 @@ object EchoRecommendationEngine {
      */
     fun getContextualBanner(timeBucket: TimeOfDayBucket = getTimeOfDayBucket()): EditorialBanner {
         val langs = inMemorySeedLanguages.map { it.lowercase(Locale.ROOT) }.toSet()
+        val genres = getOnboardedGenres()
         val prefersHindi = "hindi" in langs || "punjabi" in langs || "urdu" in langs
         val prefersGlobal = "english" in langs || "korean" in langs || "spanish" in langs ||
             "japanese" in langs || "global" in langs
-        val prefersTelugu = "telugu" in langs || langs.isEmpty()
+        val prefersTelugu = "telugu" in langs || (langs.isEmpty() && genres.isEmpty())
+        val teluguSpecificGenre = MusicGenre.TOL_TELUGU in genres || MusicGenre.MASS_BEATS in genres
 
-        if (!prefersTelugu && prefersHindi) {
+        if ((!prefersTelugu && prefersHindi) || (!teluguSpecificGenre && MusicGenre.BOLLYWOOD in genres)) {
             return when (timeBucket) {
                 TimeOfDayBucket.MORNING -> EditorialBanner(
                     id = "ctx_morning_hi",
@@ -1149,7 +1380,9 @@ object EchoRecommendationEngine {
             }
         }
 
-        if (!prefersTelugu && prefersGlobal) {
+        if ((!prefersTelugu && prefersGlobal) || (!teluguSpecificGenre && !prefersHindi && genres.any {
+                it in setOf(MusicGenre.GLOBAL_POP, MusicGenre.ROCK, MusicGenre.HIP_HOP, MusicGenre.ELECTRONIC)
+            })) {
             return when (timeBucket) {
                 TimeOfDayBucket.MORNING -> EditorialBanner(
                     id = "ctx_morning_en",
@@ -1363,16 +1596,19 @@ object EchoRecommendationEngine {
         limit: Int = 6
     ): List<Playlist> {
         val seedTrack = recentlyPlayed.firstOrNull() ?: favorites.firstOrNull()
-        val combined = (favorites + recentlyPlayed + catalogPool + SampleCatalog.sampleTracks)
-            .filter { !isDismissed(it) && !isJunkTitle(it.title) }
-            .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+        val combined = filterByUserPreferences(
+            (favorites + recentlyPlayed + catalogPool + WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
+                .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) },
+            minResults = 6
+        )
 
         if (combined.isEmpty()) return emptyList()
 
         val preferredGenres = EchoTasteMlModel.getRankedPreferredGenres(favorites, recentlyPlayed)
             .filter { it != MusicGenre.ALL }
+        val onboardedGenres = getOnboardedGenres().toList()
         val seedGenre = seedTrack?.let { MusicGenre.inferGenre(it) }?.takeIf { it != MusicGenre.ALL }
-        val activeGenres = (listOfNotNull(seedGenre) + preferredGenres + MusicGenre.entries.filter { it != MusicGenre.ALL })
+        val activeGenres = (onboardedGenres + listOfNotNull(seedGenre) + preferredGenres + MusicGenre.entries.filter { it != MusicGenre.ALL })
             .distinct()
 
         val autoAlbums = mutableListOf<Playlist>()

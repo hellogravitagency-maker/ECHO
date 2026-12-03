@@ -29,6 +29,14 @@ object PinnedLibraryStore {
         }
     }
 
+    @Synchronized
+    fun reload(context: Context) {
+        val p = prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also {
+            prefs = it
+        }
+        _pinnedIds.value = p.getStringSet(KEY_PINNED_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
     fun isPinned(id: String): Boolean = id in _pinnedIds.value
 
     @Synchronized

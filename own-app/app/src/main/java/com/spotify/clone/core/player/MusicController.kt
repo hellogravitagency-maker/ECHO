@@ -5,12 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -19,8 +21,11 @@ import com.spotify.clone.core.lyrics.ExtrapolatingPositionClock
 import com.spotify.clone.core.data.AudioRepository
 import com.spotify.clone.core.data.FullTrackStreamResolver
 import com.spotify.clone.core.data.SampleCatalog
+import com.spotify.clone.core.data.WorldOnboardingCatalog
+import com.spotify.clone.core.data.runCatchingCancellable
 import com.spotify.clone.core.download.TrackDownloadManager
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.PlaybackState
 import com.spotify.clone.core.model.PositionState
 import com.spotify.clone.core.model.RepeatMode
@@ -187,6 +192,9 @@ class MusicController private constructor(rawContext: Context) {
     private val _activeGenreLock = MutableStateFlow(MusicGenre.ALL)
     val activeGenreLock: StateFlow<MusicGenre> = _activeGenreLock.asStateFlow()
 
+    private val _activeMoodLock = MutableStateFlow<MusicMood?>(null)
+    val activeMoodLock: StateFlow<MusicMood?> = _activeMoodLock.asStateFlow()
+
     private val _autoMatchGenre = MutableStateFlow(true)
     val autoMatchGenre: StateFlow<Boolean> = _autoMatchGenre.asStateFlow()
 
@@ -263,6 +271,7 @@ class MusicController private constructor(rawContext: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    @OptIn(UnstableApi::class)
     private fun restoreQueueFromPlayer(player: MediaController) {
         if (player.mediaItemCount <= 0 || currentQueue.isNotEmpty()) return
         currentQueue = (0 until player.mediaItemCount).map { i ->
@@ -386,7 +395,7 @@ class MusicController private constructor(rawContext: Context) {
                     (current.mediaUri.startsWith("http://", true) || current.mediaUri.startsWith("https://", true)) &&
                     retriedErrorTrackIds.add(current.id)
                 ) {
-                    resolveTrackInBackgroundIfNeeded(current.copy(mediaUri = ""), queueGenerationId, forceReResolve = true)
+                    resolveTrackInBackgroundIfNeeded(current, queueGenerationId, forceReResolve = true)
                     return
                 }
                 if (skipBrokenTrack()) return
@@ -511,6 +520,7 @@ class MusicController private constructor(rawContext: Context) {
         }
         val snapshot = currentQueue.toList()
         val locked = _activeGenreLock.value
+        val lockedMood = _activeMoodLock.value
         val autoMatch = _autoMatchGenre.value
 
         continuationJob = scope.launch(Dispatchers.IO) {
@@ -520,7 +530,9 @@ class MusicController private constructor(rawContext: Context) {
                 repository = repository,
                 lockedGenre = locked,
                 autoMatchGenre = autoMatch,
-                lastPlays = listOf(currentTrack) + cachedRecentlyPlayed.take(4)
+                lastPlays = listOf(currentTrack) + cachedRecentlyPlayed.take(4),
+                lockedMood = lockedMood,
+                favorites = cachedFavorites
             )
             if (autoAdd.isEmpty()) return@launch
             withContext(Dispatchers.Main) {
@@ -556,14 +568,20 @@ class MusicController private constructor(rawContext: Context) {
         if (downloadMgr.isTrackDownloaded(track.id)) return
         if (!forceReResolve && !FullTrackStreamResolver.needsResolution(track)) return
         if (!resolvingTrackIds.add(track.id)) return
+        val failedUri = track.mediaUri.takeIf { forceReResolve && it.isNotBlank() }
+        val resolveTarget = if (failedUri != null) track.copy(mediaUri = "") else track
 
         scope.launch(Dispatchers.IO) {
             try {
-                val resolved = resolvePlayableTrack(track, downloadMgr)
+                val resolved = resolvePlayableTrack(resolveTarget, downloadMgr, forceReResolve = forceReResolve)
                 withContext(Dispatchers.Main) {
                     if (genAtStart != queueGenerationId) return@withContext
                     val idx = currentQueue.indexOfFirst { it.id == track.id }
-                    if (resolved.mediaUri.isNotBlank() && !resolved.mediaUri.startsWith("saavn_enc:") && resolved.mediaUri != track.mediaUri) {
+                    val gotFreshStream = resolved.mediaUri.isNotBlank() &&
+                        !resolved.mediaUri.startsWith("saavn_enc:") &&
+                        resolved.mediaUri != resolveTarget.mediaUri &&
+                        resolved.mediaUri != failedUri
+                    if (gotFreshStream) {
                         if (idx != -1) {
                             swapResolved(idx, resolved)
                             val player = controller
@@ -651,12 +669,36 @@ class MusicController private constructor(rawContext: Context) {
         preResolver.update(currentQueue.drop(idx + 1))
     }
 
-    private suspend fun resolvePlayableTrack(track: Track, downloadMgr: TrackDownloadManager): Track {
-        if (downloadMgr.isTrackDownloaded(track.id)) {
+    private suspend fun resolvePlayableTrack(
+        track: Track,
+        downloadMgr: TrackDownloadManager,
+        isJamRemoteSync: Boolean = false,
+        forceReResolve: Boolean = false
+    ): Track {
+        if (!forceReResolve && downloadMgr.isTrackDownloaded(track.id)) {
             return downloadMgr.resolveTrackForPlayback(track)
         }
-        if (!FullTrackStreamResolver.needsResolution(track)) {
+        // In a Jam session, honor the host's unexpired HTTPS stream directly so guests never
+        // re-search and drift onto a different language or dubbed version of the same title.
+        if (!forceReResolve && isJamRemoteSync &&
+            (track.mediaUri.startsWith("http://", true) || track.mediaUri.startsWith("https://", true)) &&
+            !FullTrackStreamResolver.isPreviewOrExpiredUrl(track.mediaUri)
+        ) {
             return track
+        }
+        if (!forceReResolve && !FullTrackStreamResolver.needsResolution(track)) {
+            return track
+        }
+        val durationHint = track.durationMs.takeIf { it > 0L }
+        if (forceReResolve) {
+            FullTrackStreamResolver.invalidateTrackCache(
+                title = track.title,
+                artistName = track.artistName,
+                albumName = track.albumName,
+                durationMs = durationHint,
+                languageHint = track.genre,
+                trackIdHint = track.id
+            )
         }
         return if (track.mediaUri.startsWith("saavn_enc:")) {
             val enc = track.mediaUri.removePrefix("saavn_enc:")
@@ -664,10 +706,24 @@ class MusicController private constructor(rawContext: Context) {
             val url = FullTrackStreamResolver.resolveAuthToken(enc, bitrate = preferredBitrate)
                 ?: (if (preferredBitrate != "320") FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "320") else null)
                 ?: (if (preferredBitrate != "160") FullTrackStreamResolver.resolveAuthToken(enc, bitrate = "160") else null)
-                ?: FullTrackStreamResolver.resolveStreamUrl(track.title, track.artistName, track.albumName, track.durationMs.takeIf { it > 0L })
+                ?: FullTrackStreamResolver.resolveStreamUrl(
+                    title = track.title,
+                    artistName = track.artistName,
+                    albumName = track.albumName,
+                    durationMs = durationHint,
+                    languageHint = track.genre,
+                    trackIdHint = track.id
+                )
             if (!url.isNullOrBlank()) track.copy(mediaUri = url) else track
         } else {
-            val details = FullTrackStreamResolver.resolveTrackDetails(track.title, track.artistName, track.albumName, track.durationMs.takeIf { it > 0L })
+            val details = FullTrackStreamResolver.resolveTrackDetails(
+                title = track.title,
+                artistName = track.artistName,
+                albumName = track.albumName,
+                durationMs = durationHint,
+                languageHint = track.genre,
+                trackIdHint = track.id
+            )
             if (details != null && details.streamUrl.isNotBlank()) {
                 track.copy(
                     mediaUri = details.streamUrl,
@@ -843,6 +899,7 @@ class MusicController private constructor(rawContext: Context) {
             jamRepository.requestPlayTrack(track, startPositionMs)
             return
         }
+        _activeMoodLock.value = null
         playTrackInternal(track = track, queue = queue, startPositionMs = startPositionMs, playWhenReady = true)
     }
 
@@ -893,7 +950,7 @@ class MusicController private constructor(rawContext: Context) {
                 }.toMutableList()
 
                 val target = updatedQueue.getOrNull(startIndex) ?: track
-                val resolved = resolvePlayableTrack(target, downloadMgr)
+                val resolved = resolvePlayableTrack(target, downloadMgr, isJamRemoteSync = remoteSync != null)
                 ensureActive()
                 if (generation != queueGenerationId) return@launch
 
@@ -1020,10 +1077,20 @@ class MusicController private constructor(rawContext: Context) {
     }
 
     /** Library plus recent plays: the pool Smart Shuffle draws recommendations from. Off Main. */
-    private suspend fun shufflePool(): List<Track> =
-        (runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList()) + cachedRecentlyPlayed + cachedFavorites)
+    private suspend fun shufflePool(): List<Track> {
+        val raw = (runCatchingCancellable { repository.getAllPersistedTracks() }.getOrDefault(emptyList()) +
+            cachedRecentlyPlayed + cachedFavorites + WorldOnboardingCatalog.allOnboardingTracks())
             .distinctBy { TrackKey.of(it) }
             .ifEmpty { SampleCatalog.sampleTracks }
+        val lockedGenre = _activeGenreLock.value
+        val lockedMood = _activeMoodLock.value
+        val filtered = when {
+            lockedMood != null -> raw.filter { lockedMood.matchesTrack(it) }
+            lockedGenre != MusicGenre.ALL -> raw.filter { lockedGenre.matchesTrack(it) || MusicGenre.inferGenre(it) == lockedGenre }
+            else -> EchoRecommendationEngine.filterByUserPreferences(raw, minResults = 6)
+        }
+        return filtered.ifEmpty { raw }
+    }
 
     /** Shuffle call site for a fresh queue: current track first, artist spread, never on Main. */
     private suspend fun orderForPlay(base: List<Track>, currentIdx: Int, mode: ShuffleMode): List<Track> {
@@ -1044,14 +1111,17 @@ class MusicController private constructor(rawContext: Context) {
         val targetGenre = genreOverride ?: getEffectiveGenre(seedTrack).let {
             if (it == MusicGenre.ALL) MusicGenre.inferGenre(seedTrack) else it
         }
+        _activeMoodLock.value = null
         setGenreLock(targetGenre)
+        val initialPool = (WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks + cachedFavorites + cachedRecentlyPlayed)
+            .distinctBy { TrackKey.of(it) }
         val initialQueue = EchoRecommendationEngine.buildSameGenreOrderedQueue(
             seedTrack = seedTrack,
-            candidates = SampleCatalog.sampleTracks,
+            candidates = initialPool,
             targetGenre = targetGenre,
             limit = 16
         )
-        playTrack(seedTrack, initialQueue)
+        playTrackInternal(seedTrack, initialQueue, startPositionMs = 0L, playWhenReady = true, preserveOrder = true)
 
         // Enrich remaining queue with live online same-genre tracks
         val genAtStart = queueGenerationId
@@ -1061,7 +1131,8 @@ class MusicController private constructor(rawContext: Context) {
                 currentQueue = initialQueue,
                 repository = repository,
                 lockedGenre = targetGenre,
-                autoMatchGenre = true
+                autoMatchGenre = true,
+                favorites = cachedFavorites
             )
             if (live.isEmpty()) return@launch
             withContext(Dispatchers.Main) {
@@ -1090,34 +1161,60 @@ class MusicController private constructor(rawContext: Context) {
 
     /**
      * Launches an endless deep Same-Genre Player station for any [MusicGenre] (hydrates across
-     * all genre search queries + persisted/sample tracks up to 60 songs).
+     * all genre search queries + persisted/onboarding/sample tracks up to 60 songs, honoring user language/artist taste).
      */
     fun playGenreRadio(genre: MusicGenre) {
+        _activeMoodLock.value = null
         setGenreLock(genre)
         scope.launch(Dispatchers.IO) {
-            val queries = genre.searchQueries.ifEmpty { listOf("top hits") }.take(4)
-            val online = if (genre == MusicGenre.ALL) {
-                runCatching { repository.getDailyTop100() }.getOrDefault(emptyList())
+            val onboardedLangs = EchoRecommendationEngine.getOnboardedLanguages()
+            val onboardedArtists = EchoRecommendationEngine.getOnboardedArtists()
+            val langQuery = onboardedLangs.firstOrNull { !it.equals("Global", ignoreCase = true) }
+                ?.let { lang -> if (genre == MusicGenre.ALL) lang else "$lang ${genre.shortLabel} hits" }
+            val queries = buildList {
+                if (langQuery != null) add(langQuery)
+                addAll(genre.searchQueries.ifEmpty { listOf("top hits") })
+            }.distinct().take(4)
+
+            val online = if (genre == MusicGenre.ALL && langQuery == null) {
+                runCatchingCancellable { repository.getDailyTop100() }.getOrDefault(emptyList())
             } else {
                 coroutineScope {
                     queries.map { q ->
-                        async { runCatching { repository.search(q) }.getOrDefault(emptyList()) }
+                        async { runCatchingCancellable { repository.search(q) }.getOrDefault(emptyList()) }
                     }.awaitAll().flatten()
                 }
             }
-            val persisted = runCatching { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
-            val pool = (online + persisted + cachedRecentlyPlayed + cachedFavorites + SampleCatalog.sampleTracks)
+            val persisted = runCatchingCancellable { repository.getAllPersistedTracks() }.getOrDefault(emptyList())
+            val pool = (online + persisted + cachedRecentlyPlayed + cachedFavorites +
+                WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks)
                 .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
-            val matching = if (genre == MusicGenre.ALL) {
-                pool
+
+            val strictMatching = if (genre == MusicGenre.ALL) {
+                EchoRecommendationEngine.filterByUserPreferences(pool, minResults = 12)
             } else {
                 pool.filter { genre.matchesTrack(it) || MusicGenre.inferGenre(it) == genre }
+            }
+            val matching = if (strictMatching.size >= 4 || genre == MusicGenre.ALL) {
+                strictMatching
+            } else {
+                val neighbors = genre.neighborGenres().toSet()
+                (strictMatching + pool.filter { MusicGenre.inferGenre(it) in neighbors })
+                    .distinctBy { SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
                     .ifEmpty { pool }
             }
-            val seed = matching.firstOrNull() ?: SampleCatalog.sampleTracks.firstOrNull() ?: return@launch
+            val preferredSeed = matching.firstOrNull { tr ->
+                val langOk = onboardedLangs.isEmpty() || WorldOnboardingCatalog.matchesPreferredLanguages(tr, onboardedLangs)
+                val artOk = onboardedArtists.isEmpty() ||
+                    EchoRecommendationEngine.primaryArtistOf(tr.artistName).lowercase() in onboardedArtists
+                langOk && artOk
+            } ?: matching.firstOrNull { tr ->
+                onboardedLangs.isEmpty() || WorldOnboardingCatalog.matchesPreferredLanguages(tr, onboardedLangs)
+            }
+            val seed = preferredSeed ?: matching.firstOrNull() ?: SampleCatalog.sampleTracks.firstOrNull() ?: return@launch
             val orderedQueue = GenreAlbumCreator.buildMaxGenreTracks(
                 targetGenre = genre,
-                candidatePool = pool,
+                candidatePool = matching,
                 seedTracks = listOf(seed),
                 favorites = cachedFavorites,
                 recentlyPlayed = cachedRecentlyPlayed,
@@ -1132,9 +1229,22 @@ class MusicController private constructor(rawContext: Context) {
                 )
             }
             withContext(Dispatchers.Main) {
-                playTrack(orderedQueue.firstOrNull() ?: seed, orderedQueue)
+                val finalQueue = orderedQueue.ifEmpty { listOf(seed) }
+                playTrackInternal(finalQueue.first(), finalQueue, startPositionMs = 0L, playWhenReady = true, preserveOrder = true)
             }
         }
+    }
+
+    fun setMoodLock(mood: MusicMood?) {
+        _activeMoodLock.value = mood
+        EchoRecommendationEngine.setActiveMood(mood)
+    }
+
+    fun playMoodMix(mood: MusicMood, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        setMoodLock(mood)
+        setGenreLock(MusicGenre.ALL)
+        playTrackInternal(tracks.first(), tracks, startPositionMs = 0L, playWhenReady = true, preserveOrder = true)
     }
 
     /**
@@ -1169,6 +1279,7 @@ class MusicController private constructor(rawContext: Context) {
         _autoMatchGenre.value = enabled
         SettingsManager.setAutoMatchGenre(enabled)
         if (enabled) {
+            _activeMoodLock.value = null
             setGenreLock(MusicGenre.ALL)
         }
     }
@@ -1827,6 +1938,7 @@ class MusicController private constructor(rawContext: Context) {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun Track.toMediaItem(): MediaItem {
         val artUri = if (coverArtUrl.isNotBlank()) Uri.parse(coverArtUrl) else null
         val metadata = MediaMetadata.Builder()
@@ -2003,10 +2115,18 @@ class MusicController private constructor(rawContext: Context) {
             currentTrack.id == remoteTrack.id ||
                 SmartRadioQueue.normalizedSongKey(currentTrack.title, currentTrack.artistName) == remoteKey
             )
+        val hasAuthoritativeRemoteUri = (remoteTrack.mediaUri.startsWith("http://", true) ||
+            remoteTrack.mediaUri.startsWith("https://", true)) &&
+            !FullTrackStreamResolver.isPreviewOrExpiredUrl(remoteTrack.mediaUri)
+        val localNeedsAuthoritativeStream = currentTrack != null && (
+            currentTrack.mediaUri.isBlank() ||
+                FullTrackStreamResolver.isPreviewOrExpiredUrl(currentTrack.mediaUri) ||
+                _playbackState.value.errorMessage != null
+            ) && hasAuthoritativeRemoteUri
         val player = controller
         val remoteQueueTracks = event.queue.map { it.track }.ifEmpty { listOf(remoteTrack) }
 
-        if (!sameTrack || player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
+        if (!sameTrack || localNeedsAuthoritativeStream || player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
             jamInFlightTrackKey = remoteKey
             pendingJamSyncAfterLoad = event
             playTrackInternal(
@@ -2031,7 +2151,23 @@ class MusicController private constructor(rawContext: Context) {
             } finally {
                 quietQueue = false
             }
-            _playbackState.update { it.copy(queue = remoteQueueTracks, queueRevision = queueRevision + 1) }
+            queueRevision++
+            val activeIdx = player.currentMediaItemIndex
+            val activeId = player.currentMediaItem?.mediaId
+            val remoteActiveIdx = remoteQueueTracks.indexOfFirst { it.id == activeId }
+            if (activeIdx in 0 until player.mediaItemCount && remoteActiveIdx >= 0) {
+                if (player.mediaItemCount > activeIdx + 1) {
+                    player.removeMediaItems(activeIdx + 1, player.mediaItemCount)
+                }
+                if (activeIdx > 0) {
+                    player.removeMediaItems(0, activeIdx)
+                }
+                val headItems = remoteQueueTracks.take(remoteActiveIdx).map { it.toMediaItem() }
+                val tailItems = remoteQueueTracks.drop(remoteActiveIdx + 1).map { it.toMediaItem() }
+                if (headItems.isNotEmpty()) player.addMediaItems(0, headItems)
+                if (tailItems.isNotEmpty()) player.addMediaItems(tailItems)
+            }
+            _playbackState.update { it.copy(queue = remoteQueueTracks, queueRevision = queueRevision) }
         }
 
         if (event.isPlaying != player.playWhenReady) {

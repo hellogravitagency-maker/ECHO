@@ -231,7 +231,10 @@ object SongUpgradeEngine {
                 val details = FullTrackStreamResolver.resolveTrackDetails(
                     title = track.title,
                     artistName = track.artistName,
-                    albumName = track.albumName
+                    albumName = track.albumName,
+                    durationMs = track.durationMs.takeIf { it > 0L },
+                    languageHint = track.genre,
+                    trackIdHint = track.id
                 )
                 if (details != null && details.streamUrl.isNotBlank()) {
                     val upgradedCover = upgradeArtworkUrl(

@@ -252,8 +252,12 @@ object JamProtocol {
         put("albumName", track.albumName)
         put("coverArtUrl", track.coverArtUrl)
         put("durationMs", track.durationMs)
-        // Do not leak private local file paths over network; remote guests resolve via catalog/title+artist.
-        val safeUri = if (track.mediaUri.startsWith("http://", true) || track.mediaUri.startsWith("https://", true)) {
+        // Do not leak private local file paths over network; keep http(s) URLs and exact JioSaavn tokens.
+        val safeUri = if (
+            track.mediaUri.startsWith("http://", true) ||
+            track.mediaUri.startsWith("https://", true) ||
+            track.mediaUri.startsWith("saavn_enc:", true)
+        ) {
             track.mediaUri
         } else {
             ""
@@ -261,6 +265,7 @@ object JamProtocol {
         put("mediaUri", safeUri)
         put("genre", track.genre)
         put("releaseYear", track.releaseYear)
+        track.badgeLabel?.let { put("badgeLabel", it) }
     }
 
     fun parseTrackJson(obj: JSONObject?): Track? {
@@ -277,7 +282,8 @@ object JamProtocol {
             durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
             mediaUri = obj.optString("mediaUri", ""),
             genre = obj.optString("genre", "All"),
-            releaseYear = obj.optString("releaseYear", "")
+            releaseYear = obj.optString("releaseYear", ""),
+            badgeLabel = obj.optString("badgeLabel", "").ifBlank { null }
         )
     }
 

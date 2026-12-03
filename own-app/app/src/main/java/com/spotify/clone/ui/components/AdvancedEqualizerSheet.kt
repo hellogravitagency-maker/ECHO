@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import com.spotify.clone.core.designsystem.Echo
+import java.util.Locale
 import com.spotify.clone.core.designsystem.EchoAction
 import com.spotify.clone.core.designsystem.EchoActionPair
 import com.spotify.clone.core.designsystem.EchoAlert
@@ -137,7 +138,7 @@ fun AdvancedEqualizerSheet(
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                String.format("%+.1f dB", level),
+                                String.format(Locale.US, "%+.1f dB", level),
                                 style = Echo.type.footnote.tabular(),
                                 color = c.textSecondary,
                                 maxLines = 1,

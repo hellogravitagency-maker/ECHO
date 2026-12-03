@@ -226,7 +226,11 @@ fun EchoSplashOverlay(
 
                 AndroidView(
                     factory = { ctx ->
-                        (LayoutInflater.from(ctx).inflate(R.layout.view_splash_player, null, false) as PlayerView).apply {
+                        (LayoutInflater.from(ctx).inflate(
+                            R.layout.view_splash_player,
+                            android.widget.FrameLayout(ctx),
+                            false
+                        ) as PlayerView).apply {
                             useController = false
                             setShutterBackgroundColor(shutterColorInt)
                             setBackgroundColor(android.graphics.Color.TRANSPARENT)

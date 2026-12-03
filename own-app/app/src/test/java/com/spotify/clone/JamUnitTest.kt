@@ -124,6 +124,12 @@ class JamUnitTest {
         val remoteTrack = sampleTrack(uri = "https://aac.saavncdn.com/song.mp4")
         val parsed = JamProtocol.parseTrackJson(JamProtocol.trackToJson(remoteTrack))
         assertEquals("https://aac.saavncdn.com/song.mp4", parsed?.mediaUri)
+
+        val saavnEncTrack = sampleTrack(uri = "saavn_enc:abc123XYZ=").copy(genre = "Telugu", badgeLabel = "Telugu")
+        val parsedEnc = JamProtocol.parseTrackJson(JamProtocol.trackToJson(saavnEncTrack))
+        assertEquals("saavn_enc:abc123XYZ=", parsedEnc?.mediaUri)
+        assertEquals("Telugu", parsedEnc?.genre)
+        assertEquals("Telugu", parsedEnc?.badgeLabel)
     }
 
     @Test

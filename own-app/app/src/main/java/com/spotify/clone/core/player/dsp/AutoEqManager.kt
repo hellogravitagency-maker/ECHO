@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -77,7 +78,7 @@ class AutoEqManager(
         )
     }
 
-    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val _enabled = MutableStateFlow(DspPreferences.autoEqEnabled.value)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
@@ -116,8 +117,9 @@ class AutoEqManager(
 
     fun startListening() {
         if (isRegistered) return
+        val mgr = audioManager ?: return
         try {
-            audioManager.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+            mgr.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
             isRegistered = true
             refreshConnectedDevice()
         } catch (e: Exception) {
@@ -128,7 +130,7 @@ class AutoEqManager(
     fun stopListening() {
         if (!isRegistered) return
         try {
-            audioManager.unregisterAudioDeviceCallback(deviceCallback)
+            audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         } catch (_: Exception) {
         }
         isRegistered = false
@@ -208,7 +210,7 @@ class AutoEqManager(
     }
 
     fun refreshConnectedDevice() {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val outputs = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: emptyArray()
         val preferred = outputs.firstOrNull { isExternalHeadphoneOrDac(it.type) }
             ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
@@ -260,17 +262,17 @@ class AutoEqManager(
             type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
             type == AudioDeviceInfo.TYPE_USB_HEADSET ||
             type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-            type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET)
     }
 
     private fun defaultProfileIdForType(type: Int?): String {
-        return when (type) {
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_BLE_HEADSET -> "generic_in_ear"
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE -> "generic_over_ear"
+        return when {
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) -> "generic_in_ear"
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                type == AudioDeviceInfo.TYPE_USB_DEVICE -> "generic_over_ear"
             else -> "studio_monitor"
         }
     }

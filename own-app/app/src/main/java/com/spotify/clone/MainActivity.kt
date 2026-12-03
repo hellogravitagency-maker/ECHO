@@ -110,7 +110,8 @@ class MainActivity : ComponentActivity() {
 
         val hasDeepLink = intent?.data != null ||
             intent?.hasExtra("nav_tab") == true ||
-            intent?.hasExtra("echo_deep_link") == true
+            intent?.hasExtra("echo_deep_link") == true ||
+            intent?.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH"
 
         setContent {
             EchoTheme {

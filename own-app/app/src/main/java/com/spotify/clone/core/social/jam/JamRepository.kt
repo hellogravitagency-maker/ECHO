@@ -490,7 +490,8 @@ class JamRepository private constructor(context: Context) {
                 )
         }
         val now = System.currentTimeMillis()
-        val sameTrack = (track?.id ?: state.currentTrack?.id) == state.currentTrack?.id
+        val sameTrack = (track?.id ?: state.currentTrack?.id) == state.currentTrack?.id &&
+            (track?.mediaUri ?: state.currentTrack?.mediaUri) == state.currentTrack?.mediaUri
         val samePlaying = isPlaying == state.isPlaying
         val sameQueue = jamQueue.size == state.queue.size &&
             jamQueue.indices.all { jamQueue[it].track.id == state.queue[it].track.id } &&
@@ -964,11 +965,17 @@ class JamRepository private constructor(context: Context) {
                 }
 
                 val connectTimeout = if (fallbackToCloudRelay) LAN_FALLBACK_TIMEOUT_MS else CONNECT_TIMEOUT_MS
-                val tcp = Socket().apply { connect(InetSocketAddress(host, port), connectTimeout) }
-                val rawSocket = if (isSecure) {
-                    (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true)
-                } else {
-                    tcp
+                val tcp = Socket()
+                val rawSocket = try {
+                    tcp.connect(InetSocketAddress(host, port), connectTimeout)
+                    if (isSecure) {
+                        (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tcp, host, port, true)
+                    } else {
+                        tcp
+                    }
+                } catch (e: Exception) {
+                    runCatching { tcp.close() }
+                    throw e
                 }
                 rawSocket.soTimeout = 0
                 socket = rawSocket

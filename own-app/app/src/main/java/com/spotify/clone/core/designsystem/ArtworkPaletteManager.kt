@@ -20,6 +20,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.spotify.clone.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -119,19 +120,25 @@ object ArtworkPaletteManager {
         }
 
         return withContext(Dispatchers.IO) {
-            val resolved = try {
+            try {
                 val request = ImageRequest.Builder(context)
                     .data(track.coverArtUrl)
                     .allowHardware(false)
                     .size(48, 48)
                     .build()
                 val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.drawable?.toBitmap()
-                if (bitmap != null) extractFromBitmap(bitmap) else heuristic
+                if (bitmap != null) {
+                    val extracted = extractFromBitmap(bitmap)
+                    cache.put(cacheKey, extracted)
+                    extracted
+                } else {
+                    heuristic
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 heuristic
             }
-            cache.put(cacheKey, resolved)
-            resolved
         }
     }
 

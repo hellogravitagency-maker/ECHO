@@ -16,6 +16,7 @@ import com.spotify.clone.core.database.TrackEntity
 import com.spotify.clone.core.model.Artist
 import com.spotify.clone.core.model.EditorialBanner
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Playlist
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
@@ -57,94 +58,219 @@ class AudioRepository(
     private fun List<Track>.ingested(): List<Track> = map { SongUpgradeEngine.upgradeMetadataFast(it) }
     private fun Playlist.ingested(): Playlist = if (tracks.isEmpty()) this else copy(tracks = tracks.ingested())
 
-    suspend fun getHomePlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
+    @JvmOverloads
+    suspend fun getHomePlaylists(
+        preferredLanguages: Set<String> = EchoRecommendationEngine.getOnboardedLanguages(),
+        preferredGenres: List<MusicGenre> = EchoRecommendationEngine.getOnboardedGenres().toList(),
+        preferredArtists: Set<String> = EchoRecommendationEngine.getOnboardedArtists(),
+        preferredMoods: Set<MusicMood> = EchoRecommendationEngine.getOnboardedMoods()
+    ): List<Playlist> = withContext(Dispatchers.IO) {
+        val prefsSignature = buildString {
+            append(preferredLanguages.map { it.lowercase() }.sorted())
+            append('|')
+            append(preferredGenres.map { it.id }.sorted())
+            append('|')
+            append(preferredArtists.map { it.lowercase() }.sorted())
+            append('|')
+            append(preferredMoods.map { it.id }.sorted())
+        }
         val inMemory = cachedHomePlaylists
-        if (!inMemory.isNullOrEmpty()) {
+        if (!inMemory.isNullOrEmpty() && cachedHomePrefsSignature == prefsSignature) {
             return@withContext inMemory
         }
 
         // One builder at a time: concurrent first callers (home, widgets, auto) share the result.
         homePlaylistsMutex.withLock {
-        cachedHomePlaylists?.takeIf { it.isNotEmpty() }?.let { return@withLock it }
+        if (cachedHomePrefsSignature == prefsSignature) {
+            cachedHomePlaylists?.takeIf { it.isNotEmpty() }?.let { return@withLock it }
+        }
         coroutineScope {
-            val topHitsDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) {
-                        globalCatalog.getCuratedPlaylist(
-                            term = "top hits ${CatalogYear.current}",
-                            playlistName = "Today's Top Hits",
-                            coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&q=80",
-                            country = "US"
+            val hasPrefs = preferredLanguages.isNotEmpty() || preferredGenres.isNotEmpty() ||
+                preferredArtists.isNotEmpty() || preferredMoods.isNotEmpty()
+            val finalPlaylists: List<Playlist> = if (hasPrefs) {
+                val defs = mutableListOf<kotlinx.coroutines.Deferred<Playlist?>>()
+                preferredArtists.take(4).forEach { artistRaw ->
+                    val display = artistRaw.split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+                    defs += async {
+                        runCatchingCancellable {
+                            val tracks = withTimeoutOrNull(2_600L) {
+                                getArtistTracks(display, limit = 18)
+                            }.orEmpty()
+                            if (tracks.isEmpty()) {
+                                val country = if (preferredLanguages.any { it in WorldOnboardingCatalog.INDIAN_LANGUAGES }) "IN" else "US"
+                                withTimeoutOrNull(2_400L) {
+                                    globalCatalog.getCuratedPlaylist(
+                                        term = display,
+                                        playlistName = "This Is $display",
+                                        coverUrl = "",
+                                        country = country
+                                    )
+                                }
+                            } else {
+                                Playlist(
+                                    id = "global_pl_artist_${com.spotify.clone.core.data.export.PlaylistExporter.slugify(display)}",
+                                    name = "This Is $display",
+                                    description = "Essential songs by $display",
+                                    coverArtUrl = tracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty(),
+                                    ownerName = display,
+                                    tracks = tracks
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                }
+                preferredGenres.filter { it != MusicGenre.ALL }.take(2).forEach { genre ->
+                    val q = genre.searchQueries.firstOrNull() ?: "${genre.shortLabel} hits"
+                    defs += async {
+                        runCatchingCancellable {
+                            withTimeoutOrNull(3000) {
+                                val country = if (genre in setOf(MusicGenre.TOL_TELUGU, MusicGenre.BOLLYWOOD, MusicGenre.DEVOTIONAL) ||
+                                    preferredLanguages.any { it in WorldOnboardingCatalog.INDIAN_LANGUAGES }
+                                ) "IN" else "US"
+                                globalCatalog.getCuratedPlaylist(
+                                    term = q,
+                                    playlistName = "${genre.shortLabel} Mix",
+                                    coverUrl = "",
+                                    country = country
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                }
+                preferredLanguages.filter { !it.equals("Global", ignoreCase = true) }.take(2).forEach { lang ->
+                    val q = WorldOnboardingCatalog.searchQueriesForLanguage(lang).firstOrNull() ?: "$lang hits"
+                    val country = if (lang in WorldOnboardingCatalog.INDIAN_LANGUAGES) "IN" else "US"
+                    defs += async {
+                        runCatchingCancellable {
+                            withTimeoutOrNull(3000) {
+                                globalCatalog.getCuratedPlaylist(
+                                    term = q,
+                                    playlistName = "$lang Top Hits",
+                                    coverUrl = "",
+                                    country = country
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                }
+                preferredMoods.take(1).forEach { mood ->
+                    val q = mood.searchTerms.firstOrNull() ?: mood.title
+                    defs += async {
+                        runCatchingCancellable {
+                            withTimeoutOrNull(3000) {
+                                val country = if (preferredLanguages.any { it in WorldOnboardingCatalog.INDIAN_LANGUAGES }) "IN" else "US"
+                                globalCatalog.getCuratedPlaylist(
+                                    term = q,
+                                    playlistName = "${mood.title} Vibes",
+                                    coverUrl = "",
+                                    country = country
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                }
+                val fetched = defs.awaitAll().filterNotNull().filter { it.tracks.isNotEmpty() }.toMutableList()
+                if (fetched.size < 2) {
+                    val localMatches = EchoRecommendationEngine.filterByUserPreferences(
+                        WorldOnboardingCatalog.allOnboardingTracks() + SampleCatalog.sampleTracks,
+                        minResults = 6
+                    )
+                    if (localMatches.isNotEmpty()) {
+                        val leadGenre = preferredGenres.firstOrNull() ?: MusicGenre.inferGenre(localMatches.first())
+                        fetched.add(
+                            Playlist(
+                                id = "pl_for_you_local_${leadGenre.id}",
+                                name = "${leadGenre.shortLabel} Picks",
+                                description = "Tailored to your onboarding selections",
+                                coverArtUrl = localMatches.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty(),
+                                ownerName = "echo For You",
+                                tracks = localMatches.take(15)
+                            )
                         )
                     }
-                }.getOrNull()
+                }
+                fetched.distinctBy { it.id }.map { it.ingested() }
+            } else {
+                val topHitsDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) {
+                            globalCatalog.getCuratedPlaylist(
+                                term = "top hits ${CatalogYear.current}",
+                                playlistName = "Today's Top Hits",
+                                coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&q=80",
+                                country = "US"
+                            )
+                        }
+                    }.getOrNull()
+                }
+
+                val bollywoodHitsDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) {
+                            globalCatalog.getCuratedPlaylist(
+                                term = "hindi top hits",
+                                playlistName = "Indian Chartbusters",
+                                coverUrl = "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg"
+                            )
+                        }
+                    }.getOrNull()
+                }
+
+                val teluguHitsDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) { globalCatalog.getTeluguTopHitsPlaylist() }
+                    }.getOrNull()
+                }
+
+                val chillMixDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) {
+                            globalCatalog.getCuratedPlaylist(
+                                term = "chill acoustic hits",
+                                playlistName = "Midnight Chill",
+                                coverUrl = "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg"
+                            )
+                        }
+                    }.getOrNull()
+                }
+
+                val melodiesDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) { globalCatalog.getSidSriramMelodiesPlaylist() }
+                    }.getOrNull()
+                }
+
+                val popMixDeferred = async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(3000) {
+                            globalCatalog.getCuratedPlaylist(
+                                term = "the weeknd taylor swift",
+                                playlistName = "Global Pop Mix",
+                                coverUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=600&q=80",
+                                country = "US"
+                            )
+                        }
+                    }.getOrNull()
+                }
+
+                val combined = listOfNotNull(
+                    topHitsDeferred.await(),
+                    bollywoodHitsDeferred.await(),
+                    teluguHitsDeferred.await(),
+                    popMixDeferred.await(),
+                    chillMixDeferred.await(),
+                    melodiesDeferred.await()
+                ).filter { it.tracks.isNotEmpty() }.toMutableList()
+
+                if (combined.size < 2) {
+                    combined.addAll(SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" })
+                }
+
+                combined.distinctBy { it.id }.map { it.ingested() }
             }
-
-            val bollywoodHitsDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) {
-                        globalCatalog.getCuratedPlaylist(
-                            term = "hindi top hits",
-                            playlistName = "Indian Chartbusters",
-                            coverUrl = "https://c.saavncdn.com/871/Brahmastra-Original-Motion-Picture-Soundtrack-Hindi-2022-20221006155213-500x500.jpg"
-                        )
-                    }
-                }.getOrNull()
-            }
-
-            val teluguHitsDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) { globalCatalog.getTeluguTopHitsPlaylist() }
-                }.getOrNull()
-            }
-
-            val chillMixDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) {
-                        globalCatalog.getCuratedPlaylist(
-                            term = "chill acoustic hits",
-                            playlistName = "Midnight Chill",
-                            coverUrl = "https://c.saavncdn.com/041/Sita-Ramam-Telugu-Original-Motion-Picture-Soundtrack-Telugu-2022-20220802140738-500x500.jpg"
-                        )
-                    }
-                }.getOrNull()
-            }
-
-            val melodiesDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) { globalCatalog.getSidSriramMelodiesPlaylist() }
-                }.getOrNull()
-            }
-
-            val popMixDeferred = async {
-                runCatchingCancellable {
-                    withTimeoutOrNull(3000) {
-                        globalCatalog.getCuratedPlaylist(
-                            term = "the weeknd taylor swift",
-                            playlistName = "Global Pop Mix",
-                            coverUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=600&q=80",
-                            country = "US"
-                        )
-                    }
-                }.getOrNull()
-            }
-
-            val combined = listOfNotNull(
-                topHitsDeferred.await(),
-                bollywoodHitsDeferred.await(),
-                teluguHitsDeferred.await(),
-                popMixDeferred.await(),
-                chillMixDeferred.await(),
-                melodiesDeferred.await()
-            ).filter { it.tracks.isNotEmpty() }.toMutableList()
-
-            if (combined.size < 2) {
-                combined.addAll(SampleCatalog.samplePlaylists.filter { it.id != "pl_liked_songs" })
-            }
-
-            val finalPlaylists = combined.distinctBy { it.id }.map { it.ingested() }
             finalPlaylists.forEach { playlistCache[it.id] = it }
             cachedHomePlaylists = finalPlaylists
+            cachedHomePrefsSignature = prefsSignature
             finalPlaylists
         }
         }
@@ -206,18 +332,22 @@ class AudioRepository(
     }
 
     suspend fun getHomeArtists(): List<Artist> = withContext(Dispatchers.IO) {
-        val saavnRadios = runCatchingCancellable {
-            withTimeoutOrNull(2500) { globalCatalog.getJioSaavnArtistRadios() }
-        }.getOrNull().orEmpty()
-
         val favorites = runCatchingCancellable { trackDao.getFavoriteTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
         val recent = runCatchingCancellable { trackDao.getRecentlyPlayedTracks().first().map { it.toDomainModel() } }.getOrDefault(emptyList())
-        val personalizedWorld = com.spotify.clone.core.recommendation.EchoRecommendationEngine
+        val personalizedWorld = EchoRecommendationEngine
             .getOptimizedHomeArtists(
                 recentlyPlayed = recent,
                 favorites = favorites,
                 limit = 16
             )
+
+        if (personalizedWorld.size >= 12 || EchoRecommendationEngine.getOnboardedArtists().isNotEmpty() || EchoRecommendationEngine.getOnboardedLanguages().isNotEmpty()) {
+            return@withContext personalizedWorld.take(18)
+        }
+
+        val saavnRadios = runCatchingCancellable {
+            withTimeoutOrNull(2500) { globalCatalog.getJioSaavnArtistRadios() }
+        }.getOrNull().orEmpty()
 
         (personalizedWorld + saavnRadios + SampleCatalog.sampleArtists)
             .distinctBy { it.name.lowercase().trim() }
@@ -251,7 +381,7 @@ class AudioRepository(
     }
 
     suspend fun toggleFavorite(track: Track): Boolean = withContext(Dispatchers.IO) {
-        database.withTransaction {
+        val result = database.withTransaction {
             val existing = trackDao.getTrackById(track.id)
             val currentFav = existing?.isFavorite ?: track.isFavorite
             val newStatus = !currentFav
@@ -264,6 +394,28 @@ class AudioRepository(
             trackDao.setFavorite(track.id, newStatus)
             newStatus
         }
+        invalidatePlaylistCache("pl_liked_songs")
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
+        result
+    }
+
+    /** Persists saved songs (such as onboarding picks) as Favorites in Room inside a transaction. */
+    suspend fun saveTracksAsFavorites(tracks: List<Track>) = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext
+        database.withTransaction {
+            tracks.forEach { track ->
+                val existing = trackDao.getTrackById(track.id)
+                trackDao.insertTrack(
+                    TrackEntity.fromDomainModel(
+                        track = track.copy(isFavorite = true),
+                        lastPlayed = existing?.lastPlayedTimestamp ?: 0L
+                    )
+                )
+                trackDao.setFavorite(track.id, true)
+            }
+        }
+        invalidatePlaylistCache("pl_liked_songs")
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
     }
 
     suspend fun search(query: String): List<Track> = withContext(Dispatchers.IO) {
@@ -355,7 +507,7 @@ class AudioRepository(
         }
 
         // Fast Room slug match for saved custom playlists/blends before any network lookups
-        val roomSlugMatch = runCatching {
+        val roomSlugMatch = runCatchingCancellable {
             playlistDao.getAllPlaylists().first().firstOrNull {
                 com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id
             }
@@ -505,7 +657,7 @@ class AudioRepository(
             ?: getHomePlaylists().find { it.id == id || com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
             ?: SampleCatalog.samplePlaylists.find { it.id == id || com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
             ?: playlistCache.values.firstOrNull { com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id }
-            ?: runCatching {
+            ?: runCatchingCancellable {
                 playlistDao.getAllPlaylists().first().firstOrNull {
                     com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.name) == id
                 }
@@ -598,6 +750,8 @@ class AudioRepository(
         database.withTransaction {
             addTrackToPlaylistInTx(track, playlistId)
         }
+        invalidatePlaylistCache(playlistId)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
     }
 
     private suspend fun addTrackToPlaylistInTx(track: Track, playlistId: String) {
@@ -628,10 +782,14 @@ class AudioRepository(
         val cleanName = name.trim()
         if (cleanName.isBlank()) return@withContext
         playlistDao.updatePlaylistDetails(playlistId, cleanName, description.trim())
+        invalidatePlaylistCache(playlistId)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) = withContext(Dispatchers.IO) {
         playlistDao.removeTrackFromPlaylist(playlistId, trackId)
+        invalidatePlaylistCache(playlistId)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
     }
 
     suspend fun reorderPlaylistTracks(playlistId: String, orderedTrackIds: List<String>) = withContext(Dispatchers.IO) {
@@ -641,6 +799,18 @@ class AudioRepository(
                 playlistDao.updateTrackPosition(playlistId, trackId, index)
             }
         }
+        invalidatePlaylistCache(playlistId)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
+    }
+
+    private fun invalidatePlaylistCache(playlistId: String) {
+        playlistCache.remove(playlistId)
+        val keys = synchronized(playlistCache) {
+            playlistCache.entries
+                .filter { it.value.id == playlistId || com.spotify.clone.core.data.export.PlaylistExporter.slugify(it.value.name) == playlistId }
+                .map { it.key }
+        }
+        keys.forEach { playlistCache.remove(it) }
     }
 
     /**
@@ -948,7 +1118,24 @@ class AudioRepository(
         }
 
         val isRoomEntity = playlistDao.getPlaylistById(playlistId) != null
-        if (isRoomEntity) {
+        if (playlistId == "pl_liked_songs") {
+            if (additionalTracks.isNotEmpty()) {
+                database.withTransaction {
+                    additionalTracks.forEach { track ->
+                        val existing = trackDao.getTrackById(track.id)
+                        trackDao.insertTrack(
+                            TrackEntity.fromDomainModel(
+                                track.copy(isFavorite = true),
+                                lastPlayed = existing?.lastPlayedTimestamp ?: 0L
+                            )
+                        )
+                        trackDao.setFavorite(track.id, true)
+                    }
+                }
+                invalidatePlaylistCache(playlistId)
+                com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
+            }
+        } else if (isRoomEntity && updated.tracks.isNotEmpty()) {
             database.withTransaction {
                 playlistDao.clearPlaylistTracks(playlistId)
                 updated.tracks.forEach { track ->
@@ -958,6 +1145,8 @@ class AudioRepository(
                     playlistDao.updatePlaylistDetails(playlistId, updated.name, updated.description)
                 }
             }
+            invalidatePlaylistCache(playlistId)
+            com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
         }
         playlistCache[playlistId] = updated
         updated to additionalTracks.size
@@ -985,12 +1174,15 @@ class AudioRepository(
         )
         database.withTransaction {
             playlistDao.insertPlaylist(entity)
-            playlistDao.clearPlaylistTracks(saved.id)
-            saved.tracks.forEach { track ->
-                addTrackToPlaylistInTx(track, saved.id)
+            if (saved.tracks.isNotEmpty()) {
+                playlistDao.clearPlaylistTracks(saved.id)
+                saved.tracks.forEach { track ->
+                    addTrackToPlaylistInTx(track, saved.id)
+                }
             }
         }
         playlistCache[saved.id] = saved
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
         saved
     }
 
@@ -1003,6 +1195,7 @@ class AudioRepository(
             coverArtUrl = ""
         )
         playlistDao.insertPlaylist(entity)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
         Playlist(
             id = newId,
             name = entity.name,
@@ -1012,11 +1205,47 @@ class AudioRepository(
         )
     }
 
+    suspend fun createPlaylistWithTracks(
+        name: String,
+        description: String = "",
+        tracks: List<Track> = emptyList(),
+        coverArtUrl: String = ""
+    ): Playlist = withContext(Dispatchers.IO) {
+        val newId = "pl_custom_${System.currentTimeMillis()}"
+        val distinctTracks = tracks.distinctBy { it.id }
+        val cover = coverArtUrl.trim().ifBlank {
+            distinctTracks.firstOrNull { it.coverArtUrl.isNotBlank() }?.coverArtUrl.orEmpty()
+        }
+        val entity = PlaylistEntity(
+            id = newId,
+            name = name.trim(),
+            description = description.trim(),
+            coverArtUrl = cover
+        )
+        database.withTransaction {
+            playlistDao.insertPlaylist(entity)
+            distinctTracks.forEach { track ->
+                addTrackToPlaylistInTx(track, newId)
+            }
+        }
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
+        Playlist(
+            id = newId,
+            name = entity.name,
+            description = entity.description,
+            coverArtUrl = cover,
+            ownerName = "You",
+            tracks = distinctTracks
+        )
+    }
+
     suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
         database.withTransaction {
             playlistDao.clearPlaylistTracks(playlistId)
             playlistDao.deletePlaylist(playlistId)
         }
+        invalidatePlaylistCache(playlistId)
+        com.spotify.clone.core.data.backup.BackupRepository.scheduleRollingSnapshot(context)
     }
 
     private fun hasLocalAudioPermission(): Boolean {
@@ -1147,44 +1376,155 @@ class AudioRepository(
      * Fetches a fresh daily pool of new releases across global and regional storefronts,
      * tailored to the user's preferred languages and genres, and upgrades metadata immediately.
      */
+    /**
+     * Resolves songs authentically by [artistName], merging local/onboarding/Room tracks with
+     * network search results and keeping true artist matches ranked first.
+     */
+    suspend fun getArtistTracks(artistName: String, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
+        val clean = EchoRecommendationEngine.primaryArtistOf(artistName).ifBlank { artistName.trim() }
+        if (clean.isBlank()) return@withContext emptyList()
+        val targetSet = setOf(clean.lowercase())
+
+        val persisted = runCatchingCancellable { getAllPersistedTracks() }.getOrDefault(emptyList())
+        val localMatches = (EchoRecommendationEngine.getOnboardedSongTracks() +
+            persisted +
+            WorldOnboardingCatalog.allOnboardingTracks() +
+            SampleCatalog.sampleTracks)
+            .filter { EchoRecommendationEngine.matchesSelectedArtist(it, targetSet) }
+
+        val networkRaw = runCatchingCancellable {
+            withTimeoutOrNull(2_400L) { globalCatalog.searchTracks(clean, limit = limit) }
+        }.getOrNull().orEmpty()
+
+        val exactNetwork = networkRaw.filter { EchoRecommendationEngine.matchesSelectedArtist(it, targetSet) }
+        val partialNetwork = networkRaw.filter {
+            it !in exactNetwork && (
+                it.artistName.contains(clean, ignoreCase = true) ||
+                    it.title.contains(clean, ignoreCase = true)
+                )
+        }
+        val merged = (exactNetwork + localMatches + partialNetwork + networkRaw)
+            .filter { !EchoRecommendationEngine.isJunkTitle(it.title) && !EchoRecommendationEngine.isDismissed(it) }
+            .distinctBy { com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            .take(limit)
+        SongUpgradeEngine.upgradeCatalogFast(merged)
+    }
+
+    /**
+     * Fetches songs across all selected [artistNames] concurrently, giving each artist an
+     * independent timeout so one slow storefront cannot drop the remaining artists' songs.
+     */
+    suspend fun getTracksForArtists(
+        artistNames: Collection<String>,
+        perArtistLimit: Int = 8
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val distinctNames = artistNames
+            .map { EchoRecommendationEngine.primaryArtistOf(it).ifBlank { it.trim() } }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(8)
+        if (distinctNames.isEmpty()) return@withContext emptyList()
+
+        coroutineScope {
+            val perArtistLists = distinctNames.map { name ->
+                async {
+                    runCatchingCancellable {
+                        getArtistTracks(name, limit = perArtistLimit)
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll()
+
+            // Round-robin interleave so every selected artist is represented at the front
+            val interleaved = mutableListOf<Track>()
+            val maxSize = perArtistLists.maxOfOrNull { it.size } ?: 0
+            for (i in 0 until maxSize) {
+                for (list in perArtistLists) {
+                    list.getOrNull(i)?.let { interleaved.add(it) }
+                }
+            }
+            interleaved.distinctBy {
+                com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName)
+            }
+        }
+    }
+
+    @JvmOverloads
     suspend fun getDailyNewSongsFeed(
         preferredLanguages: Set<String> = emptySet(),
-        preferredGenres: List<MusicGenre> = emptyList()
+        preferredGenres: List<MusicGenre> = emptyList(),
+        preferredArtists: Set<String> = EchoRecommendationEngine.getOnboardedArtists(),
+        preferredMoods: Set<MusicMood> = EchoRecommendationEngine.getOnboardedMoods()
     ): List<Track> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val appleGlobalDef = async { runCatchingCancellable { globalCatalog.getAppleNewSongs(20) }.getOrDefault(emptyList()) }
-            val saavnLatestInDef = async { runCatchingCancellable { globalCatalog.fetchSaavnTracks("latest indian songs ${CatalogYear.current}", limit = 15) }.getOrDefault(emptyList()) }
-            val primaryLang = preferredLanguages.firstOrNull { !it.equals("English", ignoreCase = true) && !it.equals("Global", ignoreCase = true) }
-                ?: preferredLanguages.firstOrNull()
-            val regionalQuery = if (primaryLang != null) {
-                WorldOnboardingCatalog.searchQueriesForLanguage(primaryLang).lastOrNull() ?: "new trending songs ${CatalogYear.current}"
-            } else {
-                "new trending songs ${CatalogYear.current}"
+            val langs = preferredLanguages.filter { it.isNotBlank() }
+            val hasLangFilter = langs.isNotEmpty() && langs.none { it.equals("Global", ignoreCase = true) }
+            val wantsEnglishOrGlobal = !hasLangFilter || langs.any { it.equals("English", ignoreCase = true) || it.equals("Global", ignoreCase = true) }
+            val wantsIndian = !hasLangFilter || langs.any { it in WorldOnboardingCatalog.INDIAN_LANGUAGES }
+
+            val selectedArtistsDef = async {
+                getTracksForArtists(preferredArtists, perArtistLimit = 8)
             }
-            val regionalDef = async {
-                if (primaryLang != null && primaryLang !in WorldOnboardingCatalog.INDIAN_LANGUAGES) {
-                    runCatchingCancellable { globalCatalog.searchTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
-                } else {
-                    runCatchingCancellable { globalCatalog.fetchSaavnTracks(regionalQuery, limit = 15) }.getOrDefault(emptyList())
-                }
+            val appleGlobalDef = async {
+                if (wantsEnglishOrGlobal) {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(2_400L) { globalCatalog.getAppleNewSongs(20) }
+                    }.getOrNull().orEmpty()
+                } else emptyList()
             }
-            val secondaryLang = preferredLanguages.firstOrNull { !it.equals(primaryLang, ignoreCase = true) && !it.equals("Global", ignoreCase = true) }
-            val secondaryLangDef = async {
-                if (secondaryLang != null) {
-                    val q = WorldOnboardingCatalog.searchQueriesForLanguage(secondaryLang).firstOrNull() ?: secondaryLang
-                    runCatchingCancellable { globalCatalog.searchTracks(q, limit = 10) }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
-            }
-            val genreQuery = preferredGenres.firstOrNull { it != MusicGenre.ALL }?.searchQueries?.firstOrNull()
-            val genreDef = async {
-                if (genreQuery != null) runCatchingCancellable { globalCatalog.fetchSaavnTracks(genreQuery, limit = 12) }.getOrDefault(emptyList())
-                else emptyList()
+            val saavnLatestInDef = async {
+                if (wantsIndian) {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(2_400L) { globalCatalog.fetchSaavnTracks("latest indian songs ${CatalogYear.current}", limit = 12) }
+                    }.getOrNull().orEmpty()
+                } else emptyList()
             }
 
-            val merged = appleGlobalDef.await() + regionalDef.await() + secondaryLangDef.await() + saavnLatestInDef.await() + genreDef.await()
-            SongUpgradeEngine.upgradeCatalogFast(merged)
+            val langDefs = langs.filter { !it.equals("Global", ignoreCase = true) }.take(3).map { lang ->
+                async {
+                    val q = WorldOnboardingCatalog.searchQueriesForLanguage(lang).firstOrNull() ?: "$lang top hits"
+                    runCatchingCancellable {
+                        withTimeoutOrNull(2_400L) {
+                            if (lang in WorldOnboardingCatalog.INDIAN_LANGUAGES) {
+                                globalCatalog.fetchSaavnTracks(q, limit = 14)
+                            } else {
+                                globalCatalog.searchTracks(q, limit = 14)
+                            }
+                        }
+                    }.getOrNull().orEmpty()
+                }
+            }
+            val genreDefs = preferredGenres.filter { it != MusicGenre.ALL }.take(2).map { genre ->
+                val q = genre.searchQueries.firstOrNull() ?: "${genre.shortLabel} hits"
+                async {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(2_400L) {
+                            if (wantsIndian && genre in setOf(MusicGenre.TOL_TELUGU, MusicGenre.BOLLYWOOD, MusicGenre.MELODIES, MusicGenre.MASS_BEATS, MusicGenre.DEVOTIONAL)) {
+                                globalCatalog.fetchSaavnTracks(q, limit = 12)
+                            } else {
+                                globalCatalog.searchTracks(q, limit = 12)
+                            }
+                        }
+                    }.getOrNull().orEmpty()
+                }
+            }
+            val moodDef = async {
+                val mq = preferredMoods.firstOrNull()?.searchTerms?.firstOrNull()
+                if (mq != null) {
+                    runCatchingCancellable {
+                        withTimeoutOrNull(2_400L) { globalCatalog.searchTracks(mq, limit = 10) }
+                    }.getOrNull().orEmpty()
+                } else emptyList()
+            }
+
+            val merged = selectedArtistsDef.await() +
+                langDefs.awaitAll().flatten() +
+                genreDefs.awaitAll().flatten() +
+                moodDef.await() +
+                appleGlobalDef.await() +
+                saavnLatestInDef.await()
+            SongUpgradeEngine.upgradeCatalogFast(
+                merged.distinctBy { com.spotify.clone.core.player.SmartRadioQueue.normalizedSongKey(it.title, it.artistName) }
+            )
         }
     }
 
@@ -1219,6 +1559,7 @@ class AudioRepository(
         private val localScanMutex = Mutex()
         private val homePlaylistsMutex = Mutex()
         @Volatile private var cachedHomePlaylists: List<Playlist>? = null
+        @Volatile private var cachedHomePrefsSignature: String? = null
         @Volatile private var cachedHomeDateKey: String? = null
         @Volatile private var cachedLocalTracks: List<Track>? = null
         @Volatile private var lastLocalScanMs: Long = 0L
@@ -1228,16 +1569,19 @@ class AudioRepository(
         fun invalidateDailyCacheIfNewDay(dateKey: String) {
             if (cachedHomeDateKey != dateKey) {
                 cachedHomePlaylists = null
+                cachedHomePrefsSignature = null
                 cachedHomeDateKey = dateKey
             }
         }
 
         fun forceInvalidateHomeCache() {
             cachedHomePlaylists = null
+            cachedHomePrefsSignature = null
         }
 
         fun clearAllCaches() {
             cachedHomePlaylists = null
+            cachedHomePrefsSignature = null
             cachedHomeDateKey = null
             playlistCache.clear()
             cachedLocalTracks = null

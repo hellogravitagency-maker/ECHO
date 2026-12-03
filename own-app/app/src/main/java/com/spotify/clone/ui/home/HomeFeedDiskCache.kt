@@ -18,6 +18,12 @@ internal object HomeFeedDiskCache {
 
     private const val CACHE_FILE = "home_feed_cache_v1.json"
 
+    fun clear(context: Context) {
+        runCatching {
+            File(context.applicationContext.cacheDir, CACHE_FILE).delete()
+        }
+    }
+
     fun load(context: Context): Pair<String, HomeState>? {
         return runCatching {
             val file = File(context.applicationContext.cacheDir, CACHE_FILE)
@@ -47,6 +53,7 @@ internal object HomeFeedDiskCache {
                 newAlbums = parsePlaylists(root.optJSONArray("newAlbums")),
                 trendingTracks = parseTracks(root.optJSONArray("trendingTracks")),
                 artists = parseArtists(root.optJSONArray("artists")),
+                selectedArtistTracks = parseTracks(root.optJSONArray("selectedArtistTracks")),
             )
             if (state.featuredPlaylists.isEmpty() && state.trendingTracks.isEmpty() && state.recommendedTracks.isEmpty()) {
                 return null
@@ -76,6 +83,7 @@ internal object HomeFeedDiskCache {
                 put("newAlbums", playlistsToJson(state.newAlbums.take(14)))
                 put("trendingTracks", tracksToJson(state.trendingTracks.take(20)))
                 put("artists", artistsToJson(state.artists.take(18)))
+                put("selectedArtistTracks", tracksToJson(state.selectedArtistTracks.take(24)))
             }
             tmp.writeText(root.toString())
             if (!tmp.renameTo(target)) {

@@ -131,4 +131,39 @@ class DatabaseMigrationTest {
         assertEquals("", TrackEntity.fromDomainModel(Track("2", "t", "a", "al", "", 1L, "")).genre)
         assertEquals("All", TrackEntity.fromDomainModel(Track("2", "t", "a", "al", "", 1L, "")).toDomainModel().genre)
     }
+
+    @Test
+    fun mergePreservesMediaUriArtworkAlbumAndDurationAcrossUpdates() {
+        val existing = TrackEntity(
+            id = "t_keep",
+            title = "Song",
+            artistName = "Artist",
+            albumName = "Real Album",
+            coverArtUrl = "https://c.saavncdn.com/cover.jpg",
+            durationMs = 215_000L,
+            mediaUri = "https://aac.saavncdn.com/song_320.mp4",
+            isFavorite = true,
+            likedAt = 888L,
+            genre = "Telugu"
+        )
+        val minimalIncoming = TrackEntity(
+            id = "t_keep",
+            title = "Song",
+            artistName = "Artist",
+            albumName = "",
+            coverArtUrl = "",
+            durationMs = 0L,
+            mediaUri = "",
+            isFavorite = true,
+            likedAt = 0L,
+            genre = ""
+        )
+        val merged = minimalIncoming.mergedWith(existing, nowMs = 5_000L)
+        assertEquals("Real Album", merged.albumName)
+        assertEquals("https://c.saavncdn.com/cover.jpg", merged.coverArtUrl)
+        assertEquals(215_000L, merged.durationMs)
+        assertEquals("https://aac.saavncdn.com/song_320.mp4", merged.mediaUri)
+        assertEquals(888L, merged.likedAt)
+        assertEquals("Telugu", merged.genre)
+    }
 }

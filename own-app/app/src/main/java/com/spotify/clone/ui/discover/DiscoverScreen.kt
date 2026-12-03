@@ -292,13 +292,11 @@ fun DiscoverScreen(
             onPlayTracks = { track, queue -> musicController.playTrack(track, queue) },
             onSaveBlend = { blendResult ->
                 scope.launch {
-                    val created = repository.createPlaylist(
-                        blendResult.blendedPlaylist.name,
-                        blendResult.blendedPlaylist.description,
+                    repository.createPlaylistWithTracks(
+                        name = blendResult.blendedPlaylist.name,
+                        description = blendResult.blendedPlaylist.description,
+                        tracks = blendResult.blendedPlaylist.tracks,
                     )
-                    blendResult.blendedPlaylist.tracks.forEach { tr ->
-                        repository.addTrackToPlaylist(tr, created.id)
-                    }
                     Toast.makeText(
                         context,
                         "Saved \"${blendResult.blendedPlaylist.name}\" to Library",

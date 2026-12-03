@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicInteger
 
 data class IdentifiedSongPopupEvent(
@@ -71,8 +72,9 @@ object IdentifiedSongPopupManager {
     private val _inAppPopup = MutableStateFlow<IdentifiedSongPopupEvent?>(null)
     val inAppPopup: StateFlow<IdentifiedSongPopupEvent?> = _inAppPopup.asStateFlow()
 
+    private val stateLock = Any()
     private var dismissJob: Job? = null
-    private var activeOverlayView: View? = null
+    private var activeOverlayView: WeakReference<View>? = null
     private var activeWindowManager: WindowManager? = null
 
     fun onActivityStarted() {
@@ -141,10 +143,12 @@ object IdentifiedSongPopupManager {
 
         _inAppPopup.value = event
 
-        dismissJob?.cancel()
-        dismissJob = scope.launch {
-            delay(AUTO_DISMISS_MS)
-            dismiss()
+        synchronized(stateLock) {
+            dismissJob?.cancel()
+            dismissJob = scope.launch {
+                delay(AUTO_DISMISS_MS)
+                dismiss()
+            }
         }
 
         val shouldShowSystemOverlay = !_isAppInForeground.value &&
@@ -172,7 +176,7 @@ object IdentifiedSongPopupManager {
         if (!_isAppInForeground.value) {
             val appContext = context.applicationContext
             mainHandler.post {
-                if (!_isAppInForeground.value && activeOverlayView != null) {
+                if (!_isAppInForeground.value && activeOverlayView?.get() != null) {
                     showSystemOverlay(appContext, updated)
                 }
             }
@@ -180,8 +184,10 @@ object IdentifiedSongPopupManager {
     }
 
     fun dismiss() {
-        dismissJob?.cancel()
-        dismissJob = null
+        synchronized(stateLock) {
+            dismissJob?.cancel()
+            dismissJob = null
+        }
         _inAppPopup.value = null
         mainHandler.removeCallbacksAndMessages(OVERLAY_SHOW_TOKEN)
         mainHandler.post { removeSystemOverlay() }
@@ -338,16 +344,16 @@ object IdentifiedSongPopupManager {
         runCatching {
             wm.addView(card, params)
             activeWindowManager = wm
-            activeOverlayView = card
+            activeOverlayView = WeakReference(card)
         }
     }
 
     private fun removeSystemOverlay() {
-        val view = activeOverlayView ?: return
+        val view = activeOverlayView?.get()
         val wm = activeWindowManager
         activeOverlayView = null
         activeWindowManager = null
-        if (wm != null) {
+        if (view != null && wm != null) {
             runCatching { wm.removeViewImmediate(view) }
         }
     }

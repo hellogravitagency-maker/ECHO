@@ -164,12 +164,14 @@ fun SearchScreen(
         when {
             normalized.startsWith("artist:", ignoreCase = true) ||
                 normalized.startsWith("artist/", ignoreCase = true) -> {
-                val artist = normalized.substringAfter("artist", "").substringBefore("?").trimStart(':', '/').trim()
+                val rawArtist = normalized.substring(7).substringBefore("?").trim('/', ':').trim()
+                val artist = runCatching { Uri.decode(rawArtist) }.getOrDefault(rawArtist).trim()
                 if (artist.isNotBlank()) onArtistClick?.invoke(artist)
             }
             normalized.startsWith("playlist:", ignoreCase = true) ||
                 normalized.startsWith("playlist/", ignoreCase = true) -> {
-                val pl = normalized.substringAfter("playlist", "").substringBefore("?").trimStart(':', '/').trim()
+                val rawPl = normalized.substring(9).substringBefore("?").trim('/', ':').trim()
+                val pl = runCatching { Uri.decode(rawPl) }.getOrDefault(rawPl).trim()
                 if (pl.isNotBlank()) onPlaylistClick?.invoke(pl)
             }
             normalized.startsWith("blend:", ignoreCase = true) ||
@@ -182,13 +184,27 @@ fun SearchScreen(
             isEchoLink(raw) -> {
                 val isTrackPrefix = normalized.startsWith("track:", ignoreCase = true) ||
                     normalized.startsWith("track/", ignoreCase = true)
-                val trackIdOrQuery = if (isTrackPrefix) {
-                    normalized.substring(6).substringBefore("?").replace("_", " ").trim()
+                val rawTrackArg = if (isTrackPrefix) {
+                    normalized.substring(6).substringBefore("?").trim('/', ':').trim()
                 } else {
                     ""
                 }
-                if (trackIdOrQuery.isNotBlank()) {
-                    viewModel.dispatch(SearchEvent.ExecuteSearch(trackIdOrQuery))
+                val decodedTrackArg = runCatching { Uri.decode(rawTrackArg) }.getOrDefault(rawTrackArg).trim()
+                val looksLikeTrackId = decodedTrackArg.startsWith("saavn_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("audius_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("apple_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("jamendo_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("yt_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("sample_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("local_", ignoreCase = true) ||
+                    decodedTrackArg.startsWith("echo_", ignoreCase = true)
+                if (isTrackPrefix && looksLikeTrackId) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).setPackage(context.packageName)
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        viewModel.dispatch(SearchEvent.ExecuteSearch(decodedTrackArg.replace("_", " ")))
+                    }
+                } else if (decodedTrackArg.isNotBlank()) {
+                    viewModel.dispatch(SearchEvent.ExecuteSearch(decodedTrackArg.replace("_", " ")))
                 } else {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).setPackage(context.packageName)
                     runCatching { context.startActivity(intent) }.onFailure {

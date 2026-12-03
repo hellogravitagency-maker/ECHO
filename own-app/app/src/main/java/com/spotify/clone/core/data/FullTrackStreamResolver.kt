@@ -77,7 +77,7 @@ object FullTrackStreamResolver {
 
     fun needsResolution(track: Track): Boolean = needsResolution(track.mediaUri)
 
-    internal fun needsResolution(mediaUri: String): Boolean {
+    fun isPreviewOrExpiredUrl(mediaUri: String): Boolean {
         val uri = mediaUri.trim()
         if (uri.isBlank() ||
             uri.equals("null", ignoreCase = true) ||
@@ -92,12 +92,20 @@ object FullTrackStreamResolver {
             return true
         }
         if (uri.contains("saavncdn.com", ignoreCase = true)) {
-            val preferredBitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
-            if (preferredBitrate == "320" && LOW_BITRATE_SAAVN_REGEX.containsMatchIn(uri)) {
-                return true
-            }
             val expSec = EXPIRES_PARAM_REGEX.find(uri)?.groupValues?.getOrNull(1)?.toLongOrNull()
             if (expSec != null && (expSec - 60L) <= (System.currentTimeMillis() / 1000L)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun needsResolution(mediaUri: String): Boolean {
+        if (isPreviewOrExpiredUrl(mediaUri)) return true
+        val uri = mediaUri.trim()
+        if (uri.contains("saavncdn.com", ignoreCase = true)) {
+            val preferredBitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
+            if (preferredBitrate == "320" && LOW_BITRATE_SAAVN_REGEX.containsMatchIn(uri)) {
                 return true
             }
         }
@@ -132,27 +140,57 @@ object FullTrackStreamResolver {
         return if (value.isEmpty() || value.equals("null", ignoreCase = true)) fallback else value
     }
 
-    private fun cacheKey(title: String, artistName: String, albumName: String, durationMs: Long?): String {
-        val base = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}"
+    private fun cacheKey(
+        title: String,
+        artistName: String,
+        albumName: String,
+        durationMs: Long?,
+        languageHint: String = "",
+        trackIdHint: String = ""
+    ): String {
+        val lang = StreamMatchScorer.inferLanguageFromMetadata(languageHint, title, albumName)
+        val saavnId = trackIdHint.takeIf { it.startsWith("saavn_") }.orEmpty()
+        val base = "${cleanTitle(title).lowercase()}_${cleanArtist(artistName).lowercase()}_${cleanAlbum(albumName).lowercase()}_${lang}_$saavnId"
         val bitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
         val bucket = durationMs?.takeIf { it >= StreamMatchScorer.MIN_TRUSTED_DURATION_MS }?.let { it / 10_000L }
         return if (bucket != null) "${base}_b${bitrate}_d$bucket" else "${base}_b$bitrate"
+    }
+
+    fun invalidateTrackCache(
+        title: String,
+        artistName: String,
+        albumName: String = "",
+        durationMs: Long? = null,
+        languageHint: String = "",
+        trackIdHint: String = ""
+    ) {
+        val exactKey = cacheKey(title, artistName, albumName, durationMs, languageHint, trackIdHint)
+        detailsCache.remove(exactKey)
+        streamCache.remove(exactKey)
+        if (durationMs != null) {
+            val untimedKey = cacheKey(title, artistName, albumName, null, languageHint, trackIdHint)
+            detailsCache.remove(untimedKey)
+            streamCache.remove(untimedKey)
+        }
     }
 
     /**
      * Resolves a full-length un-truncated stream URL for a given track. Pass [durationMs] when the
      * caller knows the real track length: it is the strongest guard against wrong-version audio.
      */
+    @JvmOverloads
     suspend fun resolveStreamUrl(
         title: String,
         artistName: String,
         albumName: String = "",
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        languageHint: String = "",
+        trackIdHint: String = ""
     ): String? = withContext(Dispatchers.IO) {
-        val key = cacheKey(title, artistName, albumName, durationMs)
+        val key = cacheKey(title, artistName, albumName, durationMs, languageHint, trackIdHint)
         getCachedStreamIfFresh(key)?.let { return@withContext it }
 
-        val details = resolveTrackDetails(title, artistName, albumName, durationMs)
+        val details = resolveTrackDetails(title, artistName, albumName, durationMs, languageHint, trackIdHint)
         if (details != null && details.streamUrl.isNotBlank()) {
             putCachedStream(key, details.streamUrl)
             return@withContext details.streamUrl
@@ -166,13 +204,16 @@ object FullTrackStreamResolver {
      * Resolves a full studio stream URL along with album art and album metadata. Returns null when no
      * candidate reaches [StreamMatchScorer.MIN_SCORE].
      */
+    @JvmOverloads
     suspend fun resolveTrackDetails(
         title: String,
         artistName: String,
         albumName: String = "",
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        languageHint: String = "",
+        trackIdHint: String = ""
     ): StreamResolution? = withContext(Dispatchers.IO) {
-        val key = cacheKey(title, artistName, albumName, durationMs)
+        val key = cacheKey(title, artistName, albumName, durationMs, languageHint, trackIdHint)
         val now = System.currentTimeMillis()
         detailsCache[key]?.let { (cachedDetails, cachedAt) ->
             if (now - cachedAt <= STREAM_CACHE_TTL_MS) {
@@ -182,17 +223,20 @@ object FullTrackStreamResolver {
             }
         }
 
+        val resolvedLang = StreamMatchScorer.inferLanguageFromMetadata(languageHint, title, albumName)
         val request = StreamRequest(
             title = MatchText.decodeHtml(title),
             artist = MatchText.decodeHtml(artistName),
             album = MatchText.decodeHtml(albumName),
-            durationMs = durationMs
+            durationMs = durationMs,
+            language = resolvedLang
         )
         if (request.title.isBlank()) return@withContext null
 
         val resolved = withTimeoutOrNull(RESOLVE_DEADLINE_MS) {
             networkPermits.withPermit {
-                resolveFromSaavn(request, title, artistName, albumName)
+                resolveBySaavnSongId(trackIdHint)
+                    ?: resolveFromSaavn(request, title, artistName, albumName)
                     ?: resolveFromAudius(request)
             }
         }
@@ -201,6 +245,42 @@ object FullTrackStreamResolver {
             putCachedStream(key, resolved.streamUrl)
         }
         resolved
+    }
+
+    private suspend fun resolveBySaavnSongId(trackIdHint: String): StreamResolution? {
+        if (!trackIdHint.startsWith("saavn_")) return null
+        val pid = trackIdHint.removePrefix("saavn_").trim()
+        if (pid.isBlank()) return null
+        val encodedPid = URLEncoder.encode(pid, "UTF-8")
+        val url = "https://www.jiosaavn.com/api.php?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=$encodedPid"
+        val body = NetworkSecurity.httpGetText(url, saavnHeaders()) ?: return null
+        return try {
+            val root = JSONObject(body)
+            val songs = root.optJSONArray("songs") ?: root.optJSONObject(pid)?.let { org.json.JSONArray().put(it) }
+                ?: return null
+            val item = songs.optJSONObject(0) ?: return null
+            val moreInfo = item.optJSONObject("more_info") ?: item
+            val enc = moreInfo.safeOptString("encrypted_media_url").ifBlank { item.safeOptString("encrypted_media_url") }
+            if (enc.isBlank()) return null
+            val targetBitrate = com.spotify.clone.core.settings.SettingsManager.preferredSaavnBitrate
+            val fullUrl = resolveAuthToken(enc, bitrate = targetBitrate)
+                ?: (if (targetBitrate != "160") resolveAuthToken(enc, bitrate = "160") else null)
+                ?: return null
+            val rawCover = item.safeOptString("image").replace("150x150", "500x500")
+            val durationSec = moreInfo.safeOptString("duration").toLongOrNull()?.takeIf { it > 0L }
+            val albumName = MatchText.decodeHtml(moreInfo.safeOptString("album")).ifBlank { null }
+            StreamResolution(
+                streamUrl = fullUrl,
+                coverArtUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(rawCover),
+                albumName = albumName,
+                durationMs = durationSec?.times(1000L)
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct song.getDetails lookup failed for $pid: ${e.message}")
+            null
+        }
     }
 
     /** One scored JioSaavn search hit plus the fields needed to build a [StreamResolution]. */
@@ -216,7 +296,7 @@ object FullTrackStreamResolver {
         rawArtist: String,
         rawAlbum: String
     ): StreamResolution? {
-        val queries = generateCandidates(rawTitle, rawArtist, rawAlbum)
+        val queries = generateCandidates(rawTitle, rawArtist, rawAlbum, request.language)
         Log.d(TAG, "Resolving '${request.title}' across ${queries.size} queries")
 
         // Score every hit from every query variant, then take the global best (not first-wins).
@@ -285,13 +365,15 @@ object FullTrackStreamResolver {
             val durationSec = moreInfo.safeOptString("duration").toLongOrNull()?.takeIf { it > 0L }
 
             val rawCover = item.safeOptString("image").replace("150x150", "500x500")
+            val itemLang = item.safeOptString("language").ifBlank { moreInfo.safeOptString("language") }
             hits += SaavnHit(
                 candidate = StreamCandidate(
                     title = itemTitle,
                     artists = collectSaavnArtists(item, moreInfo),
                     album = itemAlbum,
                     durationSec = durationSec,
-                    index = indexOffset + i
+                    index = indexOffset + i,
+                    language = itemLang
                 ),
                 encryptedUrl = enc,
                 coverArtUrl = NetworkSecurity.enforceHttpsOrUpgradeKnownCdn(rawCover)
@@ -383,21 +465,31 @@ object FullTrackStreamResolver {
         "Accept" to "application/json"
     )
 
-    internal fun generateCandidates(title: String, artistName: String, albumName: String): List<String> {
+    internal fun generateCandidates(
+        title: String,
+        artistName: String,
+        albumName: String,
+        languageHint: String = ""
+    ): List<String> {
         val candidates = mutableListOf<String>()
         val cTitle = cleanTitle(title)
         val cArtist = cleanArtist(artistName)
         val cAlbum = cleanAlbum(albumName)
         val movie = extractMovie(title)
+        val lang = languageHint.trim()
 
         if (cArtist.isNotBlank() && !cArtist.lowercase().contains("various") && !cArtist.lowercase().contains("unknown")) {
             candidates.add("$cTitle $cArtist".trim())
+            if (lang.isNotBlank()) candidates.add("$cTitle $cArtist $lang".trim())
         }
         if (movie.isNotBlank()) {
             candidates.add("$cTitle $movie".trim())
         }
         if (cAlbum.isNotBlank() && !cAlbum.equals(cTitle, ignoreCase = true) && !cAlbum.lowercase().contains("single") && !cAlbum.lowercase().contains("unknown")) {
             candidates.add("$cTitle $cAlbum".trim())
+        }
+        if (lang.isNotBlank() && cTitle.isNotBlank()) {
+            candidates.add("$cTitle $lang".trim())
         }
         if (cTitle.isNotBlank()) {
             candidates.add(cTitle)

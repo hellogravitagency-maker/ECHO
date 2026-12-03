@@ -67,7 +67,7 @@ class AudioPlaybackCaptureService : Service() {
 
     private fun createNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_identify)
             .setContentTitle(getString(R.string.recognition_title))
             .setContentText(getString(R.string.recognition_identifying))
             .setOngoing(true)

@@ -18,7 +18,9 @@ import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.settings.SettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -56,6 +58,8 @@ object EchoNotificationManager {
     const val EXTRA_TRACK_DUR_MS  = "extra_track_dur_ms"
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile
+    private var recognitionArtJob: Job? = null
 
     // ── Playback ──────────────────────────────────────────────────────
 
@@ -287,6 +291,7 @@ object EchoNotificationManager {
             .setContentIntent(openAppIntent(appContext, "recognition", 801))
             .addAction(R.drawable.ic_notif_play, "Play in echo", playPendingIntent)
 
+        recognitionArtJob?.cancel()
         if (albumArtBmp != null) {
             builder.setLargeIcon(albumArtBmp)
             notify(appContext, EchoNotificationChannels.NOTIF_RECOGNITION, builder.build())
@@ -294,8 +299,9 @@ object EchoNotificationManager {
             notify(appContext, EchoNotificationChannels.NOTIF_RECOGNITION, builder.build())
             // Enrich asynchronously with rounded album artwork if cover URL is present
             if (track.coverArtUrl.isNotBlank()) {
-                scope.launch {
+                recognitionArtJob = scope.launch {
                     val art = loadArtworkBitmap(appContext, track.coverArtUrl) ?: return@launch
+                    if (!isActive) return@launch
                     builder.setLargeIcon(art).setOnlyAlertOnce(true)
                     notify(appContext, EchoNotificationChannels.NOTIF_RECOGNITION, builder.build())
                 }

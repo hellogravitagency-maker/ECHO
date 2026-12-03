@@ -103,7 +103,7 @@ sealed class RecognitionState {
  *    resolving Echo playback streams asynchronously, saves history to [RecognitionHistoryStore], and
  *    persists offline failures in [PendingTagStore].
  */
-class MusicRecognitionService(private val context: Context) {
+class MusicRecognitionService(context: Context) {
 
     private val appContext = context.applicationContext
     private val client = ShazamRecognitionClient()
@@ -116,6 +116,7 @@ class MusicRecognitionService(private val context: Context) {
     private var activeJob: Job? = null
     private var streamResolveJob: Job? = null
     private var activeProjection: MediaProjection? = null
+    private val recorderLock = Any()
     private val activeRecorderRef = AtomicReference<AudioRecord?>(null)
 
     private val _state = MutableStateFlow<RecognitionState>(RecognitionState.Idle)
@@ -324,7 +325,9 @@ class MusicRecognitionService(private val context: Context) {
         activeJob = null
         streamResolveJob?.cancel()
         streamResolveJob = null
-        runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+        synchronized(recorderLock) {
+            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+        }
         runCatching { activeProjection?.stop() }
         activeProjection = null
         if (stopCaptureService) {
@@ -452,7 +455,9 @@ class MusicRecognitionService(private val context: Context) {
                         is TagMatchOutcome.Match -> {
                             sessionTerminated.set(true)
                             captureRunning.set(false)
-                            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+                            synchronized(recorderLock) {
+            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+        }
                             withTimeoutOrNull(400L) { captureJob.cancelAndJoin() }
                             emitMatchedSong(outcome.song, activeSource.value)
                             return@coroutineScope
@@ -479,7 +484,9 @@ class MusicRecognitionService(private val context: Context) {
                                         if (tailOutcome is TagMatchOutcome.Match) {
                                             sessionTerminated.set(true)
                                             captureRunning.set(false)
-                                            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+                                            synchronized(recorderLock) {
+            runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+        }
                                             withTimeoutOrNull(400L) { captureJob.cancelAndJoin() }
                                             emitMatchedSong(tailOutcome.song, activeSource.value)
                                             return@coroutineScope
@@ -552,7 +559,9 @@ class MusicRecognitionService(private val context: Context) {
         } finally {
             sessionTerminated.set(true)
             captureRunning.set(false)
+            synchronized(recorderLock) {
             runCatching { activeRecorderRef.getAndSet(null)?.stop() }
+        }
             withContext(NonCancellable) {
                 withTimeoutOrNull(500L) { captureJob.cancelAndJoin() }
                 abandonTransientAudioFocus(focusHandle)
@@ -743,9 +752,11 @@ class MusicRecognitionService(private val context: Context) {
                 }
             }
         } finally {
-            activeRecorderRef.compareAndSet(recorder, null)
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
+            synchronized(recorderLock) {
+                activeRecorderRef.compareAndSet(recorder, null)
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
             if (mediaProjection != null && projectionCallback != null) {
                 runCatching { mediaProjection.unregisterCallback(projectionCallback) }
             }

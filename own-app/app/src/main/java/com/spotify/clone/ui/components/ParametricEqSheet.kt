@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.util.UnstableApi
 import com.spotify.clone.core.designsystem.Echo
+import java.util.Locale
 import com.spotify.clone.core.designsystem.EchoAction
 import com.spotify.clone.core.designsystem.EchoActionPair
 import com.spotify.clone.core.designsystem.EchoButton
@@ -118,7 +119,7 @@ fun ParametricEqSheet(
 
             EchoGroupSection {
                 custom {
-                    ParamSliderRow("Preamp", String.format("%+.1f dB", preampDb), preampDb, -12f..12f, isEnabled, centered = true) { eq.setPreampDb(it) }
+                    ParamSliderRow("Preamp", String.format(Locale.US, "%+.1f dB", preampDb), preampDb, -12f..12f, isEnabled, centered = true) { eq.setPreampDb(it) }
                 }
             }
 
@@ -150,13 +151,13 @@ fun ParametricEqSheet(
                     }
                     if (activeBand.type != FilterType.LOW_PASS && activeBand.type != FilterType.HIGH_PASS) {
                         custom {
-                            ParamSliderRow("Gain", String.format("%+.1f dB", activeBand.gainDb), activeBand.gainDb, -12f..12f, isEnabled, centered = true) { gain ->
+                            ParamSliderRow("Gain", String.format(Locale.US, "%+.1f dB", activeBand.gainDb), activeBand.gainDb, -12f..12f, isEnabled, centered = true) { gain ->
                                 eq.updateBand(activeBand.copy(gainDb = gain))
                             }
                         }
                     }
                     custom {
-                        ParamSliderRow("Width", String.format("%.2f", activeBand.q), activeBand.q, 0.1f..10f, isEnabled) { qVal ->
+                        ParamSliderRow("Width", String.format(Locale.US, "%.2f", activeBand.q), activeBand.q, 0.1f..10f, isEnabled) { qVal ->
                             eq.updateBand(activeBand.copy(q = qVal))
                         }
                     }

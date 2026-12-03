@@ -175,11 +175,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 val name = event.name.trim()
                 if (name.isBlank()) return
                 viewModelScope.launch {
-                    val created = repository.createPlaylist(name, event.description)
-                    event.tracks.forEach { track ->
-                        repository.addTrackToPlaylist(track, created.id)
-                    }
-                    val populated = created.copy(tracks = event.tracks)
+                    val populated = repository.createPlaylistWithTracks(name, event.description, event.tracks)
                     _uiState.update { current ->
                         current.copy(playlists = (listOf(populated) + current.playlists).distinctBy { it.id })
                     }

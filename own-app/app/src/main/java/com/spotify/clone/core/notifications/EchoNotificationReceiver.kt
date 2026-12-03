@@ -12,7 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Handles notification action buttons: play/pause, skip, prev, dismiss/join Jam, and play track.
@@ -75,16 +77,28 @@ class EchoNotificationReceiver : BroadcastReceiver() {
                     )
                     val mc = MusicController.getInstance(context)
                     mc.playTrack(track)
-                    finishAfterConnect(mc, pending)
+                    finishAfterConnect(mc, pending, trackId)
                 }
             }
         }
     }
 
-    private fun finishAfterConnect(mc: MusicController, pending: PendingResult) {
+    private fun finishAfterConnect(
+        mc: MusicController,
+        pending: PendingResult,
+        expectedTrackId: String? = null
+    ) {
         receiverScope.launch {
             try {
                 mc.awaitConnected(3_000L)
+                if (!expectedTrackId.isNullOrBlank()) {
+                    withTimeoutOrNull(7_000L) {
+                        mc.playbackState.first { st ->
+                            st.currentTrack?.id == expectedTrackId && !st.isLoading &&
+                                (st.isPlaying || !st.errorMessage.isNullOrBlank())
+                        }
+                    }
+                }
                 delay(250L)
             } finally {
                 pending.finish()

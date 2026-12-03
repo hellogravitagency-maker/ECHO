@@ -881,6 +881,7 @@ fun LibraryScreen(
             onUnfollow = {
                 UserProfileManager.toggleFavoriteArtist(artistName)
                 EchoRecommendationEngine.toggleFollowedArtist(artistName, false)
+                AudioRepository.forceInvalidateHomeCache()
                 PinnedLibraryStore.setPinned(pk, false)
                 artistContextMenuTarget = null
             },

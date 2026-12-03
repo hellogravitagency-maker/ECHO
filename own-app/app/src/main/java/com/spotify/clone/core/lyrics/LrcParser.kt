@@ -49,7 +49,7 @@ object LrcParser {
         var offsetMs = 0L
 
         for (rawLine in content.split(LINE_BREAK)) {
-            val line = rawLine.trim().trimStart('﻿').trim()
+            val line = rawLine.trim().trimStart('\uFEFF').trim()
             if (line.isEmpty()) continue
 
             val stamps = ArrayList<Long>(2)

@@ -142,16 +142,20 @@ fun ArtistDetailScreen(
             .orEmpty().ifBlank { activeArtistName }
         coroutineScope {
             val homeArtistsDef = async { runCatching { repository.getHomeArtists() }.getOrDefault(emptyList()) }
-            val initialTracksDef = async { runCatching { repository.search(activeArtistName).take(15) }.getOrDefault(emptyList()) }
+            val tracksDef = async {
+                runCatching {
+                    val primaryTracks = repository.getArtistTracks(activeArtistName, limit = 20)
+                    if (primaryTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
+                        primaryTracks
+                    } else {
+                        repository.getArtistTracks(primaryName, limit = 20)
+                    }
+                }.getOrDefault(emptyList())
+            }
             val discographyDef = async { runCatching { repository.getArtistDiscography(primaryName) }.getOrDefault(emptyList()) }
 
             val homeArtists = homeArtistsDef.await()
-            val initialTracks = initialTracksDef.await()
-            val tracks = if (initialTracks.isNotEmpty() || primaryName.equals(activeArtistName, ignoreCase = true)) {
-                initialTracks
-            } else {
-                runCatching { repository.search(primaryName).take(15) }.getOrDefault(emptyList())
-            }
+            val tracks = tracksDef.await()
             val trackCoverFallback = tracks.firstOrNull()?.coverArtUrl.orEmpty()
             val resolvedMatch = homeArtists.find {
                 it.name.equals(activeArtistName, ignoreCase = true) ||
@@ -276,6 +280,7 @@ fun ArtistDetailScreen(
                             {
                                 val nowFollowed = UserProfileManager.toggleFavoriteArtist(currentArtist.name)
                                 EchoRecommendationEngine.toggleFollowedArtist(currentArtist.name, nowFollowed)
+                                AudioRepository.forceInvalidateHomeCache()
                                 Toast.makeText(
                                     context,
                                     if (nowFollowed) "Following ${currentArtist.name}" else "Unfollowed ${currentArtist.name}",

@@ -131,7 +131,7 @@ object LyricsTranslationService {
                 setRequestProperty("User-Agent", LyricsRepository.USER_AGENT)
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            val body = com.spotify.clone.core.data.NetworkSecurity.readBoundedText(conn.inputStream)
+            val body = conn.inputStream.use { com.spotify.clone.core.data.NetworkSecurity.readBoundedText(it) }
 
             val root = JSONArray(body)
             val segments = root.optJSONArray(0) ?: return null

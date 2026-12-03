@@ -273,11 +273,16 @@ class JamCloudRelay(
                 if (!active.get() || connectedOnce || connectionGen.get() != sessionGen) break
                 try {
                     val tcp = Socket()
-                    tcp.connect(InetSocketAddress(brokerHost, brokerPort), CONNECT_TIMEOUT_MS)
-                    val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                    val ssl = (sslFactory.createSocket(tcp, brokerHost, brokerPort, true) as SSLSocket).apply {
-                        soTimeout = 35_000
-                        startHandshake()
+                    val ssl = try {
+                        tcp.connect(InetSocketAddress(brokerHost, brokerPort), CONNECT_TIMEOUT_MS)
+                        val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                        (sslFactory.createSocket(tcp, brokerHost, brokerPort, true) as SSLSocket).apply {
+                            soTimeout = 35_000
+                            startHandshake()
+                        }
+                    } catch (e: Exception) {
+                        runCatching { tcp.close() }
+                        throw e
                     }
                     if (!active.get() || connectionGen.get() != sessionGen) {
                         runCatching { ssl.close() }

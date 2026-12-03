@@ -214,4 +214,40 @@ class StreamResolverUnitTest {
             sm.setAudioStreamQuality(previous)
         }
     }
+
+    @Test
+    fun scorer_prefersMatchingLanguageAndRejectsDubbedDifferentLanguage() {
+        val req = StreamRequest(
+            title = "Chuttamalle",
+            artist = "Shilpa Rao, Anirudh Ravichander",
+            album = "Devara Part 1",
+            durationMs = 222_000L,
+            language = "Telugu"
+        )
+        val hindiDub = StreamCandidate(
+            title = "Chuttamalle",
+            artists = "Shilpa Rao, Anirudh Ravichander",
+            album = "Devara Part 1",
+            durationSec = 222L,
+            index = 0,
+            language = "hindi"
+        )
+        val teluguOrig = StreamCandidate(
+            title = "Chuttamalle",
+            artists = "Shilpa Rao, Anirudh Ravichander",
+            album = "Devara Part 1",
+            durationSec = 222L,
+            index = 1,
+            language = "telugu"
+        )
+
+        val best = StreamMatchScorer.pickBest(req, listOf(hindiDub, teluguOrig))
+        assertNotNull(best)
+        assertEquals("telugu", best!!.first.language)
+        assertNull(StreamMatchScorer.pickBest(req, listOf(hindiDub)))
+
+        // Host's unexpired 160kbps HTTPS URL stays valid for Jam guest playback without re-searching
+        assertFalse(FullTrackStreamResolver.isPreviewOrExpiredUrl("https://aac.saavncdn.com/396/track_160.mp4?Expires=1999999999"))
+        assertTrue(FullTrackStreamResolver.isPreviewOrExpiredUrl("https://web.saavncdn.com/396/track_320.mp4?Expires=1000"))
+    }
 }

@@ -2,6 +2,7 @@ package com.spotify.clone.core.data
 
 import com.spotify.clone.core.model.Artist
 import com.spotify.clone.core.model.MusicGenre
+import com.spotify.clone.core.model.MusicMood
 import com.spotify.clone.core.model.Track
 import com.spotify.clone.core.recommendation.EchoRecommendationEngine
 import com.spotify.clone.core.recommendation.EchoTasteMlModel
@@ -1739,6 +1740,12 @@ object WorldOnboardingCatalog {
         ALL_SONGS.associateBy { it.id }
     }
 
+    private val songByNormKey: Map<String, OnboardingSong> by lazy {
+        ALL_SONGS.associateBy {
+            "${it.title.lowercase(Locale.ROOT)}|${EchoRecommendationEngine.primaryArtistOf(it.artistName).lowercase(Locale.ROOT)}"
+        }
+    }
+
     fun findSongById(id: String): OnboardingSong? = songById[id]
 
     fun allOnboardingTracks(): List<Track> = ALL_SONGS.map { it.toTrack() }
@@ -1785,17 +1792,25 @@ object WorldOnboardingCatalog {
     }
 
     /**
-     * Optimizes onboarding songs for the user's selected languages, genres, and query.
+     * Optimizes onboarding songs for the user's selected languages, genres, moods, artists, and query.
      */
+    @JvmOverloads
     fun optimizeSongsForUser(
         selectedLanguages: Set<String>,
         selectedGenreIds: Set<String>,
         query: String = "",
         regionFilter: WorldRegion = WorldRegion.ALL,
-        extraTracks: List<Track> = emptyList()
+        extraTracks: List<Track> = emptyList(),
+        selectedArtists: Set<String> = emptySet(),
+        selectedMoodIds: Set<String> = emptySet()
     ): List<OnboardingSong> {
         val cleanQuery = query.trim().lowercase(Locale.ROOT)
         val langLower = selectedLanguages.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
+        val artistsLower = selectedArtists.mapTo(HashSet()) {
+            EchoRecommendationEngine.primaryArtistOf(it).lowercase(Locale.ROOT)
+        }
+        val selectedMoods = MusicMood.fromIds(selectedMoodIds)
+        val moodGenreIds = selectedMoods.flatMapTo(HashSet()) { m -> m.relatedGenres.map { it.id } }
 
         val dynamicExtra = extraTracks.map { t ->
             OnboardingSong(
@@ -1816,7 +1831,7 @@ object WorldOnboardingCatalog {
             "${it.title.lowercase(Locale.ROOT)}|${EchoRecommendationEngine.primaryArtistOf(it.artistName).lowercase(Locale.ROOT)}"
         }
 
-        val filtered = combined.filter { song ->
+        val regionAndQueryFiltered = combined.filter { song ->
             val matchesRegion = regionFilter == WorldRegion.ALL || song.region == regionFilter
             val matchesQuery = cleanQuery.isBlank() ||
                 song.title.lowercase(Locale.ROOT).contains(cleanQuery) ||
@@ -1826,11 +1841,47 @@ object WorldOnboardingCatalog {
             matchesRegion && matchesQuery
         }
 
+        val hasExplicitLangFilter = cleanQuery.isBlank() && langLower.isNotEmpty() && "global" !in langLower
+        val strictPrefMatches = if (hasExplicitLangFilter || selectedGenreIds.isNotEmpty() || artistsLower.isNotEmpty()) {
+            regionAndQueryFiltered.filter { song ->
+                val langOk = !hasExplicitLangFilter || song.language.lowercase(Locale.ROOT) in langLower
+                val tokens = extractArtistTokens(song.artistName).map { it.lowercase(Locale.ROOT) }
+                val artistOk = artistsLower.isNotEmpty() && tokens.any { it in artistsLower }
+                val genreOk = selectedGenreIds.isEmpty() || song.genreId in selectedGenreIds ||
+                    (moodGenreIds.isNotEmpty() && song.genreId in moodGenreIds)
+                artistOk || (langOk && genreOk)
+            }
+        } else {
+            emptyList()
+        }
+
+        val filtered = when {
+            strictPrefMatches.size >= 6 -> strictPrefMatches
+            hasExplicitLangFilter -> {
+                val langMatches = regionAndQueryFiltered.filter { it.language.lowercase(Locale.ROOT) in langLower }
+                if (langMatches.size >= 4) langMatches else regionAndQueryFiltered
+            }
+            else -> regionAndQueryFiltered
+        }
+
         val scored = filtered.map { song ->
-            var score = song.popularityScore * 0.4
-            if (song.language.lowercase(Locale.ROOT) in langLower) score += 65.0
+            var score = song.popularityScore * 0.35
+            val tokens = extractArtistTokens(song.artistName).map { it.lowercase(Locale.ROOT) }
+            if (artistsLower.isNotEmpty() && tokens.any { it in artistsLower }) score += 120.0
+            val langHit = song.language.lowercase(Locale.ROOT) in langLower
+            val genreHit = song.genreId in selectedGenreIds
+            if (langHit && genreHit) score += 110.0
+            else {
+                if (langHit) score += 70.0
+                if (genreHit) score += 40.0
+            }
             if ("global" in langLower && song.region == WorldRegion.WORLD) score += 20.0
-            if (song.genreId in selectedGenreIds) score += 35.0
+            if (selectedMoods.isNotEmpty()) {
+                val tr = song.toTrack()
+                val bestMood = selectedMoods.maxOfOrNull { it.matchScore(tr) } ?: 0f
+                score += bestMood * 32.0
+                if (song.genreId in moodGenreIds) score += 12.0
+            }
             if (cleanQuery.isNotBlank()) {
                 val tLower = song.title.lowercase(Locale.ROOT)
                 val aLower = song.artistName.lowercase(Locale.ROOT)
@@ -1851,9 +1902,10 @@ object WorldOnboardingCatalog {
      * Optimizes ALL artists for a specific user based on:
      * 1. Their selected songs (direct artists + featured collaborators + song ML embedding)
      * 2. Their selected artists (co-listening graph + shared genres/languages)
-     * 3. Their selected languages and genres
+     * 3. Their selected languages, genres, and moods
      * 4. Search query / region filter
      */
+    @JvmOverloads
     fun optimizeArtistsForUser(
         selectedLanguages: Set<String>,
         selectedGenreIds: Set<String>,
@@ -1862,11 +1914,14 @@ object WorldOnboardingCatalog {
         extraArtists: List<OnboardingArtist> = emptyList(),
         query: String = "",
         regionFilter: WorldRegion = WorldRegion.ALL,
-        prioritizeSelectedInList: Boolean = false
+        prioritizeSelectedInList: Boolean = false,
+        selectedMoodIds: Set<String> = emptySet()
     ): List<OptimizedArtistRecommendation> {
         val cleanQuery = query.trim().lowercase(Locale.ROOT)
         val langLower = selectedLanguages.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
         val selectedArtistsLower = selectedArtists.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
+        val moodGenreIds = MusicMood.fromIds(selectedMoodIds)
+            .flatMapTo(HashSet()) { m -> m.relatedGenres.map { it.id } }
 
         // Extract every artist token (primary + featured) from user's selected songs
         val songArtistTokens = LinkedHashMap<String, String>() // artistLower -> songTitle
@@ -1966,7 +2021,7 @@ object WorldOnboardingCatalog {
         val allPool = (ALL_ARTISTS + derivedFromSongs + extraArtists)
             .distinctBy { it.name.lowercase(Locale.ROOT) }
 
-        val filtered = allPool.filter { art ->
+        val baseFiltered = allPool.filter { art ->
             val matchesRegion = regionFilter == WorldRegion.ALL || art.region == regionFilter
             val matchesQuery = cleanQuery.isBlank() ||
                 art.name.lowercase(Locale.ROOT).contains(cleanQuery) ||
@@ -1975,58 +2030,79 @@ object WorldOnboardingCatalog {
             matchesRegion && matchesQuery
         }
 
+        // When browsing "For You" with explicit languages, keep artists matching the selected languages/picks
+        // (unless the matching subset is tiny) so unselected-language artists do not dilute the list.
+        val hasLangConstraint = cleanQuery.isBlank() && regionFilter == WorldRegion.ALL &&
+            langLower.isNotEmpty() && "global" !in langLower
+        val filtered = if (hasLangConstraint) {
+            val langMatched = baseFiltered.filter { art ->
+                val nLower = art.name.lowercase(Locale.ROOT)
+                nLower in selectedArtistsLower ||
+                    nLower in songArtistTokens ||
+                    art.languages.any { it.lowercase(Locale.ROOT) in langLower }
+            }
+            if (langMatched.size >= 6) langMatched else baseFiltered
+        } else {
+            baseFiltered
+        }
+
         val scored = filtered.map { artist ->
             val nameLower = artist.name.lowercase(Locale.ROOT)
-            var score = artist.popularityScore * 0.35
+            var score = artist.popularityScore * 0.25
             var reason = ""
 
             // 1. Direct match from selected songs
             val directSongTitle = songArtistTokens[nameLower]
             if (directSongTitle != null) {
-                score += 150.0
+                score += 160.0
                 reason = "From $directSongTitle"
             }
 
-            // 2. Related-artist graph affinity (from selected songs + selected artists)
-            val relMatch = relatedAffinitySource[nameLower]
-            if (relMatch != null) {
-                score += relMatch.second
-                if (reason.isBlank()) reason = relMatch.first
-            }
-
-            // 3. Language alignment (onboarding choices + song languages)
+            // 2. Language alignment (strictly outranks mere genre popularity)
             val matchingLangs = artist.languages.filter { it.lowercase(Locale.ROOT) in langLower }
             if (matchingLangs.isNotEmpty()) {
-                score += 55.0 + (matchingLangs.size - 1) * 10.0
+                score += 90.0 + (matchingLangs.size - 1) * 12.0
                 if (reason.isBlank()) reason = matchingLangs.first()
             } else if ("global" in langLower && artist.region == WorldRegion.WORLD) {
-                score += 24.0
+                score += 36.0
             }
             val songLangBoost = artist.languages.sumOf { (songLanguageCounts[it.lowercase(Locale.ROOT)] ?: 0) * 18 }
             score += songLangBoost
 
-            // 4. Genre alignment (onboarding choices + song genres)
+            // 3. Genre & Mood alignment
             val matchingGenres = artist.genreIds.count { it in selectedGenreIds }
             if (matchingGenres > 0) {
-                score += matchingGenres * 30.0
+                score += matchingGenres * 36.0
                 if (reason.isBlank()) {
                     val firstG = artist.genreIds.firstOrNull { it in selectedGenreIds }
                     if (firstG != null) reason = MusicGenre.fromId(firstG).shortLabel
                 }
             }
+            if (moodGenreIds.isNotEmpty()) {
+                val moodHits = artist.genreIds.count { it in moodGenreIds }
+                if (moodHits > 0) score += moodHits * 18.0
+            }
             val songGenreBoost = artist.genreIds.sumOf { (songGenreCounts[it] ?: 0) * 16 }
             score += songGenreBoost
+
+            // 4. Related-artist graph affinity (weighted by language alignment if constrained)
+            val relMatch = relatedAffinitySource[nameLower]
+            if (relMatch != null) {
+                val langScale = if (!hasLangConstraint || matchingLangs.isNotEmpty()) 1.0 else 0.45
+                score += relMatch.second * langScale
+                if (reason.isBlank()) reason = relMatch.first
+            }
 
             // 5. 12D ML Embedding cosine similarity with user's selected songs & artists
             if (hasCentroid) {
                 val artVec = EchoTasteMlModel.embedTrack(representativeTrackForArtist(artist))
                 val cos = ((EchoTasteMlModel.cosineSimilarity(userCentroid, artVec) + 1f) * 0.5f).coerceIn(0f, 1f)
-                score += cos * 42.0
+                score += cos * 38.0
             }
 
             // 6. Optional selected pinning & search boost
             if (prioritizeSelectedInList && nameLower in selectedArtistsLower) {
-                score += 130.0
+                score += 140.0
             }
             if (cleanQuery.isNotBlank()) {
                 if (nameLower == cleanQuery) score += 200.0
@@ -2139,32 +2215,82 @@ object WorldOnboardingCatalog {
         return result
     }
 
-    private fun inferLanguageFromTrack(track: Track): String {
+    fun inferLanguageFromTrack(track: Track): String {
+        val key = "${track.title.lowercase(Locale.ROOT)}|${EchoRecommendationEngine.primaryArtistOf(track.artistName).lowercase(Locale.ROOT)}"
+        songByNormKey[key]?.let { return it.language }
+
         val hay = "${track.title} ${track.artistName} ${track.albumName} ${track.genre}".lowercase(Locale.ROOT)
-        val primary = EchoRecommendationEngine.primaryArtistOf(track.artistName).lowercase(Locale.ROOT)
-        val catalogArtist = artistByNameLower[primary]
-        if (catalogArtist != null) {
-            return catalogArtist.languages.firstOrNull() ?: "Global"
-        }
-        return when {
-            listOf("telugu", "devara", "pushpa", "kalki", "guntur", "sita ramam", "rrr", "sid sriram", "thaman", "devi sri").any { hay.contains(it) } -> "Telugu"
-            listOf("hindi", "bollywood", "arijit", "pritam", "brahmastra", "jawan", "pathaan").any { hay.contains(it) } -> "Hindi"
-            listOf("tamil", "kollywood", "ilaiyaraaja", "yuvan", "jailer", "leo").any { hay.contains(it) } -> "Tamil"
-            listOf("punjabi", "diljit", "karan aujla", "sidhu moose", "ap dhillon").any { hay.contains(it) } -> "Punjabi"
+        val explicitCue = when {
+            listOf("telugu", "devara", "pushpa", "kalki", "guntur", "sita ramam", "rrr", "hi nanna", "geetha govindam", "vaikunthapurramuloo", "sid sriram", "thaman", "devi sri", "keeravani").any { hay.contains(it) } -> "Telugu"
+            listOf("hindi", "bollywood", "brahmastra", "jawan", "pathaan", "aashiqui", "bhediya", "shershaah", "arijit", "pritam", "mithoon").any { hay.contains(it) } -> "Hindi"
+            listOf("tamil", "kollywood", "ilaiyaraaja", "yuvan", "jailer", "leo", "kaadhal").any { hay.contains(it) } -> "Tamil"
+            listOf("punjabi", "diljit", "karan aujla", "sidhu moose", "ap dhillon", "moosetape").any { hay.contains(it) } -> "Punjabi"
             listOf("malayalam", "mollywood", "sushin", "aavesham", "hridayam").any { hay.contains(it) } -> "Malayalam"
             listOf("kannada", "kgf", "kantara", "ravi basrur").any { hay.contains(it) } -> "Kannada"
             listOf("marathi", "zingaat", "ajay-atul", "sairat").any { hay.contains(it) } -> "Marathi"
             listOf("bengali", "anupam roy", "rupam").any { hay.contains(it) } -> "Bengali"
             listOf("gujarati", "khalasi", "chogada", "garba").any { hay.contains(it) } -> "Gujarati"
             listOf("bhojpuri", "pawan singh", "khesari").any { hay.contains(it) } -> "Bhojpuri"
-            listOf("urdu", "coke studio", "pasoori", "nusrat", "rahat").any { hay.contains(it) } -> "Urdu"
-            listOf("bts", "blackpink", "newjeans", "jung kook", "k-pop", "korean", "stray kids", "twice").any { hay.contains(it) } -> "Korean"
+            listOf("urdu", "coke studio", "pasoori", "nusrat", "rahat", "afreen").any { hay.contains(it) } -> "Urdu"
+            listOf("bts", "blackpink", "newjeans", "jung kook", "k-pop", "korean", "stray kids", "twice", "rosé").any { hay.contains(it) } -> "Korean"
             listOf("yoasobi", "kenshi yonezu", "fujii kaze", "j-pop", "japanese", "anime").any { hay.contains(it) } -> "Japanese"
             listOf("bad bunny", "shakira", "karol g", "j balvin", "reggaeton", "latin", "spanish").any { hay.contains(it) } -> "Spanish"
             listOf("amr diab", "nancy ajram", "arabic").any { hay.contains(it) } -> "Arabic"
             listOf("stromae", "indila", "french").any { hay.contains(it) } -> "French"
             listOf("anitta", "alok", "portuguese", "brazil").any { hay.contains(it) } -> "Portuguese"
+            else -> null
+        }
+        if (explicitCue != null) return explicitCue
+
+        for (tok in extractArtistTokens(track.artistName)) {
+            val catalogArtist = findOnboardingArtist(tok)
+            if (catalogArtist != null) {
+                return catalogArtist.languages.firstOrNull() ?: "Global"
+            }
+        }
+        return when (MusicGenre.inferGenre(track)) {
+            MusicGenre.TOL_TELUGU -> "Telugu"
+            MusicGenre.BOLLYWOOD -> "Hindi"
             else -> "English"
+        }
+    }
+
+    fun languageToCode(language: String): String = when (language.trim().lowercase(Locale.ROOT)) {
+        "telugu" -> "te"
+        "hindi" -> "hi"
+        "tamil" -> "ta"
+        "punjabi" -> "pa"
+        "malayalam" -> "ml"
+        "kannada" -> "kn"
+        "marathi" -> "mr"
+        "bengali" -> "bn"
+        "gujarati" -> "gu"
+        "bhojpuri" -> "bho"
+        "urdu" -> "ur"
+        "korean" -> "ko"
+        "japanese" -> "ja"
+        "spanish" -> "es"
+        "arabic" -> "ar"
+        "french" -> "fr"
+        "portuguese" -> "pt"
+        "english" -> "en"
+        else -> "und"
+    }
+
+    fun inferLanguageCode(track: Track): String = languageToCode(inferLanguageFromTrack(track))
+
+    fun matchesPreferredLanguages(track: Track, preferredLanguages: Set<String>): Boolean {
+        if (preferredLanguages.isEmpty()) return true
+        val lowerPrefs = preferredLanguages.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
+        if ("global" in lowerPrefs && !isIndianTrack(track)) return true
+        val trackLang = inferLanguageFromTrack(track).lowercase(Locale.ROOT)
+        if (trackLang in lowerPrefs) return true
+        // Multi-lingual artists (e.g. A.R. Rahman, Shreya Ghoshal, Anirudh) whose track has no single-language cue
+        val tokens = extractArtistTokens(track.artistName)
+        return tokens.any { tok ->
+            val art = findOnboardingArtist(tok)
+            art != null && art.languages.any { it.lowercase(Locale.ROOT) in lowerPrefs } &&
+                (trackLang == "english" || trackLang in art.languages.map { it.lowercase(Locale.ROOT) })
         }
     }
 
